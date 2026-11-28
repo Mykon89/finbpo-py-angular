@@ -181,3 +181,60 @@ def test_sincroniza_do_google(client, corretora, monkeypatch, tmp_path):
     assert vistos["assertion"]["scope"].endswith("drive.readonly")
     assert vistos["get"][0].endswith("/files/1dpyMeb7WDX2z4gviDa_6uiKb1m4i-VDuSRRz7SNnAus/export")
     assert vistos["get"][2] == {"Authorization": "Bearer tok"}
+
+
+def test_verificacao_automatica_so_baixa_quando_muda(client, corretora, monkeypatch, tmp_path):
+    import json
+
+    import httpx
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from openpyxl import load_workbook
+
+    from app.config import settings
+    from app.models import Entidade
+    from app.services import alertas, fechamento
+
+    eid = corretora["id"]
+    client.put(f"/api/entidades/{eid}/fechamento", json={"planilha": "1dpyMeb7WDX2z4gviDa_6uiKb1m4i-VDuSRRz7SNnAus"})
+    chave = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = chave.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+    arq = tmp_path / "sa.json"
+    arq.write_text(json.dumps({"client_email": "finbpo@projeto.iam.gserviceaccount.com", "private_key": pem}))
+    monkeypatch.setattr(settings, "google_service_account_file", str(arq))
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: _Resp(200, js={"access_token": "tok"}))
+
+    # planilha alterada: o prêmio da EMPRESA NOVA muda e a CLIENTE AUTO é cancelada
+    wb = load_workbook(io.BytesIO(_fechamento()))
+    wb["OUT"]["K4"] = "R$ 1.500,00"
+    wb["OUT"]["Q6"] = "CANCELADA"
+    buf = io.BytesIO()
+    wb.save(buf)
+    estado = {"versao": "2026-11-28T10:00:00Z", "arquivo": _fechamento(), "downloads": 0, "status": 200}
+
+    def get(url, params=None, headers=None, **k):
+        if url.endswith("/export"):
+            estado["downloads"] += 1
+            return _Resp(200, estado["arquivo"])
+        return _Resp(estado["status"], js={"modifiedTime": estado["versao"]})
+
+    monkeypatch.setattr(httpx, "get", get)
+    from app.db import get_db
+    from app.main import app
+
+    db = next(app.dependency_overrides[get_db]())
+    ent = db.get(Entidade, eid)
+    assert fechamento.verificar(db, ent) == "5 nova(s)" and estado["downloads"] == 1
+    assert fechamento.verificar(db, ent) is None and estado["downloads"] == 1  # não mudou: nem baixa
+
+    estado.update(versao="2026-11-28T10:07:00Z", arquivo=buf.getvalue())
+    assert fechamento.verificar(db, ent) == "1 alterada(s), 1 cancelada(s)" and estado["downloads"] == 2
+    st = client.get(f"/api/entidades/{eid}/fechamento").json()
+    assert st["resumo"] == "1 alterada(s), 1 cancelada(s)" and st["erro"] is None and st["intervalo_minutos"] == 5
+
+    # tiraram o compartilhamento: registra o erro e avisa no e-mail do dia
+    estado.update(status=403)
+    assert fechamento.verificar(db, ent) is None
+    assert "não tem acesso" in client.get(f"/api/entidades/{eid}/fechamento").json()["erro"]
+    _, corpo, _ = alertas.renderizar(alertas.montar(db))
+    assert "FECHAMENTO não está atualizando" in corpo

@@ -59,8 +59,9 @@ def montar(db: Session, hoje: date | None = None) -> dict:
             "parcelas": [(i.seguradora, i.apolice or "-", i.valor, i.detalhe) for i in parcelas],
             "pendencias": sum(pend.values()),
             "consentimentos": [(c.provedor, c.consentimento_expira_em) for c in consent],
+            "fechamento_erro": ent.fechamento_erro,
         }
-        if any(b[k] for k in ("atrasadas", "hoje", "proximos", "receber_atrasado", "parcelas", "pendencias", "consentimentos")):
+        if any(b[k] for k in ("atrasadas", "hoje", "proximos", "receber_atrasado", "parcelas", "pendencias", "consentimentos", "fechamento_erro")):
             blocos.append(b)
     from app.services.comissao_produtor import metas_faltando
 
@@ -103,6 +104,9 @@ def renderizar(a: dict) -> tuple[str, str, str]:
                               [[s, ap, brl(v), det] for s, ap, v, det in b["parcelas"][:20]]))
         if b["pendencias"]:
             partes.append(f'<p><b>{b["pendencias"]}</b> pergunta(s) aguardando você na Central de decisões.</p>')
+        if b.get("fechamento_erro"):
+            partes.append(f'<p style="color:#b91c1c"><b>Planilha FECHAMENTO não está atualizando:</b> {html.escape(b["fechamento_erro"])}</p>')
+            texto.append(f"FECHAMENTO NÃO ATUALIZA: {b['fechamento_erro']}")
         for prov, exp in b["consentimentos"]:
             partes.append(f"<p>Consentimento bancário ({html.escape(prov)}) vence em {exp:%d/%m/%Y}: renove no app do banco.</p>")
         for f, c, v, s, n in b["atrasadas"]:

@@ -154,6 +154,9 @@ class Entidade(Base):
     # Planilha "FECHAMENTO DE PROPOSTAS" (Google Sheets) usada no vínculo e em "novo negócio"
     fechamento_planilha_id: Mapped[str | None] = mapped_column(String(120))
     fechamento_sincronizado_em: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    fechamento_versao: Mapped[str | None] = mapped_column(String(64))  # modifiedTime do Google (ou hash do arquivo)
+    fechamento_resumo: Mapped[str | None] = mapped_column(String(255))  # o que mudou na última atualização
+    fechamento_erro: Mapped[str | None] = mapped_column(String(255))  # falha da última verificação
 
     contas: Mapped[list["ContaFinanceira"]] = relationship(back_populates="entidade")
 

@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import logging
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -152,10 +153,7 @@ def _comissoes(db) -> None:
     for passo in ("fechamento", "saude", "contas"):
         try:
             if passo == "fechamento":
-                from app.models import Entidade
-
-                for ent in db.scalars(select(Entidade).where(Entidade.fechamento_planilha_id.is_not(None), Entidade.ativo.is_(True))):
-                    fechamento.sincronizar(db, ent)
+                fechamento.verificar_todas(db)
             elif passo == "saude":
                 for p in db.scalars(select(cp.PlanoComissao).where(cp.PlanoComissao.ativo.is_(True), cp.PlanoComissao.usa_planilha_saude.is_(True),
                                                                    cp.PlanoComissao.planilha_saude_id.is_not(None))):
@@ -168,6 +166,7 @@ def _comissoes(db) -> None:
 
 
 _ultimo_dia: list = [None]
+_ultimo_fechamento: list = [0.0]
 
 
 async def vigiar() -> None:
@@ -180,6 +179,11 @@ async def vigiar() -> None:
                     from app.services import alertas
 
                     alertas.tarefas(db)  # e-mail do dia e fechamento do mês (só manda uma vez)
+                    if time.monotonic() - _ultimo_fechamento[0] >= settings.fechamento_intervalo_minutos * 60:
+                        _ultimo_fechamento[0] = time.monotonic()
+                        from app.services import fechamento
+
+                        fechamento.verificar_todas(db)  # planilha FECHAMENTO: só baixa quando mudou
                 if _ultimo_dia[0] != datetime.now().date():
                     _ultimo_dia[0] = datetime.now().date()
                     tarefas_diarias()

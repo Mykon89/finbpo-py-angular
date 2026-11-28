@@ -45,7 +45,7 @@ from app.schemas import (
 from app.config import settings
 from app.models import ArquivoMonitorado, PropostaFechamento
 from app.services import pasta_monitorada
-from app.services import comissoes, extratos_seguradoras, fechamento, planilha, previsao, recorrencias
+from app.services import comissao_produtor, comissoes, extratos_seguradoras, fechamento, planilha, previsao, recorrencias
 
 router = APIRouter(prefix="/entidades/{entidade_id}", tags=["corretagem"])
 
@@ -103,6 +103,7 @@ def _status(db, entidade, leitura=None, novos=None) -> FechamentoStatus:
         planilha_id=entidade.fechamento_planilha_id, sincronizado_em=entidade.fechamento_sincronizado_em, propostas=qtd,
         conta_servico=bool(settings.google_service_account_file), abas=leitura.abas if leitura else [],
         avisos=leitura.avisos if leitura else [], novos_negocios=novos,
+        resumo=entidade.fechamento_resumo, erro=entidade.fechamento_erro, intervalo_minutos=settings.fechamento_intervalo_minutos,
     )
 
 
@@ -124,8 +125,12 @@ def sincronizar_fechamento(entidade: EntidadeDep, db: DB):
     try:
         leitura = fechamento.sincronizar(db, entidade)
     except (ValueError, OSError, httpx.HTTPError) as e:
+        entidade.fechamento_erro = str(e)[:255]
+        db.commit()
         raise HTTPException(422, str(e)) from e
-    return _status(db, entidade, leitura, previsao.classificar_novos(db, entidade.id))
+    novos = previsao.classificar_novos(db, entidade.id)
+    comissao_produtor.gerar_contas_do_mes(db)
+    return _status(db, entidade, leitura, novos)
 
 
 @router.post("/fechamento/importar", response_model=FechamentoStatus)
@@ -135,8 +140,11 @@ async def importar_fechamento(arquivo: UploadFile, entidade: EntidadeDep, db: DB
         leitura = fechamento.ler_xlsx(await arquivo.read())
     except (KeyError, ValueError, OSError) as e:
         raise HTTPException(422, f"Não consegui ler a planilha: {e}") from e
+    entidade.fechamento_versao = None  # a próxima verificação automática confere com o Google
     fechamento.gravar(db, entidade, leitura)
-    return _status(db, entidade, leitura, previsao.classificar_novos(db, entidade.id))
+    novos = previsao.classificar_novos(db, entidade.id)
+    comissao_produtor.gerar_contas_do_mes(db)
+    return _status(db, entidade, leitura, novos)
 
 
 @router.get("/comissoes/previsao", response_model=PrevisaoLer)

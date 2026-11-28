@@ -1,6 +1,11 @@
 # Ligar a planilha FECHAMENTO DE PROPOSTAS
 
-O FinBPO lê a planilha direto do Google Sheets (botão **Comissões → FECHAMENTO DE PROPOSTAS → Sincronizar agora**).
+O FinBPO lê a planilha direto do Google Sheets (**Comissões → Extratos das seguradoras → FECHAMENTO DE PROPOSTAS**).
+
+**Atualização automática:** a cada `FECHAMENTO_INTERVALO_MINUTOS` (padrão 5) o sistema pergunta ao Google a data da
+última alteração e só baixa quando mudou. Depois de atualizar, recalcula novo negócio, previsão e a conta da comissão
+em aberto, e mostra o que mudou (novas, alteradas, canceladas). Se perder o acesso, avisa na tela e no e-mail do dia.
+O botão **Sincronizar agora** continua para forçar na hora.
 Com ela, o sistema:
 - completa ORIGEM/PRODUTOR/PARCEIRO dos clientes novos (que ainda não estão na BASE);
 - usa o FECHAMENTO quando ele for mais novo que a BASE e o produtor/parceiro mudou (mesma regra do script);

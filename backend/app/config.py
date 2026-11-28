@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     extratos_pasta: str = ""
     extratos_entidade_id: int | None = None  # entidade dos arquivos soltos na raiz da pasta
     extratos_intervalo_segundos: int = 60
+    fechamento_intervalo_minutos: int = 5  # de quanto em quanto tempo olha se a planilha FECHAMENTO mudou
     tarefas_automaticas: bool = True  # pasta monitorada + tarefas diárias (retenção, auditoria, bancos)
     # E-mail (alertas diários e fechamento do mês). Gmail: smtp.gmail.com, porta 587, "senha de app".
     smtp_host: str = ""

@@ -538,6 +538,9 @@ class FechamentoStatus(BaseModel):
     abas: list[str] = []
     avisos: list[str] = []
     novos_negocios: int | None = None
+    resumo: str | None = None
+    erro: str | None = None
+    intervalo_minutos: int = 5
 
 
 class ItemPrevisaoLer(BaseModel):

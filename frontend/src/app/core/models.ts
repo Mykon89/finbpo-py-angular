@@ -394,6 +394,9 @@ export interface FechamentoStatus {
   abas: string[];
   avisos: string[];
   novos_negocios: number | null;
+  resumo: string | null;
+  erro: string | null;
+  intervalo_minutos: number;
 }
 
 export interface ItemPrevisao {

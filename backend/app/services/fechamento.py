@@ -5,7 +5,9 @@ O download usa a conta de serviço do Google (settings.google_service_account_fi
 o link de exportação (a planilha precisa estar com "qualquer pessoa com o link pode ver").
 """
 
+import hashlib
 import io
+import logging
 import json
 import re
 import time
@@ -16,7 +18,7 @@ from decimal import Decimal, InvalidOperation
 import httpx
 import jwt
 from openpyxl import load_workbook
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -26,6 +28,7 @@ from app.services.planilha import sem_acento
 MESES = ["JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT", "NOV", "DEZ"]
 MAPA_PRODUTOR = {"FABIANA C.": "FABIANA", "ANDREZA PORTFEL": "ANDREZA", "FABIANNY A.": "FABI ANJOS"}
 MAPA_PARCEIRO = {"FABY ANJOS": "FABI ANJOS", "ANDREZA PORTFEL": "ANDREZA", "FABIANNY A.": "FABI ANJOS"}
+log = logging.getLogger("finbpo.fechamento")
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
@@ -206,7 +209,44 @@ def extrair_id(texto: str) -> str:
     return m.group(1) if m else (texto or "").strip()
 
 
+def _chave(d) -> tuple:
+    g = (lambda k: d.get(k)) if isinstance(d, dict) else (lambda k: getattr(d, k))
+    return (g("ano"), g("mes"), g("seguradora"), sem_acento((g("cliente") or "").upper()).strip(), g("ramo"))
+
+
+_CAMPOS = ("premio", "com_bruta", "emissao", "produtor", "parceiro", "origem", "tipo", "vigencia_inicio")
+
+
+def diferencas(antes: list[PropostaFechamento], depois: list[dict]) -> dict:
+    """Compara as propostas gravadas com a leitura nova: novas, alteradas, canceladas e removidas."""
+    velhas = {_chave(p): p for p in antes}
+    novas = alteradas = canceladas = 0
+    vistos = set()
+    for l in depois:
+        k = _chave(l)
+        vistos.add(k)
+        v = velhas.get(k)
+        if v is None:
+            novas += 1
+            continue
+        if any((l.get(c) or None) != (getattr(v, c) or None) for c in _CAMPOS):
+            if "CANCEL" in (l.get("emissao") or "").upper() and "CANCEL" not in (v.emissao or "").upper():
+                canceladas += 1
+            else:
+                alteradas += 1
+    return {"novas": novas, "alteradas": alteradas, "canceladas": canceladas, "removidas": len(set(velhas) - vistos)}
+
+
+def resumo(d: dict) -> str:
+    partes = [f"{d[k]} {n}" for k, n in (("novas", "nova(s)"), ("alteradas", "alterada(s)"), ("canceladas", "cancelada(s)"),
+                                          ("removidas", "removida(s)")) if d[k]]
+    return ", ".join(partes) or "sem mudanças nas propostas"
+
+
 def gravar(db: Session, entidade: Entidade, leitura: Leitura) -> int:
+    antes = db.scalars(select(PropostaFechamento).where(PropostaFechamento.entidade_id == entidade.id)).all()
+    entidade.fechamento_resumo = resumo(diferencas(antes, leitura.linhas))[:255]
+    entidade.fechamento_erro = None
     db.execute(delete(PropostaFechamento).where(PropostaFechamento.entidade_id == entidade.id))
     for l in leitura.linhas:
         db.add(PropostaFechamento(entidade_id=entidade.id, **l))
@@ -215,9 +255,66 @@ def gravar(db: Session, entidade: Entidade, leitura: Leitura) -> int:
     return len(leitura.linhas)
 
 
+def versao_google(planilha_id: str) -> str | None:
+    """Data da última alteração da planilha (consulta leve, sem baixar). Só com conta de serviço."""
+    if not settings.google_service_account_file:
+        return None
+    token = _token_conta_servico(settings.google_service_account_file)
+    r = httpx.get(f"https://www.googleapis.com/drive/v3/files/{extrair_id(planilha_id)}",
+                  params={"fields": "modifiedTime", "supportsAllDrives": "true"},
+                  headers={"Authorization": f"Bearer {token}"}, timeout=30)
+    if r.status_code in (403, 404):
+        raise ValueError("A conta de serviço não tem acesso: compartilhe a planilha com o e-mail dela (leitor)")
+    r.raise_for_status()
+    return (r.json() or {}).get("modifiedTime")
+
+
+def _depois_de_atualizar(db: Session, entidade: Entidade) -> None:
+    """Recalcula o que depende do FECHAMENTO: novo negócio (previsão) e a conta da comissão em aberto."""
+    from app.services import comissao_produtor, previsao
+
+    previsao.classificar_novos(db, entidade.id)
+    comissao_produtor.gerar_contas_do_mes(db)
+
+
 def sincronizar(db: Session, entidade: Entidade) -> Leitura:
     if not entidade.fechamento_planilha_id:
         raise ValueError("Informe o link ou ID da planilha FECHAMENTO DE PROPOSTAS")
-    leitura = ler_xlsx(baixar(entidade.fechamento_planilha_id))
+    try:
+        versao = versao_google(entidade.fechamento_planilha_id)
+    except (ValueError, httpx.HTTPError):
+        versao = None
+    conteudo = baixar(entidade.fechamento_planilha_id)
+    leitura = ler_xlsx(conteudo)
+    entidade.fechamento_versao = versao or hashlib.sha256(conteudo).hexdigest()
     gravar(db, entidade, leitura)
     return leitura
+
+
+def verificar(db: Session, entidade: Entidade) -> str | None:
+    """Rotina automática: só baixa quando a planilha mudou. Devolve o resumo, ou None se nada mudou."""
+    try:
+        versao = versao_google(entidade.fechamento_planilha_id)
+        if versao and versao == entidade.fechamento_versao:
+            return None
+        conteudo = baixar(entidade.fechamento_planilha_id)
+        versao = versao or hashlib.sha256(conteudo).hexdigest()
+        if versao == entidade.fechamento_versao:
+            return None
+        leitura = ler_xlsx(conteudo)
+        entidade.fechamento_versao = versao
+        gravar(db, entidade, leitura)
+        _depois_de_atualizar(db, entidade)
+        log.info("FECHAMENTO de %s atualizado: %s", entidade.nome, entidade.fechamento_resumo)
+        return entidade.fechamento_resumo
+    except Exception as e:  # noqa: BLE001
+        db.rollback()
+        entidade.fechamento_erro = str(e)[:255]
+        db.commit()
+        log.warning("FECHAMENTO de %s: %s", entidade.nome, e)
+        return None
+
+
+def verificar_todas(db: Session) -> None:
+    for ent in db.scalars(select(Entidade).where(Entidade.fechamento_planilha_id.is_not(None), Entidade.ativo.is_(True))):
+        verificar(db, ent)

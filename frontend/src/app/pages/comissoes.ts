@@ -48,11 +48,17 @@ import {
         @if (fech(); as f) {
           <span class="sutil">
             @if (f.propostas) {
-              · {{ f.propostas }} propostas · sincronizado {{ f.sincronizado_em | dataBr }}
+              · {{ f.propostas }} propostas · atualizado {{ f.sincronizado_em | dataBr }}
+              @if (f.resumo) {
+                ({{ f.resumo }})
+              }
             } @else {
               · não ligado: o vínculo e o "novo negócio" ficam só pela BASE
             }
           </span>
+          @if (f.erro) {
+            <span class="neg"> · não está atualizando</span>
+          }
         }
       </summary>
       <div class="fech-form">
@@ -78,7 +84,14 @@ import {
         </label>
       </div>
       @if (fech(); as f) {
+        @if (f.erro) {
+          <p class="neg">Última verificação falhou: {{ f.erro }}</p>
+        }
         <p class="sutil pequeno">
+          @if (f.planilha_id) {
+            O sistema confere a planilha a cada {{ f.intervalo_minutos }} min e só baixa quando ela
+            muda.
+          }
           @if (f.conta_servico) {
             Acesso pela conta de serviço do Google (compartilhe a planilha com o e-mail dela, como
             leitor).
