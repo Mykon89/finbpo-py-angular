@@ -469,11 +469,9 @@ export class ComissaoProdutoras {
   enviarSaude(p: PlanoComissao, ev: Event) {
     const f = (ev.target as HTMLInputElement).files?.[0];
     if (f)
-      this.api
-        .importarSaude(this.eid()!, p.id!, f)
-        .subscribe({
-          next: (r) => this.ok(`${r.linhas} linhas de saúde lidas.`),
-          error: this.falha,
-        });
+      this.api.importarSaude(this.eid()!, p.id!, f).subscribe({
+        next: (r) => this.ok(`${r.linhas} linhas de saúde lidas.`),
+        error: this.falha,
+      });
   }
 }

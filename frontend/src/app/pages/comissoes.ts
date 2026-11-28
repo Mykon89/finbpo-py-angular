@@ -19,7 +19,7 @@ import {
   imports: [FormsModule, BrlPipe, DataBrPipe],
   template: `
     <header class="cabecalho">
-      <h1>Comissões</h1>
+      <h1>Extratos das seguradoras</h1>
       <div class="acoes-topo">
         <input
           type="month"
