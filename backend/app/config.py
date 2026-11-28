@@ -2,7 +2,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)  # variável vazia = valor padrão
 
     database_url: str = "postgresql+psycopg://finbpo:finbpo@localhost:5432/finbpo"
     secret_key: str = "dev-inseguro-troque-em-producao-0123456789"
