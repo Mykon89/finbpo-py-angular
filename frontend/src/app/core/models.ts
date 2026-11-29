@@ -319,6 +319,7 @@ export interface Comissao {
   parcela: number | null;
   parcela_texto: string | null;
   novo_negocio?: boolean | null;
+  recebida?: boolean | null;
 }
 
 export interface ExtratoComissao {

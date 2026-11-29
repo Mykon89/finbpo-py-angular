@@ -183,3 +183,25 @@ def test_codigo_do_ramo_na_pergunta_e_regra_por_codigo(client, corretora):
     db2 = _db()
     assert {db2.get(Comissao, i).ramo_detalhe for i in (x.id, y.id)} == {"Residencial"}  # vale para todo o código
     assert db2.scalar(select(Pendencia).where(Pendencia.tipo == "ramo_detalhe", Pendencia.status == "aberta")) is None
+
+
+def test_lista_com_periodo_recebida_e_exportacao(client, corretora):
+    from app.models import ExtratoComissao
+
+    eid = corretora["id"]
+    db = _db()
+    ext = ExtratoComissao(entidade_id=eid, codigo="PORTO-1", seguradora="PORTO", data=date(2026, 10, 5),
+                          bruto=Decimal("100"), iss=Decimal("0"), liquido=Decimal("100"), recebido_valor=Decimal("100"))
+    db.add(ext)
+    db.flush()
+    a = _com(db, eid, "CLIENTE COM EXTRATO", "AUTO", "E1")
+    a.extrato_id = ext.id
+    _com(db, eid, "CLIENTE DA BASE", "AUTO", "E2")
+    db.commit()
+    base = f"/api/entidades/{eid}/comissoes"
+    linhas = client.get(f"{base}?data_de=2026-10-01&data_ate=2026-10-31").json()
+    rec = {l["cliente"]: l["recebida"] for l in linhas}
+    assert rec == {"CLIENTE COM EXTRATO": True, "CLIENTE DA BASE": None}
+    assert client.get(f"{base}?data_de=2026-11-01").json() == []
+    r = client.post(f"{base}/exportar", json={"ids": [l["id"] for l in linhas]})
+    assert r.status_code == 200 and r.content[:2] == b"PK"

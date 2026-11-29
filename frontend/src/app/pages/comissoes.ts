@@ -14,6 +14,38 @@ import {
   PastaStatus,
 } from '../core/models';
 
+interface FiltrosComissao {
+  periodo: string;
+  de: string;
+  ate: string;
+  produtor: string;
+  parceiro: string;
+  origem: string;
+  seguradora: string;
+  ramo: string;
+  tipo: string;
+  banco: string;
+}
+const FILTROS_VAZIOS: FiltrosComissao = {
+  periodo: 'mes',
+  de: '',
+  ate: '',
+  produtor: '',
+  parceiro: '',
+  origem: '',
+  seguradora: '',
+  ramo: '',
+  tipo: '',
+  banco: '',
+};
+function lerFiltros(): FiltrosComissao {
+  try {
+    return { ...FILTROS_VAZIOS, ...JSON.parse(localStorage.getItem('filtros-comissoes') ?? '{}') };
+  } catch {
+    return { ...FILTROS_VAZIOS };
+  }
+}
+
 @Component({
   selector: 'app-comissoes',
   imports: [FormsModule, BrlPipe, DataBrPipe],
@@ -364,6 +396,94 @@ import {
           aria-label="Buscar cliente ou apólice"
         />
       </header>
+      <div class="barra-filtros">
+        <label
+          >Período
+          <select [ngModel]="f().periodo" (ngModelChange)="mudar('periodo', $event)">
+            <option value="mes">Mês da página ({{ mes() }})</option>
+            <option value="intervalo">De / até</option>
+          </select>
+        </label>
+        @if (f().periodo === 'intervalo') {
+          <label
+            >De <input type="date" [ngModel]="f().de" (ngModelChange)="mudar('de', $event)"
+          /></label>
+          <label
+            >Até <input type="date" [ngModel]="f().ate" (ngModelChange)="mudar('ate', $event)"
+          /></label>
+        }
+        <label
+          >Produtor
+          <select [ngModel]="f().produtor" (ngModelChange)="mudar('produtor', $event)">
+            <option value="">Todos</option>
+            @for (p of produtores; track p) {
+              <option [value]="p">{{ p }}</option>
+            }
+          </select>
+        </label>
+        <label
+          >Parceiro
+          <select [ngModel]="f().parceiro" (ngModelChange)="mudar('parceiro', $event)">
+            <option value="">Todos</option>
+            @for (p of opcoes().parceiro; track p) {
+              <option [value]="p">{{ p }}</option>
+            }
+          </select>
+        </label>
+        <label
+          >Origem
+          <select [ngModel]="f().origem" (ngModelChange)="mudar('origem', $event)">
+            <option value="">Todas</option>
+            @for (o of origens; track o) {
+              <option [value]="o">{{ o }}</option>
+            }
+          </select>
+        </label>
+        <label
+          >Seguradora
+          <select [ngModel]="f().seguradora" (ngModelChange)="mudar('seguradora', $event)">
+            <option value="">Todas</option>
+            @for (o of opcoes().seguradora; track o) {
+              <option [value]="o">{{ o }}</option>
+            }
+          </select>
+        </label>
+        <label
+          >Ramo
+          <select [ngModel]="f().ramo" (ngModelChange)="mudar('ramo', $event)">
+            <option value="">Todos</option>
+            @for (o of opcoes().ramo; track o) {
+              <option [value]="o">{{ o }}</option>
+            }
+          </select>
+        </label>
+        <label
+          >Tipo
+          <select [ngModel]="f().tipo" (ngModelChange)="mudar('tipo', $event)">
+            <option value="">Todos</option>
+            <option value="novo">Novo negócio</option>
+            <option value="renovacao">Renovação / demais parcelas</option>
+            <option value="estorno">Estornos (negativos)</option>
+            <option value="sem_vinculo">Sem vínculo</option>
+          </select>
+        </label>
+        <label
+          >No banco
+          <select [ngModel]="f().banco" (ngModelChange)="mudar('banco', $event)">
+            <option value="">Todas</option>
+            <option value="sim">Recebidas</option>
+            <option value="nao">Não recebidas</option>
+          </select>
+        </label>
+        <button type="button" class="link" (click)="limparFiltros()">Limpar filtros</button>
+        <button type="button" class="botao" (click)="exportar()">Exportar .xlsx</button>
+      </div>
+      <p class="totais">
+        <strong>{{ totais().qtd }}</strong> linha(s) · Bruta
+        <strong>{{ totais().bruta | brl }}</strong> · Imposto
+        <strong>{{ totais().imposto | brl }}</strong> · Líquida
+        <strong>{{ totais().liquida | brl }}</strong>
+      </p>
       <table>
         <thead>
           <tr>
@@ -536,6 +656,23 @@ import {
     .neg {
       color: var(--negativo);
     }
+    .barra-filtros {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      align-items: end;
+      padding: 8px 16px;
+    }
+    .barra-filtros label {
+      display: flex;
+      flex-direction: column;
+      font-size: 0.75rem;
+      gap: 2px;
+    }
+    .totais {
+      padding: 0 16px 8px;
+      font-size: 0.85rem;
+    }
     .alerta td,
     .kpi.alerta strong {
       color: var(--negativo);
@@ -578,6 +715,9 @@ export class Comissoes {
   }>({});
   busca = signal('');
   limite = signal(200);
+  readonly produtores = ['FABIANA', 'GIOVANNA'];
+  readonly origens = ['KETTE', 'ISADORA', 'ATUALPREV'];
+  f = signal<FiltrosComissao>(lerFiltros());
   erro = signal('');
   importando = signal(false);
   resultado = signal<ImportacaoPlanilha | null>(null);
@@ -602,8 +742,30 @@ export class Comissoes {
         (!f.ramo || (l.ramo_detalhe ?? l.ramo ?? '—') === f.ramo) &&
         (!f.extrato_id || l.extrato_id === f.extrato_id) &&
         (!f.sem_vinculo || this.semVinculo(l)) &&
+        this.passa(l) &&
         (!b || (l.cliente ?? '').toUpperCase().includes(b) || (l.apolice ?? '').includes(b)),
     );
+  });
+  totais = computed(() =>
+    this.linhasFiltradas().reduce(
+      (t, l) => ({
+        qtd: t.qtd + 1,
+        bruta: t.bruta + Number(l.bruta),
+        imposto: t.imposto + Number(l.imposto),
+        liquida: t.liquida + Number(l.liquida),
+      }),
+      { qtd: 0, bruta: 0, imposto: 0, liquida: 0 },
+    ),
+  );
+  opcoes = computed(() => {
+    const uniq = (xs: (string | null | undefined)[]) =>
+      [...new Set(xs.filter((x): x is string => !!x))].sort();
+    const ls = this.linhas();
+    return {
+      parceiro: uniq(ls.map((l) => l.parceiro)),
+      seguradora: uniq(ls.map((l) => l.seguradora)),
+      ramo: uniq(ls.map((l) => l.ramo_detalhe ?? l.ramo)),
+    };
   });
   linhasVisiveis = computed(() => this.linhasFiltradas().slice(0, this.limite()));
 
@@ -712,7 +874,76 @@ export class Comissoes {
       error: (e) => this.erro.set(mensagemErro(e)),
     });
     this.api.extratosComissao(eid, mes).subscribe((e) => this.extratos.set(e));
-    this.api.comissoes(eid, { mes }).subscribe((l) => this.linhas.set(l));
+    this.carregarLinhas();
+  }
+
+  private passa(l: Comissao): boolean {
+    const f = this.f();
+    const norm = (x: string | null | undefined) => (x ?? '').toUpperCase().replace(/[^A-Z]/g, '');
+    if (f.produtor && !norm(l.produtor).startsWith(norm(f.produtor))) return false;
+    if (f.parceiro && l.parceiro !== f.parceiro) return false;
+    if (f.origem && norm(l.origem) !== norm(f.origem)) return false;
+    if (f.seguradora && l.seguradora !== f.seguradora) return false;
+    if (f.ramo && (l.ramo_detalhe ?? l.ramo) !== f.ramo) return false;
+    if (f.tipo === 'novo' && l.novo_negocio !== true) return false;
+    if (f.tipo === 'renovacao' && (l.novo_negocio === true || Number(l.bruta) < 0)) return false;
+    if (f.tipo === 'estorno' && Number(l.bruta) >= 0) return false;
+    if (f.tipo === 'sem_vinculo' && !this.semVinculo(l)) return false;
+    if (f.banco === 'sim' && l.recebida !== true) return false;
+    if (f.banco === 'nao' && l.recebida !== false) return false;
+    return true;
+  }
+
+  mudar(campo: keyof FiltrosComissao, valor: string) {
+    this.f.update((x) => ({ ...x, [campo]: valor }));
+    this.limite.set(200);
+    try {
+      localStorage.setItem('filtros-comissoes', JSON.stringify(this.f()));
+    } catch {
+      /* sem armazenamento: só não lembra */
+    }
+    if (campo === 'periodo' || campo === 'de' || campo === 'ate') this.carregarLinhas();
+  }
+
+  limparFiltros() {
+    this.f.set({ ...FILTROS_VAZIOS });
+    this.filtro.set({});
+    this.busca.set('');
+    try {
+      localStorage.removeItem('filtros-comissoes');
+    } catch {
+      /* ignora */
+    }
+    this.carregarLinhas();
+  }
+
+  exportar() {
+    const eid = this.ent.id();
+    if (!eid) return;
+    this.api
+      .exportarComissoes(
+        eid,
+        this.linhasFiltradas().map((l) => l.id),
+      )
+      .subscribe((b) => {
+        const url = URL.createObjectURL(b);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `comissoes-${this.mes()}.xlsx`;
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+  }
+
+  private carregarLinhas() {
+    const eid = this.ent.id();
+    if (!eid) return;
+    const f = this.f();
+    const filtro =
+      f.periodo === 'intervalo' && (f.de || f.ate)
+        ? { data_de: f.de || undefined, data_ate: f.ate || undefined, limite: 10000 }
+        : { mes: this.mes() };
+    this.api.comissoes(eid, filtro).subscribe((l) => this.linhas.set(l));
   }
 
   semVinculo(l: Comissao) {

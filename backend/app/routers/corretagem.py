@@ -8,6 +8,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, HTTPException, Query, UploadFile
+from pydantic import BaseModel
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import selectinload
 
@@ -164,6 +165,8 @@ def listar_comissoes(
     entidade: EntidadeDep,
     db: DB,
     mes: str | None = None,
+    data_de: date | None = None,
+    data_ate: date | None = None,
     seguradora: str | None = None,
     ramo: str | None = None,
     extrato_id: int | None = None,
@@ -172,7 +175,12 @@ def listar_comissoes(
     limite: int = Query(2000, le=10000),
 ):
     stmt = select(Comissao).where(Comissao.entidade_id == entidade.id)
-    if mes:
+    if data_de or data_ate:  # período livre tem prioridade sobre o mês
+        if data_de:
+            stmt = stmt.where(Comissao.data >= data_de)
+        if data_ate:
+            stmt = stmt.where(Comissao.data <= data_ate)
+    elif mes:
         ini, fim = _mes(mes)
         stmt = stmt.where(Comissao.data >= ini, Comissao.data < fim)
     if seguradora:
@@ -187,7 +195,48 @@ def listar_comissoes(
         stmt = stmt.where(or_(Comissao.cliente.ilike(termo), Comissao.apolice.ilike(termo)))
     if sem_vinculo:
         stmt = stmt.where(Comissao.origem.is_(None), Comissao.produtor.is_(None), Comissao.parceiro.is_(None))
-    return db.scalars(stmt.order_by(Comissao.data, Comissao.seguradora, Comissao.id).limit(limite)).all()
+    linhas = db.scalars(stmt.order_by(Comissao.data, Comissao.seguradora, Comissao.id).limit(limite)).all()
+    ext_ids = {c.extrato_id for c in linhas if c.extrato_id}
+    recebidos = dict(db.execute(select(ExtratoComissao.id, ExtratoComissao.recebido_valor.is_not(None))
+                                .where(ExtratoComissao.id.in_(ext_ids))).all()) if ext_ids else {}
+    saida = []
+    for c in linhas:
+        x = ComissaoLer.model_validate(c)
+        x.recebida = recebidos.get(c.extrato_id) if c.extrato_id else None
+        saida.append(x)
+    return saida
+
+
+class _Exportar(BaseModel):
+    ids: list[int]
+
+
+@router.post("/comissoes/exportar")
+def exportar_comissoes(dados: _Exportar, entidade: EntidadeDep, db: DB):
+    """Planilha .xlsx com as linhas filtradas na tela (para conferir com a produtora)."""
+    from io import BytesIO
+
+    from fastapi import Response
+    from openpyxl import Workbook
+
+    linhas = db.scalars(select(Comissao).where(Comissao.entidade_id == entidade.id, Comissao.id.in_(dados.ids[:20000]))
+                        .order_by(Comissao.data, Comissao.seguradora, Comissao.id)).all()
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "COMISSOES"
+    ws.append(["DATA", "SEGURADORA", "RAMO", "APÓLICE", "CLIENTE", "PARCELA", "BRUTA", "IMPOSTO", "LÍQUIDA",
+               "ORIGEM", "PRODUTOR", "PARCEIRO", "NOVO NEGÓCIO", "OBSERVAÇÃO"])
+    for c in linhas:
+        ws.append([c.data, c.seguradora, c.ramo_detalhe or c.ramo, c.apolice, c.cliente, c.parcela_texto or c.parcela,
+                   float(c.bruta), float(c.imposto), float(c.liquida), c.origem, c.produtor, c.parceiro,
+                   {True: "SIM", False: "NÃO"}.get(c.novo_negocio, ""), c.observacao])
+    for col in "GHI":
+        for cel in ws[col][1:]:
+            cel.number_format = '#,##0.00'
+    buf = BytesIO()
+    wb.save(buf)
+    return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="comissoes.xlsx"'})
 
 
 @router.patch("/comissoes/{comissao_id}", response_model=ComissaoLer)

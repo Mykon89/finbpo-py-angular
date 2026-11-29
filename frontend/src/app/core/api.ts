@@ -299,14 +299,20 @@ export class Api {
     eid: number,
     filtro: {
       mes?: string;
+      data_de?: string;
+      data_ate?: string;
       seguradora?: string;
       ramo?: string;
       extrato_id?: number;
       busca?: string;
       sem_vinculo?: boolean;
+      limite?: number;
     },
   ) {
     return this.http.get<Comissao[]>(`${this.e(eid)}/comissoes`, { params: params(filtro) });
+  }
+  exportarComissoes(eid: number, ids: number[]) {
+    return this.http.post(`${this.e(eid)}/comissoes/exportar`, { ids }, { responseType: 'blob' });
   }
   atualizarComissao(eid: number, id: number, dados: Partial<Comissao>) {
     return this.http.patch<Comissao>(`${this.e(eid)}/comissoes/${id}`, dados);
