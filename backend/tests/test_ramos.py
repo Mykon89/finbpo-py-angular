@@ -174,6 +174,7 @@ def test_codigo_do_ramo_na_pergunta_e_regra_por_codigo(client, corretora):
     ps = db.scalars(select(Pendencia).where(Pendencia.tipo == "ramo_detalhe")).all()
     assert len(ps) == 2 and all("código do ramo 114" in p.titulo for p in ps)
     tela = client.get(f"/api/entidades/{eid}/pendencias").json()
+    assert all(p["extratos"] == ["BASE da planilha, comissão de 05/10/2026"] for p in tela if p["tipo"] == "ramo_detalhe")
     assert all(p["contexto"] == {"ramo_codigo": "114", "seguradora": "PORTO"} for p in tela if p["tipo"] == "ramo_detalhe")
     r = client.post(f"/api/entidades/{eid}/pendencias/{ps[0].id}/responder",
                     json={"opcao": "Residencial", "valores": {"por_codigo": True}, "sempre": True})

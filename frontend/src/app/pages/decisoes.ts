@@ -56,6 +56,11 @@ import { Perfil } from '../core/perfil';
         @if (p.descricao) {
           <p class="sutil">{{ p.descricao }}</p>
         }
+        @if (p.extratos?.length) {
+          <p class="pequeno origem">
+            📄 {{ p.extratos!.length > 1 ? 'Extratos' : 'Extrato' }}: {{ p.extratos!.join(' · ') }}
+          </p>
+        }
         @if (p.status === 'aberta' && !perfil.leitor()) {
           <div class="opcoes">
             @for (o of p.opcoes; track o.id) {

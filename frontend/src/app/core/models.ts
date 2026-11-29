@@ -472,6 +472,7 @@ export interface Pendencia {
   resolvida_em: string | null;
   resposta: { opcao: string; sempre: boolean } | null;
   contexto?: Record<string, string>;
+  extratos?: string[];
 }
 
 export interface ResumoPendencias {

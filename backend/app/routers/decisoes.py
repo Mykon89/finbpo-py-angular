@@ -7,7 +7,8 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 
 from app.deps import DB, EntidadeDep, UsuarioAtual, obter_do_escopo
-from app.models import Categoria, ConexaoBancaria, Contraparte, Pendencia, RegraAprendida, RegraCategorizacao
+from app.models import (Categoria, Comissao, ConexaoBancaria, Contraparte, ExtratoComissao, Pendencia, RegraAprendida,
+                        RegraCategorizacao)
 from app.services import decisoes
 
 router = APIRouter(prefix="/entidades/{entidade_id}", tags=["decisoes"])
@@ -27,16 +28,50 @@ class PendenciaLer(BaseModel):
     resolvida_em: datetime | None
     resposta: dict | None
     contexto: dict = {}  # só campos sem dado pessoal (código do ramo, seguradora)
+    extratos: list[str] = []  # de onde veio a comissão: extrato, data e arquivo (para saber onde procurar)
 
 
 _CONTEXTO_PUBLICO = ("ramo_codigo", "seguradora")
 
 
-def _ler(p: Pendencia) -> PendenciaLer:
+_TIPOS_COMISSAO = ("vinculo", "ramo", "ramo_detalhe", "negativo", "novo_negocio")
+
+
+def _ids_comissao(p: Pendencia) -> list[int]:
+    if p.tipo not in _TIPOS_COMISSAO:
+        return []
+    ctx = p.contexto or {}
+    ids = ctx.get("ids") or ([ctx["comissao_id"]] if ctx.get("comissao_id") else [])
+    return [i for i in ids if isinstance(i, int)]
+
+
+def _origens(db, pendencias: list[Pendencia]) -> dict[int, list[str]]:
+    """Extrato (código, data e arquivo) de cada comissão das perguntas; sem extrato = veio da BASE da planilha."""
+    todos = {i for p in pendencias for i in _ids_comissao(p)}
+    if not todos:
+        return {}
+    linhas = db.execute(select(Comissao.id, Comissao.data, ExtratoComissao.codigo, ExtratoComissao.data, ExtratoComissao.arquivo)
+                        .outerjoin(ExtratoComissao, ExtratoComissao.id == Comissao.extrato_id)
+                        .where(Comissao.id.in_(todos))).all()
+    por_id = {}
+    for cid, cdata, cod, edata, arq in linhas:
+        if cod:
+            por_id[cid] = f"{cod} de {(edata or cdata):%d/%m/%Y}" + (f" (arquivo {arq})" if arq else "")
+        else:
+            por_id[cid] = f"BASE da planilha, comissão de {cdata:%d/%m/%Y}"
+    saida = {}
+    for p in pendencias:
+        vistos = list(dict.fromkeys(por_id[i] for i in _ids_comissao(p) if i in por_id))
+        saida[p.id] = vistos[:5] + ([f"e mais {len(vistos) - 5}"] if len(vistos) > 5 else [])
+    return saida
+
+
+def _ler(p: Pendencia, origens: dict[int, list[str]] | None = None) -> PendenciaLer:
     return PendenciaLer(id=p.id, tipo=p.tipo, tipo_rotulo=decisoes.TIPOS.get(p.tipo, p.tipo), titulo=p.titulo, descricao=p.descricao,
                         opcoes=p.opcoes or [], sugestao=p.sugestao, status=p.status, ocorrencias=p.ocorrencias,
                         criada_em=p.criada_em, resolvida_em=p.resolvida_em, resposta=p.resposta,
-                        contexto={k: v for k, v in (p.contexto or {}).items() if k in _CONTEXTO_PUBLICO and v})
+                        contexto={k: v for k, v in (p.contexto or {}).items() if k in _CONTEXTO_PUBLICO and v},
+                        extratos=(origens or {}).get(p.id, []))
 
 
 @router.get("/pendencias", response_model=list[PendenciaLer])
@@ -44,7 +79,9 @@ def listar(entidade: EntidadeDep, db: DB, status: str = "aberta", tipo: str | No
     stmt = select(Pendencia).where(Pendencia.entidade_id == entidade.id, Pendencia.status == status)
     if tipo:
         stmt = stmt.where(Pendencia.tipo == tipo)
-    return [_ler(p) for p in db.scalars(stmt.order_by(Pendencia.criada_em.desc(), Pendencia.id.desc()).limit(limite))]
+    ps = db.scalars(stmt.order_by(Pendencia.criada_em.desc(), Pendencia.id.desc()).limit(limite)).all()
+    origens = _origens(db, ps)
+    return [_ler(p, origens) for p in ps]
 
 
 @router.get("/pendencias/resumo")
