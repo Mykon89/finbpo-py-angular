@@ -62,6 +62,24 @@ import { Categoria, StatusTitulo, TipoTitulo, Titulo } from '../core/models';
     }
 
     <div class="filtros">
+      <input
+        type="month"
+        [ngModel]="mes()"
+        (ngModelChange)="mes.set($event)"
+        [disabled]="todos()"
+        aria-label="Mês de vencimento"
+      />
+      <label class="chip"
+        ><input type="checkbox" [checked]="todos()" (change)="todos.set(!todos())" /> Todos os
+        meses</label
+      >
+      @if (!todos()) {
+        <label class="chip"
+          ><input type="checkbox" [checked]="atrasados()" (change)="atrasados.set(!atrasados())" />
+          Incluir atrasados</label
+        >
+      }
+      <span class="divisor"></span>
       @for (s of opcoesStatus; track s.valor) {
         <label class="chip"
           ><input
@@ -72,6 +90,7 @@ import { Categoria, StatusTitulo, TipoTitulo, Titulo } from '../core/models';
           {{ s.rotulo }}</label
         >
       }
+      <span class="sutil">{{ titulos().length }} conta(s) ·</span>
       <span class="sutil"
         >Total em aberto: <strong>{{ totalAberto() | brl }}</strong></span
       >
@@ -129,6 +148,11 @@ import { Categoria, StatusTitulo, TipoTitulo, Titulo } from '../core/models';
     .largo {
       grid-column: 1 / -1;
     }
+    .divisor {
+      width: 1px;
+      height: 20px;
+      background: var(--borda, #ccc);
+    }
     .filtros {
       display: flex;
       flex-wrap: wrap;
@@ -163,6 +187,9 @@ export class Titulos {
   titulos = signal<Titulo[]>([]);
   categorias = signal<Categoria[]>([]);
   status = signal<StatusTitulo[]>(['aberto', 'parcial']);
+  mes = signal(hojeIso().slice(0, 7));
+  todos = signal(false);
+  atrasados = signal(true);
   formAberto = signal(false);
   erro = signal('');
   hoje = hojeIso();
@@ -192,8 +219,19 @@ export class Titulos {
     const eid = this.ent.id();
     if (!eid) return;
     this.api
-      .titulos(eid, { tipo: this.tipo(), status: this.status() })
+      .titulos(eid, { tipo: this.tipo(), status: this.status(), ...this.periodo() })
       .subscribe((t) => this.titulos.set(t));
+  }
+
+  private periodo() {
+    if (this.todos() || !this.mes()) return {};
+    const [a, m] = this.mes().split('-').map(Number);
+    const fim = new Date(a, m, 0).getDate();
+    return {
+      vencimento_de: `${this.mes()}-01`,
+      vencimento_ate: `${this.mes()}-${String(fim).padStart(2, '0')}`,
+      incluir_atrasados: this.atrasados(),
+    };
   }
 
   alternar(s: StatusTitulo) {

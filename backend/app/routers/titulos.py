@@ -1,8 +1,8 @@
 import uuid
 from datetime import date
 
-from fastapi import APIRouter, HTTPException
-from sqlalchemy import select
+from fastapi import APIRouter, HTTPException, Query
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.deps import DB, EntidadeDep, obter_do_escopo
@@ -37,20 +37,28 @@ def listar(
     entidade: EntidadeDep,
     db: DB,
     tipo: TipoTitulo | None = None,
-    status: list[StatusTitulo] | None = None,
+    status: list[StatusTitulo] | None = Query(None),  # sem Query o FastAPI ignorava o filtro da tela
     vencimento_de: date | None = None,
     vencimento_ate: date | None = None,
-    limite: int = 500,
+    incluir_atrasados: bool = False,
+    limite: int = Query(5000, le=20000),
 ):
     stmt = select(Titulo).options(selectinload(Titulo.baixas)).where(Titulo.entidade_id == entidade.id)
     if tipo:
         stmt = stmt.where(Titulo.tipo == tipo)
     if status:
         stmt = stmt.where(Titulo.status.in_(status))
+    periodo = []
     if vencimento_de:
-        stmt = stmt.where(Titulo.vencimento >= vencimento_de)
+        periodo.append(Titulo.vencimento >= vencimento_de)
     if vencimento_ate:
-        stmt = stmt.where(Titulo.vencimento <= vencimento_ate)
+        periodo.append(Titulo.vencimento <= vencimento_ate)
+    if periodo and incluir_atrasados and vencimento_de:
+        # o mês escolhido + o que ficou em aberto de antes
+        atrasado = and_(Titulo.vencimento < vencimento_de, Titulo.status.in_([StatusTitulo.ABERTO, StatusTitulo.PARCIAL]))
+        stmt = stmt.where(or_(and_(*periodo), atrasado))
+    elif periodo:
+        stmt = stmt.where(*periodo)
     return db.scalars(stmt.order_by(Titulo.vencimento, Titulo.id).limit(limite)).all()
 
 

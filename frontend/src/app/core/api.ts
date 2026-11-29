@@ -350,6 +350,7 @@ export class Api {
       status?: StatusTitulo[];
       vencimento_de?: string;
       vencimento_ate?: string;
+      incluir_atrasados?: boolean;
     },
   ) {
     return this.http.get<Titulo[]>(`${this.e(eid)}/titulos`, { params: params(filtro) });

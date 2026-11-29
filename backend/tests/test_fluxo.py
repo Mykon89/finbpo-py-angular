@@ -90,3 +90,19 @@ def test_isolamento_entre_entidades(client, corretora):
         json={"tipo": "receber", "descricao": "X", "valor": "10", "vencimento": "2026-10-01"},
     ).json()[0]
     assert client.get(f"/api/entidades/{clinica['id']}/titulos/{t['id']}").status_code == 404
+
+
+def test_filtro_de_status_e_mes_nos_titulos(client, corretora):
+    eid = corretora["id"]
+    base = f"/api/entidades/{eid}/titulos"
+    for desc, venc in (("ATRASADA", "2026-06-10"), ("DO MES", "2026-11-15"), ("PAGA", "2026-11-05"), ("FUTURA", "2026-12-10")):
+        t = client.post(base, json={"tipo": "pagar", "descricao": desc, "valor": "10", "vencimento": venc}).json()[0]
+        if desc == "PAGA":
+            r = client.post(f"{base}/{t['id']}/baixar", json={"data": "2026-11-05", "valor": "10"})
+            assert r.status_code in (200, 201), r.text
+    so_abertas = client.get(f"{base}?tipo=pagar&status=aberto&status=parcial").json()
+    assert {t["descricao"] for t in so_abertas} == {"ATRASADA", "DO MES", "FUTURA"}  # o filtro de status vale
+    mes = client.get(f"{base}?tipo=pagar&status=aberto&vencimento_de=2026-11-01&vencimento_ate=2026-11-30&incluir_atrasados=true").json()
+    assert {t["descricao"] for t in mes} == {"ATRASADA", "DO MES"}
+    pagas = client.get(f"{base}?tipo=pagar&status=pago&vencimento_de=2026-11-01&vencimento_ate=2026-11-30").json()
+    assert [t["descricao"] for t in pagas] == ["PAGA"]
