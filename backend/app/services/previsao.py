@@ -155,12 +155,12 @@ def prever(db: Session, entidade_id: int, meses: int = 6, hoje: date | None = No
             continue
         ini = max(_mes(c.data, 1), mes_atual)
         if (mes_atual.year * 12 + mes_atual.month) - (c.data.year * 12 + c.data.month) >= 2:
-            atrasados.append(ItemPrevisao("parcela", f"{_mes(c.data, 1):%Y-%m}", c.seguradora, c.cliente or "", c.apolice, c.ramo,
+            atrasados.append(ItemPrevisao("parcela", f"{_mes(c.data, 1):%Y-%m}", c.seguradora, c.cliente or "", c.apolice, c.ramo_detalhe or c.ramo,
                                           valor, f"última {n}/{tot} em {c.data:%d/%m/%Y}; parcela seguinte não chegou"))
         for i in range(resta):
             m = _mes(ini, i)
             if m in horizonte:
-                itens.append(ItemPrevisao("parcela", f"{m:%Y-%m}", c.seguradora, c.cliente or "", c.apolice, c.ramo, valor,
+                itens.append(ItemPrevisao("parcela", f"{m:%Y-%m}", c.seguradora, c.cliente or "", c.apolice, c.ramo_detalhe or c.ramo, valor,
                                           f"parcela {n + i + 1}/{tot}"))
 
     # 2) recorrentes (saúde, odonto, vida, pet): média dos últimos 3 meses, se recebeu em 2 deles e no último ou penúltimo
@@ -184,7 +184,7 @@ def prever(db: Session, entidade_id: int, meses: int = 6, hoje: date | None = No
         for m in horizonte:
             if m == mes_atual and valores.get(mes_atual, Z) > 0:
                 continue  # já recebeu neste mês
-            itens.append(ItemPrevisao("recorrente", f"{m:%Y-%m}", c.seguradora, c.cliente or "", c.apolice, c.ramo, media,
+            itens.append(ItemPrevisao("recorrente", f"{m:%Y-%m}", c.seguradora, c.cliente or "", c.apolice, c.ramo_detalhe or c.ramo, media,
                                       "média dos últimos 3 meses"))
 
     # 3) propostas do FECHAMENTO (últimos 3 meses) ainda sem comissão na BASE

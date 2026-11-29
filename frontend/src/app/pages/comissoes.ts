@@ -381,7 +381,7 @@ import {
             <tr [class.alerta]="!l.produtor && !l.parceiro">
               <td>{{ l.data | dataBr }}</td>
               <td>
-                {{ l.seguradora }}<span class="sutil"> · {{ l.ramo }}</span>
+                {{ l.seguradora }}<span class="sutil"> · {{ l.ramo_detalhe ?? l.ramo }}</span>
                 @if (l.parcela) {
                   <span class="sutil"> · parc. {{ l.parcela_texto ?? l.parcela }}</span>
                 }
@@ -591,7 +591,7 @@ export class Comissoes {
     return this.linhas().filter(
       (l) =>
         (!f.seguradora || l.seguradora === f.seguradora) &&
-        (!f.ramo || (l.ramo ?? '—') === f.ramo) &&
+        (!f.ramo || (l.ramo_detalhe ?? l.ramo ?? '—') === f.ramo) &&
         (!f.extrato_id || l.extrato_id === f.extrato_id) &&
         (!f.sem_vinculo || (!l.produtor && !l.parceiro)) &&
         (!b || (l.cliente ?? '').toUpperCase().includes(b) || (l.apolice ?? '').includes(b)),

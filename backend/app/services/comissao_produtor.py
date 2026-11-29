@@ -136,7 +136,7 @@ def pl_clientes(db: Session, plano: PlanoComissao, ano: int, mes: int) -> list[d
         nome = _nome_chave(c.cliente)
         cand = [p for p in fech.get(seg, []) if nomes_batem(nome, _nome_chave(p.cliente))]
         p = max(cand, key=lambda x: (x.ano, x.mes, x.linha)) if cand else None
-        saida.append({"chave": chave, "cliente": c.cliente, "seguradora": seg, "ramo": c.ramo, "pl": _d(p.premio) if p else Z,
+        saida.append({"chave": chave, "cliente": c.cliente, "seguradora": seg, "ramo": c.ramo_detalhe or c.ramo, "pl": _d(p.premio) if p else Z,
                       "fonte": f"FECHAMENTO {p.aba} linha {p.linha}" if p else "sem FECHAMENTO", "incluido": chave not in excluidos})
     return sorted(saida, key=lambda x: -x["pl"])
 
@@ -244,7 +244,7 @@ def apurar(db: Session, plano: PlanoComissao, ano: int, mes: int, pl_extra: Deci
         "a_pagar": max(bruto_total, Z) if not pendente_meta else Z,
         "meta_pendente": pendente_meta,
         "clientes_pl": clientes,
-        "linhas": [{"data": c.data, "seguradora": c.seguradora, "ramo": c.ramo, "cliente": c.cliente, "bruta": c.bruta, "parcela": c.parcela_texto}
+        "linhas": [{"data": c.data, "seguradora": c.seguradora, "ramo": c.ramo_detalhe or c.ramo, "cliente": c.cliente, "bruta": c.bruta, "parcela": c.parcela_texto}
                    for c in linhas],
     }
 

@@ -307,6 +307,7 @@ export interface Comissao {
   apolice: string | null;
   seguradora: string;
   ramo: string | null;
+  ramo_detalhe: string | null;
   cliente: string | null;
   bruta: string;
   imposto: string;

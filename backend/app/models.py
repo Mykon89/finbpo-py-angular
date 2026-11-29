@@ -370,7 +370,8 @@ class Comissao(Base):
     data: Mapped[date] = mapped_column(Date, index=True)  # data do extrato
     apolice: Mapped[str | None] = mapped_column(String(80))
     seguradora: Mapped[str] = mapped_column(String(60), index=True)
-    ramo: Mapped[str | None] = mapped_column(String(40), index=True)
+    ramo: Mapped[str | None] = mapped_column(String(40), index=True)  # categoria (AUTO, RE...): regras de vínculo/meta
+    ramo_detalhe: Mapped[str | None] = mapped_column(String(60), index=True)  # o que aparece: Residencial, Frota...
     cliente: Mapped[str | None] = mapped_column(String(200))
     bruta: Mapped[Decimal] = mapped_column(Dinheiro)
     imposto: Mapped[Decimal] = mapped_column(Dinheiro, default=Decimal("0"))

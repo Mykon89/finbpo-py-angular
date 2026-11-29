@@ -34,6 +34,7 @@ TIPOS = {
     "credito_sem_extrato": "Crédito sem extrato de comissão",
     "vinculo": "Comissão sem origem/produtor/parceiro",
     "ramo": "Ramo desconhecido",
+    "ramo_detalhe": "Qual o ramo (RE)?",
     "divergencia": "Extrato com diferença",
     "arquivo": "Arquivo não reconhecido",
     "negativo": "Comissão negativa",
@@ -327,6 +328,18 @@ def _resp_ramo(db, p, opcao, valores, sempre, uid):
     return None
 
 
+def _resp_ramo_detalhe(db, p, opcao, valores, sempre, uid):
+    det = (valores.get("ramo_detalhe") or "").strip() if opcao == "OUTRO" else opcao
+    if not det:
+        raise HTTPException(422, "Informe o ramo")
+    det = det if det != det.upper() else det.title()
+    for c in db.scalars(select(Comissao).where(Comissao.id.in_(p.contexto.get("ids", [])))):
+        c.ramo_detalhe = det
+    # sempre aprende: a chave é a apólice, então as próximas parcelas dela saem com o mesmo ramo
+    return aprender(db, p.entidade_id, "ramo_detalhe", p.chave,
+                    f"{p.contexto.get('cliente')} ({p.contexto.get('seguradora')}) → {det}", {"ramo_detalhe": det}, uid)
+
+
 TRATAMENTO_NEGATIVO = {"ESTORNO": "Estorno", "CANCELAMENTO": "Cancelamento", "COCORRETAGEM": "Cocorretagem (TRUST CCC)", "AJUSTE": "Ajuste"}
 
 
@@ -377,7 +390,7 @@ def _resp_novo(db, p, opcao, valores, sempre, uid):
 
 RESPONDER = {
     "categoria": _resp_categoria, "pagador": _resp_pagador, "credito_sem_extrato": _resp_credito, "vinculo": _resp_vinculo,
-    "ramo": _resp_ramo, "negativo": _resp_negativo, "divergencia": _resp_divergencia, "arquivo": _resp_arquivo,
+    "ramo": _resp_ramo, "ramo_detalhe": _resp_ramo_detalhe, "negativo": _resp_negativo, "divergencia": _resp_divergencia, "arquivo": _resp_arquivo,
     "novo_negocio": _resp_novo,
 }
 

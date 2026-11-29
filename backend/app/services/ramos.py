@@ -1,0 +1,125 @@
+"""Ramo detalhado: abre "RE" em Residencial, Empresarial, Condomínio... e "AUTO" em Automóvel ou Frota.
+
+O campo `ramo` continua com a categoria (AUTO, RE...) usada nas regras de vínculo, meta e PL; `ramo_detalhe` é o que
+aparece nas telas e relatórios. Ordem: resposta dada na Central de decisões > FECHAMENTO > texto do próprio extrato >
+padrão da categoria. RE sem detalhe vira pergunta (aprende por apólice).
+"""
+
+import re
+from collections import defaultdict
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import Comissao, PropostaFechamento
+from app.services import decisoes
+from app.services.comissoes import _nome_chave, _sem_acento, cat_ramo, nomes_batem
+from app.services.fechamento import norm_seguradora
+
+# (padrão no texto do ramo, nome padronizado, família)
+_DETALHES = [
+    (r"FROTA", "Frota", "AUTO"),
+    (r"AUTO|MOTO|CAMINH", "Automóvel", "AUTO"),
+    (r"RESID|^RD$", "Residencial", "RE"),
+    (r"EMPRES", "Empresarial", "RE"),
+    (r"CONDOM", "Condomínio", "RE"),
+    (r"RC\s*PROF|RESP\w*\s+CIVIL\s+PROF", "RC Profissional", "RE"),
+    (r"RC\s*OBRA|OBRAS", "RC Obras", "RE"),
+    (r"RESP\w*\s+CIVIL|^RC\b", "Responsabilidade Civil", "RE"),
+    (r"EVENTO", "Evento", "RE"),
+    (r"EQUIPAMENTO", "Equipamentos", "RE"),
+    (r"FRANQUIA", "Franquia", "RE"),
+    (r"FIAN", "Fiança", "RE"),
+]
+DETALHES_RE = [n for _, n, f in _DETALHES if f == "RE"]
+_FAMILIA = {n: f for _, n, f in _DETALHES}
+_ROTULOS = {"AUTO": "Automóvel", "VIDA": "Vida", "SAUDE": "Saúde", "ODONTO": "Odonto", "CONSORCIO": "Consórcio",
+            "VIAGEM": "Viagem", "PET": "Pet", "BONIFICACAO": "Bonificação", "FIANCA": "Fiança",
+            "RC PROFISSIONAL": "RC Profissional", "CARTAO": "Cartão", "DEBITO": "Débito", "SALDO": "Saldo"}
+
+
+def nomear(texto: str | None) -> str | None:
+    """Nome padronizado quando o texto já diz o ramo específico (Residencial, Frota...); senão None."""
+    s = _sem_acento(texto or "").upper().strip()
+    for padrao, nome, _ in _DETALHES:
+        if re.search(padrao, s):
+            return nome
+    return None
+
+
+def familia(texto: str | None) -> str:
+    n = nomear(texto)
+    if n:
+        return _FAMILIA[n]
+    c = cat_ramo(texto)
+    return "RE" if c in ("RE", "RC PROFISSIONAL", "FIANCA") else c
+
+
+def rotulo(cat: str | None) -> str:
+    """Ramo de exibição quando não há detalhe (nunca "AUTO": sempre "Automóvel")."""
+    c = (cat or "").upper()
+    return nomear(c) or _ROTULOS.get(c) or (c.title() if c else "—")
+
+
+def _chave(c: Comissao) -> str:
+    return f"{norm_seguradora(c.seguradora)}|{(c.apolice or '').strip() or _nome_chave(c.cliente)}"
+
+
+def detalhar(db: Session, entidade_id: int, perguntar: bool = True) -> dict:
+    """Preenche ramo_detalhe de todas as comissões da entidade. Devolve contagens."""
+    fech: dict[str, list] = defaultdict(list)
+    for p in db.scalars(select(PropostaFechamento).where(PropostaFechamento.entidade_id == entidade_id)):
+        n = nomear(p.ramo)
+        if n:
+            fech[p.seguradora].append(((p.ano, p.mes, p.linha), _nome_chave(p.cliente), _FAMILIA[n], n))
+    regras = {r.chave: r.acao.get("ramo_detalhe") for r in db.scalars(select(decisoes.RegraAprendida).where(
+        decisoes.RegraAprendida.entidade_id == entidade_id, decisoes.RegraAprendida.tipo == "ramo_detalhe",
+        decisoes.RegraAprendida.ativa.is_(True)))}
+    cache: dict[tuple, str | None] = {}
+    sem: dict[str, list[Comissao]] = defaultdict(list)
+    cont = {"fechamento": 0, "aprendido": 0, "extrato": 0, "padrao": 0, "perguntas": 0}
+    for c in db.scalars(select(Comissao).where(Comissao.entidade_id == entidade_id)):
+        fam = familia(c.ramo)
+        chave = _chave(c)
+        det = None
+        if chave in regras:
+            det, origem = regras[chave], "aprendido"
+        if not det and fam in ("RE", "AUTO"):
+            seg, nome = norm_seguradora(c.seguradora), _nome_chave(c.cliente)
+            k = (seg, nome, fam)
+            if k not in cache:
+                cand = [x for x in fech.get(seg, []) if x[2] == fam and nomes_batem(nome, x[1])]
+                cache[k] = max(cand)[3] if cand else None
+            det, origem = cache[k], "fechamento"
+        if not det:
+            det, origem = nomear(c.ramo), "extrato"
+        if not det and fam != "RE":
+            det, origem = rotulo(c.ramo), "padrao"
+        if det:
+            cont[origem] += 1
+            if c.ramo_detalhe != det:
+                c.ramo_detalhe = det
+        else:
+            c.ramo_detalhe = "RE"
+            if c.bruta and c.bruta > 0:
+                sem[chave].append(c)
+    if perguntar:
+        opcoes = [{"id": n, "rotulo": n} for n in DETALHES_RE]
+        opcoes.append({"id": "OUTRO", "rotulo": "Outro", "campos": ["ramo_detalhe"]})
+        for chave, cs in sem.items():
+            c = cs[-1]
+            decisoes.perguntar(
+                db, entidade_id, "ramo_detalhe", chave, f"Qual o ramo de {(c.cliente or '?')[:80]} ({c.seguradora})?",
+                f"Comissão de RE sem o ramo específico (apólice {c.apolice or '—'}) e o cliente não está no FECHAMENTO. "
+                "Responda uma vez: as próximas parcelas dessa apólice saem com o mesmo ramo.",
+                {"ids": [x.id for x in cs], "cliente": c.cliente, "seguradora": c.seguradora, "apolice": c.apolice}, opcoes)
+            cont["perguntas"] += 1
+    db.commit()
+    return cont
+
+
+def detalhar_todas(db: Session) -> None:
+    from app.models import Entidade, Segmento
+
+    for e in db.scalars(select(Entidade).where(Entidade.segmento == Segmento.CORRETORA, Entidade.ativo.is_(True))):
+        detalhar(db, e.id)

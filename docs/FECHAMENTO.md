@@ -47,3 +47,9 @@ Ainda dá para **subir o .xlsx** (Arquivo → Fazer download → .xlsx) no mesmo
 |---|---|
 | SulAmérica | 1ª comissão do contrato (pela apólice ou pelo nome) **e** o FECHAMENTO não diz "Renovação". Nos 2 primeiros meses de histórico, só conta se o FECHAMENTO disser "Seguro Novo". |
 | Demais | Positivo com parcela 1, TOTAL ou ÚNICA (regra do comparativo da planilha). |
+
+## Ramo detalhado
+O ramo exibido sai do FECHAMENTO (mesmo cliente e seguradora): **RE** vira Residencial, Empresarial, Condomínio,
+RC Profissional, RC Obras, Responsabilidade Civil, Evento, Equipamentos, Franquia ou Fiança; **AUTO** vira Automóvel
+ou Frota. As regras (vínculo, meta, PL) continuam usando a categoria (RE/AUTO). RE sem FECHAMENTO vira pergunta na
+Central de decisões e a resposta vale para as próximas parcelas da mesma apólice.

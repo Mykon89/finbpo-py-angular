@@ -271,9 +271,10 @@ def versao_google(planilha_id: str) -> str | None:
 
 def _depois_de_atualizar(db: Session, entidade: Entidade) -> None:
     """Recalcula o que depende do FECHAMENTO: novo negócio (previsão) e a conta da comissão em aberto."""
-    from app.services import comissao_produtor, previsao
+    from app.services import comissao_produtor, previsao, ramos
 
     previsao.classificar_novos(db, entidade.id)
+    ramos.detalhar(db, entidade.id)
     comissao_produtor.gerar_contas_do_mes(db)
 
 

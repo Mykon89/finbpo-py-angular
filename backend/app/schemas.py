@@ -439,6 +439,7 @@ class ComissaoLer(ORM):
     apolice: str | None
     seguradora: str
     ramo: str | None
+    ramo_detalhe: str | None = None
     cliente: str | None
     bruta: Decimal
     imposto: Decimal

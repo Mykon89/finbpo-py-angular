@@ -108,6 +108,9 @@ def varrer(db: Session, pasta: str | None = None) -> list[ArquivoMonitorado]:
         log.info("pasta monitorada: %s -> %s", reg.nome, reg.situacao)
     for eid in tocadas:
         previsao.classificar_novos(db, eid)
+        from app.services import ramos
+
+        ramos.detalhar(db, eid)
     return novos
 
 
@@ -142,6 +145,9 @@ def tarefas_diarias() -> None:
         limpar_importados(db)
         auditoria.limpar_antigos(db)
         bancario.sincronizar_todas(db)
+        from app.services import ramos
+
+        ramos.detalhar_todas(db)  # na 1ª volta após subir, preenche o histórico
         _comissoes(db)
 
 

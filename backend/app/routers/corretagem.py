@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, HTTPException, Query, UploadFile
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.deps import DB, EntidadeDep, obter_do_escopo
@@ -45,7 +45,7 @@ from app.schemas import (
 from app.config import settings
 from app.models import ArquivoMonitorado, PropostaFechamento
 from app.services import pasta_monitorada
-from app.services import comissao_produtor, comissoes, extratos_seguradoras, fechamento, planilha, previsao, recorrencias
+from app.services import comissao_produtor, comissoes, ramos, extratos_seguradoras, fechamento, planilha, previsao, recorrencias
 
 router = APIRouter(prefix="/entidades/{entidade_id}", tags=["corretagem"])
 
@@ -74,6 +74,7 @@ async def importar_planilha(arquivo: UploadFile, entidade: EntidadeDep, db: DB):
     try:
         res = planilha.importar(db, entidade.id, await arquivo.read())
         previsao.classificar_novos(db, entidade.id)
+        ramos.detalhar(db, entidade.id)
     except (KeyError, ValueError, OSError) as e:
         raise HTTPException(422, f"Não consegui ler a planilha: {e}") from e
     return ImportacaoPlanilha(**asdict(res))
@@ -93,6 +94,7 @@ async def importar_extratos(arquivos: list[UploadFile], entidade: EntidadeDep, d
             continue
         saida += [ExtratoImportado(**asdict(r)) for r in comissoes.gravar(db, entidade.id, lidos, nome)]
     previsao.classificar_novos(db, entidade.id)
+    ramos.detalhar(db, entidade.id)
     return saida
 
 
@@ -129,6 +131,7 @@ def sincronizar_fechamento(entidade: EntidadeDep, db: DB):
         db.commit()
         raise HTTPException(422, str(e)) from e
     novos = previsao.classificar_novos(db, entidade.id)
+    ramos.detalhar(db, entidade.id)
     comissao_produtor.gerar_contas_do_mes(db)
     return _status(db, entidade, leitura, novos)
 
@@ -143,6 +146,7 @@ async def importar_fechamento(arquivo: UploadFile, entidade: EntidadeDep, db: DB
     entidade.fechamento_versao = None  # a próxima verificação automática confere com o Google
     fechamento.gravar(db, entidade, leitura)
     novos = previsao.classificar_novos(db, entidade.id)
+    ramos.detalhar(db, entidade.id)
     comissao_produtor.gerar_contas_do_mes(db)
     return _status(db, entidade, leitura, novos)
 
@@ -174,7 +178,8 @@ def listar_comissoes(
     if seguradora:
         stmt = stmt.where(Comissao.seguradora == seguradora.upper())
     if ramo:
-        stmt = stmt.where(Comissao.ramo == ramo.upper())
+        stmt = stmt.where(or_(func.upper(Comissao.ramo_detalhe) == ramo.upper(),
+                              and_(Comissao.ramo_detalhe.is_(None), Comissao.ramo == ramo.upper())))
     if extrato_id:
         stmt = stmt.where(Comissao.extrato_id == extrato_id)
     if busca:
@@ -219,8 +224,9 @@ def comparativo(entidade: EntidadeDep, db: DB, mes: str):
     ini_ant = (ini - timedelta(days=1)).replace(day=1)
     if db.scalar(select(Comissao.id).where(Comissao.entidade_id == entidade.id, Comissao.novo_negocio.is_(None)).limit(1)):
         previsao.classificar_novos(db, entidade.id)  # dados de antes desta versão
-    ramo_ant = planilha.resumo_por(db, entidade.id, Comissao.ramo, ini_ant, ini)
-    ramo_atu = planilha.resumo_por(db, entidade.id, Comissao.ramo, ini, fim)
+    ramo_col = func.coalesce(Comissao.ramo_detalhe, Comissao.ramo)  # Residencial, Frota... em vez de RE/AUTO
+    ramo_ant = planilha.resumo_por(db, entidade.id, ramo_col, ini_ant, ini)
+    ramo_atu = planilha.resumo_por(db, entidade.id, ramo_col, ini, fim)
     seg_ant = planilha.resumo_por(db, entidade.id, Comissao.seguradora, ini_ant, ini)
     seg_atu = planilha.resumo_por(db, entidade.id, Comissao.seguradora, ini, fim)
     no_mes = (Comissao.entidade_id == entidade.id, Comissao.data >= ini, Comissao.data < fim)
