@@ -35,6 +35,7 @@ TIPOS = {
     "vinculo": "Comissão sem origem/produtor/parceiro",
     "ramo": "Ramo desconhecido",
     "ramo_detalhe": "Qual o ramo (RE)?",
+    "ramo_codigo": "Ramo pelo código do extrato",
     "divergencia": "Extrato com diferença",
     "arquivo": "Arquivo não reconhecido",
     "negativo": "Comissão negativa",
@@ -372,8 +373,18 @@ def _resp_ramo_detalhe(db, p, opcao, valores, sempre, uid):
         if auto:
             c.ramo = "AUTO"  # o extrato tinha vindo como RE, mas é automóvel
     # sempre aprende: a chave é a apólice, então as próximas parcelas dela saem com o mesmo ramo
-    return aprender(db, p.entidade_id, "ramo_detalhe", p.chave,
-                    f"{p.contexto.get('cliente')} ({p.contexto.get('seguradora')}) → {det}", {"ramo_detalhe": det}, uid)
+    r = aprender(db, p.entidade_id, "ramo_detalhe", p.chave,
+                 f"{p.contexto.get('cliente')} ({p.contexto.get('seguradora')}) → {det}", {"ramo_detalhe": det}, uid)
+    cod = p.contexto.get("ramo_codigo")
+    if cod and valores.get("por_codigo"):
+        # vale para todo esse código de ramo da seguradora (ex.: Porto 114 = Residencial)
+        aprender(db, p.entidade_id, "ramo_codigo", f"{p.contexto.get('seguradora')}|{cod}",
+                 f"{p.contexto.get('seguradora')}, código do ramo {cod} → {det}", {"ramo_detalhe": det}, uid)
+        db.flush()
+        from app.services import ramos
+
+        ramos.detalhar(db, p.entidade_id, perguntar=False)  # aplica aos outros e fecha as perguntas do mesmo código
+    return r
 
 
 TRATAMENTO_NEGATIVO = {"ESTORNO": "Estorno", "CANCELAMENTO": "Cancelamento", "COCORRETAGEM": "Cocorretagem (TRUST CCC)", "AJUSTE": "Ajuste"}

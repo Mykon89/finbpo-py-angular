@@ -26,12 +26,17 @@ class PendenciaLer(BaseModel):
     criada_em: datetime
     resolvida_em: datetime | None
     resposta: dict | None
+    contexto: dict = {}  # só campos sem dado pessoal (código do ramo, seguradora)
+
+
+_CONTEXTO_PUBLICO = ("ramo_codigo", "seguradora")
 
 
 def _ler(p: Pendencia) -> PendenciaLer:
     return PendenciaLer(id=p.id, tipo=p.tipo, tipo_rotulo=decisoes.TIPOS.get(p.tipo, p.tipo), titulo=p.titulo, descricao=p.descricao,
                         opcoes=p.opcoes or [], sugestao=p.sugestao, status=p.status, ocorrencias=p.ocorrencias,
-                        criada_em=p.criada_em, resolvida_em=p.resolvida_em, resposta=p.resposta)
+                        criada_em=p.criada_em, resolvida_em=p.resolvida_em, resposta=p.resposta,
+                        contexto={k: v for k, v in (p.contexto or {}).items() if k in _CONTEXTO_PUBLICO and v})
 
 
 @router.get("/pendencias", response_model=list[PendenciaLer])

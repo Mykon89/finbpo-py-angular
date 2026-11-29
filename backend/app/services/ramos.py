@@ -75,6 +75,9 @@ def detalhar(db: Session, entidade_id: int, perguntar: bool = True) -> dict:
     regras = {r.chave: r.acao.get("ramo_detalhe") for r in db.scalars(select(decisoes.RegraAprendida).where(
         decisoes.RegraAprendida.entidade_id == entidade_id, decisoes.RegraAprendida.tipo == "ramo_detalhe",
         decisoes.RegraAprendida.ativa.is_(True)))}
+    por_codigo = {r.chave: r.acao.get("ramo_detalhe") for r in db.scalars(select(decisoes.RegraAprendida).where(
+        decisoes.RegraAprendida.entidade_id == entidade_id, decisoes.RegraAprendida.tipo == "ramo_codigo",
+        decisoes.RegraAprendida.ativa.is_(True)))}
     cache: dict[tuple, str | None] = {}
     sem: dict[str, list[Comissao]] = defaultdict(list)
     cont = {"fechamento": 0, "aprendido": 0, "extrato": 0, "padrao": 0, "perguntas": 0}
@@ -99,6 +102,11 @@ def detalhar(db: Session, entidade_id: int, perguntar: bool = True) -> dict:
             if achado and achado[1] and c.ramo != achado[1]:
                 c.ramo = achado[1]
                 cont["corrigidos"] = cont.get("corrigidos", 0) + 1
+        if not det and c.ramo_codigo:
+            det = por_codigo.get(f"{norm_seguradora(c.seguradora)}|{c.ramo_codigo}")
+            origem = "aprendido"
+            if det and _FAMILIA.get(det) == "AUTO" and c.ramo != "AUTO":
+                c.ramo = "AUTO"
         if not det:
             det, origem = nomear(c.ramo), "extrato"
         if not det and fam != "RE":
@@ -139,11 +147,16 @@ def detalhar(db: Session, entidade_id: int, perguntar: bool = True) -> dict:
                         nota += " Atenção: o e-mail indica Automóvel, mas o extrato veio como RE."
                     if sugestao not in {o["id"] for o in opcoes}:
                         sugestao = None
+            cod = next((x.ramo_codigo for x in cs if x.ramo_codigo), None)
+            seg = norm_seguradora(c.seguradora)
             decisoes.perguntar(
-                db, entidade_id, "ramo_detalhe", chave, f"Qual o ramo de {(c.cliente or '?')[:80]} ({c.seguradora})?",
-                f"Comissão de RE sem o ramo específico (apólice {c.apolice or '—'}) e o cliente não está no FECHAMENTO.{nota} "
+                db, entidade_id, "ramo_detalhe", chave,
+                f"Qual o ramo de {(c.cliente or '?')[:80]} ({c.seguradora}{f', código do ramo {cod}' if cod else ''})?",
+                f"Comissão de RE sem o ramo específico (apólice {c.apolice or '—'}"
+                f"{f', código do ramo {cod} no extrato' if cod else ''}) e o cliente não está no FECHAMENTO.{nota} "
                 "Responda uma vez: as próximas parcelas dessa apólice saem com o mesmo ramo.",
-                {"ids": [x.id for x in cs], "cliente": c.cliente, "seguradora": c.seguradora, "apolice": c.apolice}, opcoes, sugestao)
+                {"ids": [x.id for x in cs], "cliente": c.cliente, "seguradora": seg, "apolice": c.apolice,
+                 "ramo_codigo": cod}, opcoes, sugestao)
             cont["perguntas"] += 1
     # perguntas abertas que se resolveram sozinhas (FECHAMENTO mudou, e-mail achou...): fecha
     from datetime import UTC, datetime

@@ -372,6 +372,7 @@ class Comissao(Base):
     seguradora: Mapped[str] = mapped_column(String(60), index=True)
     ramo: Mapped[str | None] = mapped_column(String(40), index=True)  # categoria (AUTO, RE...): regras de vínculo/meta
     ramo_detalhe: Mapped[str | None] = mapped_column(String(60), index=True)  # o que aparece: Residencial, Frota...
+    ramo_codigo: Mapped[str | None] = mapped_column(String(20))  # código do ramo no extrato (Porto 114, HDI 531...)
     cliente: Mapped[str | None] = mapped_column(String(200))
     bruta: Mapped[Decimal] = mapped_column(Dinheiro)
     imposto: Mapped[Decimal] = mapped_column(Dinheiro, default=Decimal("0"))

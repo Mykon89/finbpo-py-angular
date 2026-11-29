@@ -161,3 +161,23 @@ def test_vinculo_pelo_email(client, corretora, monkeypatch):
     assert (a.origem, a.produtor, a.parceiro) == ("FABIANA", "FABIANA", "FABIANA")  # indicação minha: tudo dela
     assert (b.origem, b.produtor, b.parceiro) == ("KETTE", "GIOVANNA", "TRUST")
     assert db.scalar(select(Pendencia).where(Pendencia.tipo == "vinculo")) is None
+
+
+def test_codigo_do_ramo_na_pergunta_e_regra_por_codigo(client, corretora):
+    eid = corretora["id"]
+    db = _db()
+    x = _com(db, eid, "CLIENTE CODIGO UM", "RE", "P1")
+    y = _com(db, eid, "CLIENTE CODIGO DOIS", "RE", "P2")
+    x.ramo_codigo = y.ramo_codigo = "114"
+    db.commit()
+    ramos.detalhar(db, eid)
+    ps = db.scalars(select(Pendencia).where(Pendencia.tipo == "ramo_detalhe")).all()
+    assert len(ps) == 2 and all("código do ramo 114" in p.titulo for p in ps)
+    tela = client.get(f"/api/entidades/{eid}/pendencias").json()
+    assert all(p["contexto"] == {"ramo_codigo": "114", "seguradora": "PORTO"} for p in tela if p["tipo"] == "ramo_detalhe")
+    r = client.post(f"/api/entidades/{eid}/pendencias/{ps[0].id}/responder",
+                    json={"opcao": "Residencial", "valores": {"por_codigo": True}, "sempre": True})
+    assert r.status_code == 200, r.text
+    db2 = _db()
+    assert {db2.get(Comissao, i).ramo_detalhe for i in (x.id, y.id)} == {"Residencial"}  # vale para todo o código
+    assert db2.scalar(select(Pendencia).where(Pendencia.tipo == "ramo_detalhe", Pendencia.status == "aberta")) is None

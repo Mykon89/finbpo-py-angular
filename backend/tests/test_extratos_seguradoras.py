@@ -47,6 +47,12 @@ def test_porto_html_cp1252():
     assert g["CICLANO SILVA"].bruta == Decimal("-50.00") and g["CICLANO SILVA"].ramo == "RE"
     assert g["CICLANO SILVA"].obs == "72-CANCELAMENTO DA APOLICE"
     assert g["DEBITO PORTOSEG CTO: 1 PARCELA:1/36"].debito
+    assert g["FULANO DE TAL"].ramo_codigo and g["CICLANO SILVA"].ramo_codigo  # vai para a Central de decisões
+
+
+def test_porto_azul_sempre_automovel():
+    [e] = ler(PORTO.replace("PORTO SEGURO CIA DE SEGUROS GERAIS", "AZUL COMPANHIA DE SEGUROS GERAIS").encode("cp1252"), "AZUL.do")
+    assert {g.ramo for g in e.grupos if not g.debito} == {"AUTO"}
 
 
 def test_bradesco_uma_linha_por_beneficiario():

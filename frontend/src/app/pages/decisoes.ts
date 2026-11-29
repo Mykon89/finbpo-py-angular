@@ -93,6 +93,13 @@ import { Perfil } from '../core/perfil';
               }
             }
           </div>
+          @if (p.tipo === 'ramo_detalhe' && p.contexto?.['ramo_codigo']) {
+            <label class="sempre por-codigo"
+              ><input type="checkbox" [(ngModel)]="valores[p.id]['por_codigo']" /> Usar este ramo
+              para todo o código {{ p.contexto['ramo_codigo'] }} da
+              {{ p.contexto['seguradora'] }}</label
+            >
+          }
           <footer>
             <label class="sempre"
               ><input type="checkbox" [(ngModel)]="sempre[p.id]" /> Sempre fazer assim</label

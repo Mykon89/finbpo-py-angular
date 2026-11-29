@@ -29,6 +29,7 @@ class Grupo:
     parcela_fixa: str | None = None  # texto pronto (Sura/Allianz: "2/6")
     ramo_padrao: str | None = None  # se o ramo vier "?" e a BASE não souber (Yelum: AUTO)
     sem_imposto: bool = False  # valor já líquido (Zurich parceria)
+    ramo_codigo: str | None = None  # código do ramo como veio no extrato (mostrado na Central de decisões)
 
     @property
     def parcela_txt(self) -> str:
@@ -136,6 +137,7 @@ def ler_porto(texto: str) -> list[Extrato]:
     empresa = _sem_acento((re.search(r"Empresa:?\s*(.+?)\s+Susep Favorecida", plano, re.I) or [None, ""])[1]).upper()
     saude = "SAUDE" in empresa
     vida = not saude and bool(re.search(r"VIDA|PREVID", empresa))
+    azul = "AZUL" in empresa  # Azul (grupo Porto) é sempre automóvel
     num = r"(-?[\d.]*\d,\d{2})"
     tot = re.search(r"Bruta\s+INSS\s+IRRF\s+ISS\s+L\S{1,3}quido\s+D\S{1,3}bito/Cr\S{1,3}dito\s+A pagar" + (r"\s+" + num) * 7, plano, re.I)
 
@@ -170,7 +172,8 @@ def ler_porto(texto: str) -> list[Extrato]:
         qtd += 1
         soma += x["com"]
         k = apol + ("|NEG" if x["com"] < 0 else f"|{pn if pn is not None else ''}")
-        g = grupos.setdefault(k, Grupo(apol, _ramo_porto(x["ramo"], saude), nome))
+        g = grupos.setdefault(k, Grupo(apol, "AUTO" if azul else _ramo_porto(x["ramo"], saude), nome,
+                                       ramo_codigo=x["ramo"].strip()[:20] or None))
         g.bruta += x["com"]
         tp = re.sub(r"^(\d+)\s*-\s*", r"\1-", " ".join(x["tipo"].split()))
         if tp and not re.match(r"^(45|69)-", tp) and tp not in tipos.setdefault(k, []):
@@ -743,7 +746,7 @@ def ler_hdi(texto: str, arquivo: str = "") -> list[Extrato]:
         qtd += 1
         soma += valor
         ramo = "AUTO" if m.group(3) in ("531", "553", "581", "582") else "RE"
-        g = grupos.setdefault(k, Grupo(apol, ramo, nome))
+        g = grupos.setdefault(k, Grupo(apol, ramo, nome, ramo_codigo=m.group(3)))
         g.bruta += valor
         if pn is not None and pn not in g.parcelas:
             g.parcelas.append(pn)
@@ -794,7 +797,7 @@ def ler_mapfre(texto: str, arquivo: str = "") -> list[Extrato]:
         qtd += 1
         soma += valor
         k = f"{apol}|{pn}" + (f"|NEG{qtd}" if valor < 0 else "")
-        g = grupos.setdefault(k, Grupo(apol, ramo, " ".join(m.group(5).split()).upper(), parcelas=[pn]))
+        g = grupos.setdefault(k, Grupo(apol, ramo, " ".join(m.group(5).split()).upper(), parcelas=[pn], ramo_codigo=m.group(1)))
         g.bruta += valor
         if valor < 0:
             g.obs = "ESTORNO"

@@ -238,6 +238,19 @@ def _imposto(bruta: Decimal) -> Decimal:
     return (bruta * Decimal(str(settings.aliquota_imposto_comissao))).quantize(Decimal("0.01"), ROUND_HALF_UP)
 
 
+def _completar_codigos(db: Session, extrato_id: int, e) -> None:
+    por_apolice = {(g.apolice or "").strip(): g for g in e.grupos if g.ramo_codigo}
+    if not por_apolice:
+        return
+    for c in db.scalars(select(Comissao).where(Comissao.extrato_id == extrato_id)):
+        g = por_apolice.get((c.apolice or "").strip())
+        if not g:
+            continue
+        c.ramo_codigo = c.ramo_codigo or g.ramo_codigo
+        if g.ramo == "AUTO" and c.ramo in ("RE", "?"):  # ex.: Azul, que agora é sempre automóvel
+            c.ramo = "AUTO"
+
+
 def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str) -> list[ResultadoExtrato]:
     vinc = Vinculos(db, entidade_id)
     fech = Fechamento(db, entidade_id)
@@ -251,6 +264,7 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str)
         ext = db.scalar(select(ExtratoComissao).where(ExtratoComissao.entidade_id == entidade_id, ExtratoComissao.codigo == e.codigo))
         if ext and db.scalar(select(Comissao.id).where(Comissao.extrato_id == ext.id).limit(1)):
             r.ja_importado = True
+            _completar_codigos(db, ext.id, e)  # reimportar preenche o código do ramo de quem veio antes dele existir
             continue
         if not ext:
             ext = ExtratoComissao(entidade_id=entidade_id, codigo=e.codigo, seguradora=e.seguradora, data=e.data)
@@ -328,6 +342,7 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str)
                     apolice=g.apolice or None,
                     seguradora=e.seguradora,
                     ramo=g.ramo,
+                    ramo_codigo=g.ramo_codigo,
                     cliente=g.cliente,
                     bruta=g.bruta,
                     imposto=imp,
