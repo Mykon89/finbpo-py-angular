@@ -4,7 +4,14 @@ import { Api } from '../core/api';
 import { mensagemErro } from '../core/auth';
 import { EntidadeAtual } from '../core/entidade-atual';
 import { BrlPipe, DataBrPipe, hojeIso } from '../core/formato';
-import { Categoria, StatusTitulo, TipoTitulo, Titulo } from '../core/models';
+import {
+  Categoria,
+  ExtratoComissao,
+  ItemPrevisao,
+  StatusTitulo,
+  TipoTitulo,
+  Titulo,
+} from '../core/models';
 
 @Component({
   selector: 'app-titulos',
@@ -59,6 +66,87 @@ import { Categoria, StatusTitulo, TipoTitulo, Titulo } from '../core/models';
         }
         <div class="largo"><button class="primario" type="submit">Salvar</button></div>
       </form>
+    }
+
+    @if (tipo() === 'receber' && corretora()) {
+      <section class="cartao sem-padding">
+        <h2 class="titulo-secao">
+          Comissões a receber
+          <span class="sutil pequeno">
+            · extratos das seguradoras que ainda não caíram no banco ·
+            <strong>{{ totalExtratos() | brl }}</strong></span
+          >
+        </h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Data do extrato</th>
+              <th>Seguradora</th>
+              <th>Extrato</th>
+              <th class="num">Líquido</th>
+              <th class="num">Há</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (e of extratosAReceber(); track e.id) {
+              <tr [class.atrasado]="dias(e.data) > 10">
+                <td>{{ e.data | dataBr }}</td>
+                <td>{{ e.seguradora }}</td>
+                <td>{{ e.codigo }}</td>
+                <td class="num">{{ e.liquido | brl }}</td>
+                <td class="num">{{ dias(e.data) }} dia(s)</td>
+              </tr>
+            } @empty {
+              <tr>
+                <td colspan="5" class="sutil">Todos os extratos já caíram no banco.</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+        <p class="sutil pequeno rodape">
+          Sai da lista sozinho quando a conciliação encontra o crédito no banco. Em vermelho: mais
+          de 10 dias.
+        </p>
+      </section>
+
+      <section class="cartao sem-padding">
+        <h2 class="titulo-secao">
+          A receber previsto
+          <span class="sutil pequeno">
+            · próximos 3 meses (parcelas restantes, recorrentes e propostas fechadas) ·
+            <strong>{{ totalPrevisto() | brl }}</strong></span
+          >
+        </h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Mês</th>
+              <th>Seguradora</th>
+              <th>Cliente</th>
+              <th>Ramo</th>
+              <th>Tipo</th>
+              <th class="num">Valor</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (i of previstos(); track $index) {
+              <tr>
+                <td>{{ i.mes.slice(5, 7) }}/{{ i.mes.slice(0, 4) }}</td>
+                <td>{{ i.seguradora }}</td>
+                <td>{{ i.cliente }}</td>
+                <td>{{ i.ramo }}</td>
+                <td>{{ tiposPrevisao[i.tipo] }}</td>
+                <td class="num">{{ i.valor | brl }}</td>
+              </tr>
+            } @empty {
+              <tr>
+                <td colspan="6" class="sutil">Nada previsto.</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </section>
+      <h2 class="titulo-secao">Outros títulos a receber</h2>
     }
 
     <div class="filtros">
@@ -153,6 +241,13 @@ import { Categoria, StatusTitulo, TipoTitulo, Titulo } from '../core/models';
       height: 20px;
       background: var(--borda, #ccc);
     }
+    .titulo-secao {
+      padding: 12px 16px 4px;
+      font-size: 1rem;
+    }
+    .rodape {
+      padding: 6px 16px 10px;
+    }
     .filtros {
       display: flex;
       flex-wrap: wrap;
@@ -187,6 +282,18 @@ export class Titulos {
   titulos = signal<Titulo[]>([]);
   categorias = signal<Categoria[]>([]);
   status = signal<StatusTitulo[]>(['aberto', 'parcial']);
+  corretora = computed(() => this.ent.atual()?.segmento === 'corretora');
+  extratosAReceber = signal<ExtratoComissao[]>([]);
+  previstos = signal<ItemPrevisao[]>([]);
+  totalExtratos = computed(() =>
+    this.extratosAReceber().reduce((s, e) => s + Number(e.liquido), 0),
+  );
+  totalPrevisto = computed(() => this.previstos().reduce((s, i) => s + Number(i.valor), 0));
+  readonly tiposPrevisao: Record<string, string> = {
+    parcela: 'Parcela',
+    recorrente: 'Recorrente',
+    proposta: 'Proposta fechada',
+  };
   mes = signal(hojeIso().slice(0, 7));
   todos = signal(false);
   atrasados = signal(true);
@@ -213,6 +320,18 @@ export class Titulos {
       this.api.categorias(eid).subscribe((c) => this.categorias.set(c));
     });
     effect(() => this.carregar());
+    effect(() => {
+      const eid = this.ent.id();
+      if (!eid || this.tipo() !== 'receber' || !this.corretora()) return;
+      this.api
+        .extratosComissao(eid, undefined, 'A RECEBER')
+        .subscribe((e) => this.extratosAReceber.set(e.filter((x) => x.situacao === 'A RECEBER')));
+      this.api.previsao(eid, 3).subscribe((p) => this.previstos.set(p.itens));
+    });
+  }
+
+  dias(data: string) {
+    return Math.max(0, Math.round((Date.parse(this.hoje) - Date.parse(data)) / 86400000));
   }
 
   carregar() {

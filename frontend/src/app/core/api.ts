@@ -322,9 +322,9 @@ export class Api {
       params: params({ mes }),
     });
   }
-  extratosComissao(eid: number, mes?: string) {
+  extratosComissao(eid: number, mes?: string, situacao?: string) {
     return this.http.get<ExtratoComissao[]>(`${this.e(eid)}/extratos-comissao`, {
-      params: params({ mes }),
+      params: params({ mes, situacao }),
     });
   }
   recorrencias(eid: number) {
