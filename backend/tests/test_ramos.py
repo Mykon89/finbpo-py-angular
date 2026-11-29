@@ -43,11 +43,15 @@ def test_detalha_pelo_fechamento_e_pergunta_o_resto(client, corretora):
     c = _com(db, eid, "MARIA AUTO", "AUTO", "A2")
     d = _com(db, eid, "CONDOMINIO SOL", "RE", "R2")
     e = _com(db, eid, "EMPRESA SEM FECHAMENTO", "RE", "R3")
+    db.add(PropostaFechamento(entidade_id=eid, ano=2026, mes=5, aba="MAI", linha=9, seguradora="HDI", ramo="Automóvel",
+                              cliente="CLIENTE ENDOSSO HDI"))
+    h = _com(db, eid, "CLIENTE ENDOSSO HDI", "RE", "H1", seg="HDI")  # extrato marcou RE, FECHAMENTO diz Automóvel
     f = _com(db, eid, "FULANO VIDA", "VIDA", "V1")
     db.commit()
     r = ramos.detalhar(db, eid)
-    for x in (a, b, c, d, e, f):
+    for x in (a, b, c, d, e, f, h):
         db.refresh(x)
+    assert (h.ramo, h.ramo_detalhe) == ("AUTO", "Automóvel") and r["corrigidos"] == 1
     assert (a.ramo_detalhe, b.ramo_detalhe, c.ramo_detalhe, d.ramo_detalhe) == ("Residencial", "Frota", "Automóvel", "Condomínio")
     assert f.ramo_detalhe == "Vida" and a.ramo == "RE" and b.ramo == "AUTO"  # categoria intacta para as regras
     assert e.ramo_detalhe == "RE" and r["perguntas"] == 1
@@ -63,6 +67,21 @@ def test_detalha_pelo_fechamento_e_pergunta_o_resto(client, corretora):
     assert ramos.detalhar(db2, eid)["perguntas"] == 0
     db2.refresh(g)
     assert g.ramo_detalhe == "Empresarial"
+
+    # o cliente entrou no FECHAMENTO depois da pergunta: ela se fecha sozinha
+    db3 = _db()
+    db3.add(PropostaFechamento(entidade_id=eid, ano=2026, mes=11, aba="NOV", linha=1, seguradora="PORTO", ramo="Evento",
+                               cliente="NOVO CLIENTE RE"))
+    _com(db3, eid, "NOVO CLIENTE RE", "RE", "R9")
+    db3.commit()
+    ramos.detalhar(db3, eid)
+    db3.execute(PropostaFechamento.__table__.delete().where(PropostaFechamento.cliente == "NOVO CLIENTE RE"))  # força a pergunta
+    db3.commit()
+    assert ramos.detalhar(db3, eid)["perguntas"] >= 1
+    db3.add(PropostaFechamento(entidade_id=eid, ano=2026, mes=11, aba="NOV", linha=1, seguradora="PORTO", ramo="Evento",
+                               cliente="NOVO CLIENTE RE"))
+    db3.commit()
+    assert ramos.detalhar(db3, eid)["fechadas"] >= 1
 
     lista = client.get(f"/api/entidades/{eid}/comissoes?ramo=Frota").json()
     assert [x["cliente"] for x in lista] == ["TRANSPORTES XYZ LTDA"] and lista[0]["ramo_detalhe"] == "Frota"

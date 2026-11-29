@@ -88,9 +88,17 @@ def detalhar(db: Session, entidade_id: int, perguntar: bool = True) -> dict:
             seg, nome = norm_seguradora(c.seguradora), _nome_chave(c.cliente)
             k = (seg, nome, fam)
             if k not in cache:
-                cand = [x for x in fech.get(seg, []) if x[2] == fam and nomes_batem(nome, x[1])]
-                cache[k] = max(cand)[3] if cand else None
-            det, origem = cache[k], "fechamento"
+                todos = [x for x in fech.get(seg, []) if nomes_batem(nome, x[1])]
+                cand = [x for x in todos if x[2] == fam]
+                cache[k] = (max(cand)[3], None) if cand else None
+                if not cand and fam == "RE" and todos and {x[2] for x in todos} == {"AUTO"}:
+                    # o importador põe RE no que não reconhece (ex.: código de ramo novo na HDI); o FECHAMENTO manda
+                    cache[k] = (max(todos)[3], "AUTO")
+            achado = cache[k]
+            det, origem = (achado[0] if achado else None), "fechamento"
+            if achado and achado[1] and c.ramo != achado[1]:
+                c.ramo = achado[1]
+                cont["corrigidos"] = cont.get("corrigidos", 0) + 1
         if not det:
             det, origem = nomear(c.ramo), "extrato"
         if not det and fam != "RE":
@@ -137,6 +145,20 @@ def detalhar(db: Session, entidade_id: int, perguntar: bool = True) -> dict:
                 "Responda uma vez: as próximas parcelas dessa apólice saem com o mesmo ramo.",
                 {"ids": [x.id for x in cs], "cliente": c.cliente, "seguradora": c.seguradora, "apolice": c.apolice}, opcoes, sugestao)
             cont["perguntas"] += 1
+    # perguntas abertas que se resolveram sozinhas (FECHAMENTO mudou, e-mail achou...): fecha
+    from datetime import UTC, datetime
+
+    from app.models import Pendencia
+
+    db.flush()
+    for p in db.scalars(select(Pendencia).where(Pendencia.entidade_id == entidade_id, Pendencia.tipo == "ramo_detalhe",
+                                                Pendencia.status == "aberta")):
+        ids = (p.contexto or {}).get("ids", [])
+        dets = {x for x in db.scalars(select(Comissao.ramo_detalhe).where(Comissao.id.in_(ids)))}
+        if ids and dets and "RE" not in dets:
+            p.status, p.resolvida_em = "resolvida", datetime.now(UTC)
+            p.resposta = {"opcao": "automatico", "valores": {"ramo_detalhe": ", ".join(sorted(dets))}, "sempre": False}
+            cont["fechadas"] = cont.get("fechadas", 0) + 1
     db.commit()
     return cont
 
