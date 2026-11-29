@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     smtp_porta: int = 587
     smtp_usuario: str = ""
     smtp_senha: str = ""
+    # busca nas propostas por e-mail (IMAP do Gmail, só leitura, com senha de app)
+    email_busca_usuario: str = ""
+    email_busca_senha: str = ""
+    email_busca_meses: int = 18
     smtp_remetente: str = ""
     alertas_destinatarios: str = ""  # e-mails separados por vírgula
     alertas_hora: int = 7  # a partir desta hora (horário do servidor) sai o e-mail do dia

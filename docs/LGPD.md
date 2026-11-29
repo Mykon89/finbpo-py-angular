@@ -35,3 +35,9 @@ O que o sistema já faz e o que fica com você (controlador dos dados).
 | Nome/CPF de quem paga ou recebe no banco | Clientes, fornecedores | Contas a pagar/receber, conciliação | Obrigação legal (II) / execução de contrato | FinBPO | Admin; grupos com "Lançamentos" | 5 anos |
 | Propostas (FECHAMENTO) | Clientes | Vínculo do produtor, novos negócios | Legítimo interesse | Google Sheets + FinBPO | Admin; grupos com "Comissões" | enquanto vigente + 5 anos |
 | Usuários do sistema | Equipe | Controle de acesso e auditoria | Legítimo interesse / obrigação legal | FinBPO | Admin | enquanto ativo + 5 anos |
+
+## Busca nas propostas por e-mail
+- Só leitura (IMAP com senha de app, pasta aberta em modo somente leitura: não marca como lido nem altera nada).
+- Procura só o nome de clientes com ramo ou vínculo em dúvida, nos últimos `EMAIL_BUSCA_MESES` meses.
+- Guarda apenas o extraído (ramo, parceiro, assunto e data) na tabela `consulta_email`; o texto do e-mail não é salvo.
+- Para desligar: apague `EMAIL_BUSCA_SENHA` do `.env` e revogue a senha de app na conta Google.

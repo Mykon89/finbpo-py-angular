@@ -66,3 +66,45 @@ def test_detalha_pelo_fechamento_e_pergunta_o_resto(client, corretora):
 
     lista = client.get(f"/api/entidades/{eid}/comissoes?ramo=Frota").json()
     assert [x["cliente"] for x in lista] == ["TRANSPORTES XYZ LTDA"] and lista[0]["ramo_detalhe"] == "Frota"
+
+
+def test_busca_no_email(client, corretora, monkeypatch):
+    from app.config import settings
+    from app.services import email_busca
+
+    eid = corretora["id"]
+    monkeypatch.setattr(settings, "email_busca_usuario", "adm@exemplo.com")
+    monkeypatch.setattr(settings, "email_busca_senha", "x")
+    chamadas = []
+
+    def falso(nome):
+        chamadas.append(nome)
+        if "RESIDENCIA" in nome:
+            return [{"assunto": "PROPOSTA SEGURO RESIDENCIAL BRADESCO CLIENTE RESIDENCIA", "data": "2026-09-03", "_texto": "BRADESCO",
+                     **email_busca.extrair("PROPOSTA SEGURO RESIDENCIAL BRADESCO CLIENTE RESIDENCIA", "PL - R$ 631,80\nINDICAÇÃO MINHA")}]
+        if "AUTO EXEMPLO" in nome:
+            return [{"assunto": "PROPOSTA SEGURO AUTO NOVO - CLIENTE AUTO EXEMPLO", "data": "2026-08-12", "_texto": "",
+                     **email_busca.extrair("PROPOSTA SEGURO AUTO NOVO - CLIENTE AUTO EXEMPLO", "PL - R$ 2.276,88\nPARCEIRO - TRUST")}]
+        return []
+
+    monkeypatch.setattr(email_busca, "_buscar_imap", falso)
+    db = _db()
+    v = _com(db, eid, "CLIENTE RESIDENCIA EXEMPLO", "RE", "B1", seg="BRADESCO")
+    e = _com(db, eid, "CLIENTE AUTO EXEMPLO", "RE", "999001", seg="BRADESCO")
+    db.commit()
+    r = ramos.detalhar(db, eid)
+    db.refresh(v)
+    assert v.ramo_detalhe == "Residencial" and r["email"] == 1  # um ramo só no e-mail: aplica e aprende
+    p = db.scalar(select(Pendencia).where(Pendencia.tipo == "ramo_detalhe"))
+    assert "AUTO EXEMPLO" in p.titulo and p.sugestao == "Automóvel" and "extrato veio como RE" in p.descricao
+    client.post(f"/api/entidades/{eid}/pendencias/{p.id}/responder", json={"opcao": "Automóvel", "sempre": True})
+    db2 = _db()
+    e2 = db2.get(Comissao, e.id)
+    assert e2.ramo == "AUTO" and e2.ramo_detalhe == "Automóvel"
+    n = len(chamadas)
+    ramos.detalhar(db2, eid)
+    assert len(chamadas) == n  # resultado em cache: não procura de novo
+
+    from app.models import ConsultaEmail
+    guardado = db2.scalars(select(ConsultaEmail)).all()
+    assert all("_texto" not in a for c in guardado for a in c.resultado)  # o texto do e-mail não é guardado

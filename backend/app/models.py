@@ -626,3 +626,16 @@ class ApuracaoComissao(Base):
     total: Mapped[Decimal] = mapped_column(Dinheiro, default=Decimal("0"))
     titulo_id: Mapped[int | None] = mapped_column(ForeignKey("titulo.id", ondelete="SET NULL"))
     atualizado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class ConsultaEmail(Base):
+    """Resultado da busca no e-mail por um cliente (só o que foi extraído: ramo, parceiro, assunto e data; nunca o texto)."""
+
+    __tablename__ = "consulta_email"
+    __table_args__ = (UniqueConstraint("entidade_id", "chave", name="uq_consulta_email"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entidade_id: Mapped[int] = mapped_column(ForeignKey("entidade.id", ondelete="CASCADE"), index=True)
+    chave: Mapped[str] = mapped_column(String(255))  # SEGURADORA|NOME
+    resultado: Mapped[list] = mapped_column(JSON, default=list)
+    consultado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

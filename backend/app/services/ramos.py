@@ -104,15 +104,38 @@ def detalhar(db: Session, entidade_id: int, perguntar: bool = True) -> dict:
             if c.bruta and c.bruta > 0:
                 sem[chave].append(c)
     if perguntar:
-        opcoes = [{"id": n, "rotulo": n} for n in DETALHES_RE]
+        from app.services import email_busca
+
+        opcoes = [{"id": n, "rotulo": n} for n in DETALHES_RE + ["Automóvel", "Frota"]]
         opcoes.append({"id": "OUTRO", "rotulo": "Outro", "campos": ["ramo_detalhe"]})
         for chave, cs in sem.items():
             c = cs[-1]
+            # antes de perguntar: a proposta no e-mail diz o ramo?
+            valores, achados = email_busca.melhor(email_busca.consultar(db, entidade_id, c.cliente or "", c.seguradora), "ramo")
+            if len(valores) == 1 and _FAMILIA.get(next(iter(valores))) == "RE":
+                det = next(iter(valores))
+                for x in cs:
+                    x.ramo_detalhe = det
+                decisoes.aprender(db, entidade_id, "ramo_detalhe", chave,
+                                  f"{c.cliente} ({c.seguradora}) → {det} · pelo e-mail {email_busca.citar(achados[0])}"[:255],
+                                  {"ramo_detalhe": det, "fonte": "email"}, None)
+                cont["email"] = cont.get("email", 0) + 1
+                continue
+            nota = ""
+            sugestao = None
+            if valores:
+                nota = " No e-mail: " + "; ".join(f"{email_busca.citar(a)} → {a['ramo']}" for a in achados[:3]) + "."
+                if len(valores) == 1:
+                    sugestao = next(iter(valores))
+                    if _FAMILIA.get(sugestao) == "AUTO":
+                        nota += " Atenção: o e-mail indica Automóvel, mas o extrato veio como RE."
+                    if sugestao not in {o["id"] for o in opcoes}:
+                        sugestao = None
             decisoes.perguntar(
                 db, entidade_id, "ramo_detalhe", chave, f"Qual o ramo de {(c.cliente or '?')[:80]} ({c.seguradora})?",
-                f"Comissão de RE sem o ramo específico (apólice {c.apolice or '—'}) e o cliente não está no FECHAMENTO. "
+                f"Comissão de RE sem o ramo específico (apólice {c.apolice or '—'}) e o cliente não está no FECHAMENTO.{nota} "
                 "Responda uma vez: as próximas parcelas dessa apólice saem com o mesmo ramo.",
-                {"ids": [x.id for x in cs], "cliente": c.cliente, "seguradora": c.seguradora, "apolice": c.apolice}, opcoes)
+                {"ids": [x.id for x in cs], "cliente": c.cliente, "seguradora": c.seguradora, "apolice": c.apolice}, opcoes, sugestao)
             cont["perguntas"] += 1
     db.commit()
     return cont

@@ -288,11 +288,27 @@ def combos_vinculo(db, entidade_id: int) -> list[tuple]:
 
 
 def perguntar_vinculo(db, entidade_id: int, chave: str, cliente: str, seguradora: str, ids: list[int], combos: list[tuple]):
+    from app.services import email_busca
+
     opcoes = [{"id": "c:" + "|".join(x or "" for x in c), "rotulo": " / ".join(x or "—" for x in c)} for c in combos]
     opcoes.append({"id": "informar", "rotulo": "Informar origem, produtor e parceiro", "campos": ["origem", "produtor", "parceiro"]})
+    # a proposta no e-mail diz o parceiro (PARCEIRO - TRUST / Indicação: Bob / INDICAÇÃO MINHA)
+    achados = email_busca.consultar(db, entidade_id, cliente, seguradora)
+    nota, sugestao = "", None
+    if achados:
+        partes = []
+        for a in achados[:3]:
+            quem = a["parceiro"] or ("indicação da própria produtora" if a["indicacao_propria"] else "sem parceiro no texto")
+            partes.append(f"{email_busca.citar(a)} → {quem}")
+        nota = " No e-mail: " + "; ".join(partes) + "."
+        parceiros, _ = email_busca.melhor(achados, "parceiro")
+        if len(parceiros) == 1:
+            par = _norm(next(iter(parceiros)))
+            cand = [o["id"] for o, c in zip(opcoes, combos) if _norm(c[2] or "") == par]
+            sugestao = cand[0] if len(cand) == 1 else None
     perguntar(db, entidade_id, "vinculo", chave, f"Quem vendeu {cliente[:90]} ({seguradora})?",
-              "Cliente não encontrado na BASE nem no FECHAMENTO. Responda uma vez e marque 'sempre' para os próximos extratos.",
-              {"ids": ids, "cliente": cliente, "seguradora": seguradora}, opcoes)
+              f"Cliente não encontrado na BASE nem no FECHAMENTO.{nota} Responda uma vez e marque 'sempre' para os próximos extratos.",
+              {"ids": ids, "cliente": cliente, "seguradora": seguradora}, opcoes, sugestao)
 
 
 def _resp_vinculo(db, p, opcao, valores, sempre, uid):
@@ -333,8 +349,11 @@ def _resp_ramo_detalhe(db, p, opcao, valores, sempre, uid):
     if not det:
         raise HTTPException(422, "Informe o ramo")
     det = det if det != det.upper() else det.title()
+    auto = det in ("Automóvel", "Frota")
     for c in db.scalars(select(Comissao).where(Comissao.id.in_(p.contexto.get("ids", [])))):
         c.ramo_detalhe = det
+        if auto:
+            c.ramo = "AUTO"  # o extrato tinha vindo como RE, mas é automóvel
     # sempre aprende: a chave é a apólice, então as próximas parcelas dela saem com o mesmo ramo
     return aprender(db, p.entidade_id, "ramo_detalhe", p.chave,
                     f"{p.contexto.get('cliente')} ({p.contexto.get('seguradora')}) → {det}", {"ramo_detalhe": det}, uid)

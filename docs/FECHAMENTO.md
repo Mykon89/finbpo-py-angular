@@ -53,3 +53,9 @@ O ramo exibido sai do FECHAMENTO (mesmo cliente e seguradora): **RE** vira Resid
 RC Profissional, RC Obras, Responsabilidade Civil, Evento, Equipamentos, Franquia ou Fiança; **AUTO** vira Automóvel
 ou Frota. As regras (vínculo, meta, PL) continuam usando a categoria (RE/AUTO). RE sem FECHAMENTO vira pergunta na
 Central de decisões e a resposta vale para as próximas parcelas da mesma apólice.
+
+## Busca no e-mail (quando o cliente não está no FECHAMENTO)
+Antes de perguntar ramo ou "quem vendeu", o sistema procura o nome do cliente nas propostas do e-mail
+(`EMAIL_BUSCA_USUARIO`). Um ramo só encontrado → aplica e aprende; ramos diferentes ou Automóvel num extrato de RE →
+pergunta com a sugestão marcada. Para o vínculo, mostra o parceiro do e-mail (PARCEIRO - TRUST, Indicação: Bob,
+INDICAÇÃO MINHA) e pré-marca a combinação conhecida com esse parceiro.
