@@ -25,6 +25,7 @@ _COMUM_PJ = [
 
 PLANOS: dict[Segmento, list[tuple[str, G]]] = {
     Segmento.CORRETORA: [
+        ("Receita de Serviços", G.RECEITA_BRUTA),
         ("Comissão - Saúde", G.RECEITA_BRUTA),
         ("Comissão - Odonto", G.RECEITA_BRUTA),
         ("Comissão - Vida", G.RECEITA_BRUTA),

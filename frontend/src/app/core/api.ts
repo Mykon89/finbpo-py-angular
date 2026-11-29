@@ -338,8 +338,10 @@ export class Api {
       params: params({ ate, recorrencia_id }),
     });
   }
-  painelPagar(eid: number, dias: number) {
-    return this.http.get<PainelPagar>(`${this.e(eid)}/painel-pagar`, { params: params({ dias }) });
+  painelPagar(eid: number, dias: number, hoje?: string) {
+    return this.http.get<PainelPagar>(`${this.e(eid)}/painel-pagar`, {
+      params: params({ dias, hoje }),
+    });
   }
 
   // títulos
@@ -416,8 +418,10 @@ export class Api {
   dre(eid: number, ano: number, mes: number) {
     return this.http.get<DRE>(`${this.e(eid)}/relatorios/dre`, { params: params({ ano, mes }) });
   }
-  aging(eid: number, tipo: TipoTitulo) {
-    return this.http.get<Aging>(`${this.e(eid)}/relatorios/aging`, { params: params({ tipo }) });
+  aging(eid: number, tipo: TipoTitulo, data_base?: string) {
+    return this.http.get<Aging>(`${this.e(eid)}/relatorios/aging`, {
+      params: params({ tipo, data_base }),
+    });
   }
 
   // comissão das produtoras

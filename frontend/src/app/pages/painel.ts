@@ -237,10 +237,19 @@ export class Painel {
   dias = signal(7);
   hoje = new Date().toISOString().slice(0, 10);
 
+  /** Mês atual: hoje. Outro mês: o último dia dele (vence hoje, atrasado e pago no mês passam a ser daquele mês). */
+  dataBase(): string {
+    const c = this.competencia();
+    if (!c || c === this.hoje.slice(0, 7)) return this.hoje;
+    const [a, m] = c.split('-').map(Number);
+    return `${c}-${String(new Date(a, m, 0).getDate()).padStart(2, '0')}`;
+  }
+
   constructor() {
     effect(() => {
       const eid = this.ent.id();
-      if (eid) this.api.painelPagar(eid, this.dias()).subscribe((p) => this.pagar.set(p));
+      if (eid)
+        this.api.painelPagar(eid, this.dias(), this.dataBase()).subscribe((p) => this.pagar.set(p));
     });
     effect(() => {
       const eid = this.ent.id();
@@ -249,8 +258,8 @@ export class Painel {
       forkJoin({
         dre: this.api.dre(eid, ano, mes),
         contas: this.api.contas(eid),
-        pagar: this.api.aging(eid, 'pagar'),
-        receber: this.api.aging(eid, 'receber'),
+        pagar: this.api.aging(eid, 'pagar', this.dataBase()),
+        receber: this.api.aging(eid, 'receber', this.dataBase()),
       }).subscribe((r) => {
         this.dre.set(r.dre);
         this.contas.set(r.contas);
