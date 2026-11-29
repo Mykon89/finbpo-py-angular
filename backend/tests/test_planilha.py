@@ -92,7 +92,7 @@ def test_importa_planilha_sem_duplicar(client, corretora):
     assert cmp["anterior"] == "2026-09" and Decimal(cmp["total_atual"]) == 400 and Decimal(cmp["total_anterior"]) == 50
     ramos = {x["chave"]: x for x in cmp["por_ramo"]}
     assert Decimal(ramos["Automóvel"]["atual"]) == 400 and Decimal(ramos["Saúde"]["anterior"]) == 50
-    assert cmp["novos_qtd"] == 1 and cmp["sem_vinculo"] == 1
+    assert cmp["novos_qtd"] == 1 and cmp["sem_vinculo"] == 0  # origem KETTE já é vínculo (venda da casa)
 
 
 def test_painel_e_geracao_de_recorrencias(client, corretora):

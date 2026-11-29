@@ -186,7 +186,7 @@ def listar_comissoes(
         termo = f"%{busca}%"
         stmt = stmt.where(or_(Comissao.cliente.ilike(termo), Comissao.apolice.ilike(termo)))
     if sem_vinculo:
-        stmt = stmt.where(Comissao.produtor.is_(None), Comissao.parceiro.is_(None))
+        stmt = stmt.where(Comissao.origem.is_(None), Comissao.produtor.is_(None), Comissao.parceiro.is_(None))
     return db.scalars(stmt.order_by(Comissao.data, Comissao.seguradora, Comissao.id).limit(limite)).all()
 
 
@@ -234,7 +234,8 @@ def comparativo(entidade: EntidadeDep, db: DB, mes: str):
         select(func.count(Comissao.id), func.coalesce(func.sum(Comissao.bruta), 0)).where(*no_mes, Comissao.novo_negocio.is_(True))
     ).one()
     sem_vinculo = db.scalar(
-        select(func.count(Comissao.id)).where(*no_mes, Comissao.produtor.is_(None), Comissao.parceiro.is_(None))
+        select(func.count(Comissao.id)).where(*no_mes, Comissao.origem.is_(None), Comissao.produtor.is_(None),
+                                              Comissao.parceiro.is_(None))
     )
     return Comparativo(
         mes=_rotulo(ini),

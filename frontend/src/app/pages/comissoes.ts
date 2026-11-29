@@ -248,7 +248,8 @@ import {
           [class.alerta]="c.sem_vinculo"
           (click)="filtrarSemVinculo()"
         >
-          <span>Sem produtor/parceiro</span><strong>{{ c.sem_vinculo }}</strong>
+          <span>Sem vínculo (origem, produtor e parceiro vazios)</span
+          ><strong>{{ c.sem_vinculo }}</strong>
           <small>clique para ver</small>
         </button>
       </section>
@@ -378,7 +379,14 @@ import {
         </thead>
         <tbody>
           @for (l of linhasVisiveis(); track l.id) {
-            <tr [class.alerta]="!l.produtor && !l.parceiro">
+            <tr
+              [class.alerta]="semVinculo(l)"
+              [attr.title]="
+                semVinculo(l)
+                  ? 'Sem origem, produtor e parceiro: ninguém recebe por esta venda. Preencha ou responda na Central de decisões.'
+                  : null
+              "
+            >
               <td>{{ l.data | dataBr }}</td>
               <td>
                 {{ l.seguradora }}<span class="sutil"> · {{ l.ramo_detalhe ?? l.ramo }}</span>
@@ -593,7 +601,7 @@ export class Comissoes {
         (!f.seguradora || l.seguradora === f.seguradora) &&
         (!f.ramo || (l.ramo_detalhe ?? l.ramo ?? '—') === f.ramo) &&
         (!f.extrato_id || l.extrato_id === f.extrato_id) &&
-        (!f.sem_vinculo || (!l.produtor && !l.parceiro)) &&
+        (!f.sem_vinculo || this.semVinculo(l)) &&
         (!b || (l.cliente ?? '').toUpperCase().includes(b) || (l.apolice ?? '').includes(b)),
     );
   });
@@ -617,7 +625,7 @@ export class Comissoes {
     const f = this.filtro();
     if (f.extrato_id)
       return this.extratos().find((e) => e.id === f.extrato_id)?.codigo ?? 'extrato';
-    if (f.sem_vinculo) return 'sem produtor/parceiro';
+    if (f.sem_vinculo) return 'sem vínculo';
     return f.seguradora ?? f.ramo ?? '';
   });
 
@@ -705,6 +713,10 @@ export class Comissoes {
     });
     this.api.extratosComissao(eid, mes).subscribe((e) => this.extratos.set(e));
     this.api.comissoes(eid, { mes }).subscribe((l) => this.linhas.set(l));
+  }
+
+  semVinculo(l: Comissao) {
+    return !l.origem && !l.produtor && !l.parceiro;
   }
 
   filtrar(f: { seguradora?: string; ramo?: string; extrato_id?: number }) {
