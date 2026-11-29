@@ -10,7 +10,7 @@ import logging
 import re
 from datetime import UTC, datetime, timedelta
 from email.header import decode_header, make_header
-from email.utils import parsedate_to_datetime
+from email.utils import parseaddr, parsedate_to_datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -32,6 +32,40 @@ _RAMO_ASSUNTO = [
     (r"ODONTO", "Odonto"), (r"\bPME\b|ADESAO|SAUDE|\bPF\b", "Saúde"), (r"\bVIDA\b", "Vida"), (r"CONSORCIO", "Consórcio"),
     (r"VIAGEM", "Viagem"),
 ]
+
+
+def produtor_do_remetente(remetente: str) -> str | None:
+    """EMAIL_PRODUTORES: e-mail que mandou a proposta → produtora (só o endereço vai para o .env, não para o código)."""
+    for par in settings.email_produtores.split(","):
+        end, _, prod = par.partition(":")
+        if end.strip().lower() and end.strip().lower() == (remetente or "").lower() and prod.strip():
+            return prod.strip().upper()
+    return None
+
+
+def vinculo(achados: list[dict], origens: dict[tuple, str]) -> tuple[tuple, dict] | None:
+    """(origem, produtor, parceiro) que as propostas do e-mail indicam, se for um só; senão None.
+
+    INDICAÇÃO MINHA → tudo é da produtora. PARCEIRO - X → parceiro X e a origem mais usada com essa produtora e esse
+    parceiro (origens[(produtor, parceiro)]).
+    """
+    vistos = {}
+    for a in achados:
+        prod = a.get("produtor")
+        if not prod or not a.get("proposta"):
+            continue
+        if a.get("indicacao_propria"):
+            v = (prod, prod, prod)
+        elif a.get("parceiro"):
+            par = a["parceiro"].upper()
+            org = origens.get((prod, par))
+            if not org:
+                continue
+            v = (org, prod, par)
+        else:
+            continue
+        vistos.setdefault(v, a)
+    return next(iter(vistos.items())) if len(vistos) == 1 else None
 
 
 def configurado() -> bool:
@@ -96,7 +130,8 @@ def _buscar_imap(nome: str) -> list[dict]:
                 data = parsedate_to_datetime(msg.get("Date")).date().isoformat()
             except Exception:  # noqa: BLE001
                 data = None
-            saida.append({"assunto": assunto[:200], "data": data, **extrair(assunto, _corpo(msg)),
+            de = parseaddr(_txt(msg.get("From")))[1].lower()
+            saida.append({"assunto": assunto[:200], "data": data, "produtor": produtor_do_remetente(de), **extrair(assunto, _corpo(msg)),
                           "seguradora": None, "_texto": _sem_acento(assunto + " " + _corpo(msg)).upper()})
     return saida
 

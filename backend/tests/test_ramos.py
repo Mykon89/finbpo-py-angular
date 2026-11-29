@@ -108,3 +108,37 @@ def test_busca_no_email(client, corretora, monkeypatch):
     from app.models import ConsultaEmail
     guardado = db2.scalars(select(ConsultaEmail)).all()
     assert all("_texto" not in a for c in guardado for a in c.resultado)  # o texto do e-mail não é guardado
+
+
+def test_vinculo_pelo_email(client, corretora, monkeypatch):
+    from app.config import settings
+    from app.services import decisoes, email_busca
+
+    eid = corretora["id"]
+    monkeypatch.setattr(settings, "email_busca_usuario", "adm@exemplo.com")
+    monkeypatch.setattr(settings, "email_busca_senha", "x")
+    monkeypatch.setattr(settings, "email_produtores", "vendas@exemplo.com:FABIANA, auto@exemplo.com:GIOVANNA")
+    assert email_busca.produtor_do_remetente("AUTO@exemplo.com") == "GIOVANNA"
+
+    def falso(nome):
+        if "PROPRIA" in nome:
+            return [{"assunto": "PROPOSTA SEGURO RESIDENCIAL CLIENTE PROPRIA", "data": "2026-09-03", "_texto": "",
+                     "produtor": "FABIANA", **email_busca.extrair("PROPOSTA SEGURO RESIDENCIAL", "INDICAÇÃO MINHA")}]
+        return [{"assunto": "PROPOSTA SEGURO AUTO NOVO - CLIENTE PARCEIRO", "data": "2026-08-12", "_texto": "",
+                 "produtor": "GIOVANNA", **email_busca.extrair("PROPOSTA SEGURO AUTO NOVO", "PARCEIRO - TRUST")}]
+
+    monkeypatch.setattr(email_busca, "_buscar_imap", falso)
+    db = _db()
+    antigo = _com(db, eid, "CLIENTE ANTIGO", "AUTO", "X0")
+    antigo.origem, antigo.produtor, antigo.parceiro = "KETTE", "GIOVANNA", "TRUST"
+    a = _com(db, eid, "CLIENTE PROPRIA", "RE", "X1")
+    b = _com(db, eid, "CLIENTE PARCEIRO", "AUTO", "X2")
+    db.commit()
+    decisoes.perguntar_vinculo(db, eid, "BRADESCO|CLIENTE PROPRIA|RE", "CLIENTE PROPRIA", "BRADESCO", [a.id], [])
+    decisoes.perguntar_vinculo(db, eid, "PORTO|CLIENTE PARCEIRO|AUTO", "CLIENTE PARCEIRO", "PORTO", [b.id], [])
+    db.commit()
+    db.refresh(a)
+    db.refresh(b)
+    assert (a.origem, a.produtor, a.parceiro) == ("FABIANA", "FABIANA", "FABIANA")  # indicação minha: tudo dela
+    assert (b.origem, b.produtor, b.parceiro) == ("KETTE", "GIOVANNA", "TRUST")
+    assert db.scalar(select(Pendencia).where(Pendencia.tipo == "vinculo")) is None

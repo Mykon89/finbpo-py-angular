@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -294,6 +294,23 @@ def perguntar_vinculo(db, entidade_id: int, chave: str, cliente: str, seguradora
     opcoes.append({"id": "informar", "rotulo": "Informar origem, produtor e parceiro", "campos": ["origem", "produtor", "parceiro"]})
     # a proposta no e-mail diz o parceiro (PARCEIRO - TRUST / Indicação: Bob / INDICAÇÃO MINHA)
     achados = email_busca.consultar(db, entidade_id, cliente, seguradora)
+    # a proposta do e-mail resolve sozinha? (remetente = produtora; INDICAÇÃO MINHA / PARCEIRO - X)
+    origens: dict[tuple, str] = {}
+    for o, pr, pa, _n in db.execute(select(Comissao.origem, Comissao.produtor, Comissao.parceiro, func.count(Comissao.id)).where(
+            Comissao.entidade_id == entidade_id, Comissao.origem.is_not(None), Comissao.produtor.is_not(None),
+            Comissao.parceiro.is_not(None)).group_by(Comissao.origem, Comissao.produtor, Comissao.parceiro)
+            .order_by(func.count(Comissao.id))).all():
+        origens[(pr.upper(), pa.upper())] = o  # o mais usado fica por último
+    achou = email_busca.vinculo(achados, origens)
+    if achou:
+        (o, pr, pa), a = achou
+        for c in db.scalars(select(Comissao).where(Comissao.id.in_(ids))):
+            c.origem, c.produtor, c.parceiro = o, pr, pa
+            c.observacao = _sem_obs(c.observacao, "VERIFICAR: SEM VÍNCULO")
+        aprender(db, entidade_id, "vinculo", chave,
+                 f"{cliente} ({seguradora}) → {o} / {pr} / {pa} · pelo e-mail {email_busca.citar(a)}"[:255],
+                 {"origem": o, "produtor": pr, "parceiro": pa, "fonte": "email"}, None)
+        return
     nota, sugestao = "", None
     if achados:
         partes = []

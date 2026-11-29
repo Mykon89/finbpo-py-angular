@@ -58,4 +58,6 @@ Central de decisões e a resposta vale para as próximas parcelas da mesma apól
 Antes de perguntar ramo ou "quem vendeu", o sistema procura o nome do cliente nas propostas do e-mail
 (`EMAIL_BUSCA_USUARIO`). Um ramo só encontrado → aplica e aprende; ramos diferentes ou Automóvel num extrato de RE →
 pergunta com a sugestão marcada. Para o vínculo, mostra o parceiro do e-mail (PARCEIRO - TRUST, Indicação: Bob,
-INDICAÇÃO MINHA) e pré-marca a combinação conhecida com esse parceiro.
+INDICAÇÃO MINHA). Com `EMAIL_PRODUTORES` (remetente → produtora) o vínculo sai sozinho: INDICAÇÃO MINHA = origem,
+produtor e parceiro da própria produtora; PARCEIRO - X = parceiro X com a origem mais usada para essa produtora e esse
+parceiro. Sem isso, pergunta com a combinação pré-marcada.
