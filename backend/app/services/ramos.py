@@ -27,6 +27,7 @@ _DETALHES = [
     (r"RC\s*OBRA|OBRAS", "RC Obras", "RE"),
     (r"RESP\w*\s+CIVIL|^RC\b", "Responsabilidade Civil", "RE"),
     (r"EVENTO", "Evento", "RE"),
+    (r"CELULAR|SMARTPHONE", "Celular", "RE"),
     (r"EQUIPAMENTO", "Equipamentos", "RE"),
     (r"FRANQUIA", "Franquia", "RE"),
     (r"FIAN", "Fiança", "RE"),

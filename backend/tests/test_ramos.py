@@ -28,6 +28,7 @@ def test_nomes():
     assert ramos.nomear("RC Profissional") == "RC Profissional" and ramos.nomear("RC Obras") == "RC Obras"
     assert ramos.nomear("Frota") == "Frota" and ramos.nomear("Automóvel") == "Automóvel"
     assert ramos.nomear("FIança") == "Fiança" and ramos.nomear("RE") is None
+    assert ramos.nomear("Celular") == "Celular" and "Celular" in ramos.DETALHES_RE
     assert ramos.rotulo("AUTO") == "Automóvel" and ramos.rotulo("SAUDE") == "Saúde"
 
 

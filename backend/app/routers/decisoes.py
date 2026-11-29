@@ -123,7 +123,11 @@ def verificar(entidade: EntidadeDep, db: DB):
     """Roda agora as verificações (créditos x extratos, lançamentos sem categoria)."""
     rec = decisoes.conciliar_receber(db, entidade.id)
     grupos = decisoes.gerar_categorias(db, entidade.id)
-    return {**rec, "grupos_sem_categoria": grupos}
+    from app.models import Segmento
+    from app.services import ramos
+
+    ram = ramos.detalhar(db, entidade.id) if entidade.segmento == Segmento.CORRETORA else {}  # atualiza opções e fecha resolvidas
+    return {**rec, "grupos_sem_categoria": grupos, "ramos": ram}
 
 
 # --- o que o sistema aprendeu

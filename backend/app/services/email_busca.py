@@ -28,7 +28,7 @@ _RAMO_ASSUNTO = [
     (r"FROTA", "Frota"), (r"\bAUTO\b|AUTOMOVEL|MOTO\b", "Automóvel"), (r"RESIDENC", "Residencial"),
     (r"EMPRESARIAL", "Empresarial"), (r"CONDOMIN", "Condomínio"), (r"RC\s*PROF|RESPONSABILIDADE CIVIL PROF", "RC Profissional"),
     (r"RC\s*OBRA", "RC Obras"), (r"RESPONSABILIDADE CIVIL|\bRC\b", "Responsabilidade Civil"), (r"EVENTO", "Evento"),
-    (r"EQUIPAMENTO", "Equipamentos"), (r"FRANQUIA", "Franquia"), (r"FIANCA", "Fiança"), (r"PET ?LOVE|\bPET\b", "Pet"),
+    (r"CELULAR|SMARTPHONE", "Celular"), (r"EQUIPAMENTO", "Equipamentos"), (r"FRANQUIA", "Franquia"), (r"FIANCA", "Fiança"), (r"PET ?LOVE|\bPET\b", "Pet"),
     (r"ODONTO", "Odonto"), (r"\bPME\b|ADESAO|SAUDE|\bPF\b", "Saúde"), (r"\bVIDA\b", "Vida"), (r"CONSORCIO", "Consórcio"),
     (r"VIAGEM", "Viagem"),
 ]
