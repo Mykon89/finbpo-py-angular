@@ -192,3 +192,32 @@ def test_pergunta_de_categoria_mostra_entrada_e_lancamentos(client, corretora):
     p = ps[0]
     assert p["titulo"].startswith("Entrada de R$ 676,17: BRADESCO AUTO RE") and "92.682.038/0001-00" in p["titulo"]
     assert p["contexto"]["sinal"] == "+" and len(p["lancamentos"]) == 2 and "+ R$ 616,03" in p["lancamentos"][-1]
+
+
+def test_credito_de_seguradora_lista_extratos_e_aprende(client, corretora):
+    import hashlib
+    from datetime import date
+    from decimal import Decimal
+
+    from app.models import ContaFinanceira, ExtratoComissao, OrigemTransacao, TipoConta, Transacao
+
+    eid = corretora["id"]
+    db = _db()
+    conta = ContaFinanceira(entidade_id=eid, tipo=TipoConta.CORRENTE, nome="Sicoob")
+    db.add(conta)
+    db.flush()
+    e1 = ExtratoComissao(entidade_id=eid, codigo="AKAD-1", seguradora="AKAD", data=date(2026, 11, 28), bruto=Decimal("150"),
+                         iss=Decimal("4.25"), liquido=Decimal("145.75"))
+    e2 = ExtratoComissao(entidade_id=eid, codigo="TOKIO-1", seguradora="TOKIO", data=date(2026, 11, 28), bruto=Decimal("170"),
+                         iss=Decimal("4.15"), liquido=Decimal("165.85"))
+    t = Transacao(conta_id=conta.id, data=date(2026, 11, 30), valor=Decimal("145.75"), origem=OrigemTransacao.OFX,
+                  descricao="AKAD SEGUROS S A 14.868.712 0001 CRÉD.TED-STR", complemento="CODIGO TED: T1110666429 14.868.712/0001-31",
+                  hash=hashlib.sha256(b"akad").hexdigest())
+    db.add_all([e1, e2, t])
+    db.commit()
+    r = client.get(f"/api/entidades/{eid}/conciliacao/{t.id}/extratos-comissao").json()
+    assert r["seguradora"] == "AKAD" and r["sugestao"] == [e1.id] and r["extratos"][0]["codigo"] == "AKAD-1"
+    ok = client.post(f"/api/entidades/{eid}/conciliacao/receber-extratos", json={"transacao_id": t.id, "extrato_ids": [e1.id]})
+    assert ok.status_code == 200
+    db2 = _db()
+    assert db2.get(ExtratoComissao, e1.id).recebido_valor == Decimal("145.75") and db2.get(Transacao, t.id).conciliada

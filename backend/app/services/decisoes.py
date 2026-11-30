@@ -209,6 +209,17 @@ def _pagador(t: Transacao) -> tuple[str, str]:
     return (f"doc:{doc}" if len(doc) == 14 else f"nome:{nome[:60]}"), (t.contraparte_nome or t.descricao)
 
 
+def seguradora_do_credito(db: Session, entidade_id: int, t: Transacao, segs: set[str]) -> str | None:
+    """Seguradora de um crédito: regra aprendida do pagador, senão o nome da seguradora no texto do banco."""
+    chave, _ = _pagador(t)
+    r = db.scalar(select(RegraAprendida).where(RegraAprendida.entidade_id == entidade_id, RegraAprendida.tipo == "pagador",
+                                               RegraAprendida.chave == chave[:255], RegraAprendida.ativa.is_(True)))
+    if r and r.acao.get("seguradora"):
+        return r.acao["seguradora"]
+    texto = _norm(f"{t.contraparte_nome or ''} {t.descricao} {t.complemento or ''}")
+    return next((s for s in sorted(segs) if re.search(rf"\b{re.escape(s.split()[0])}\b", texto)), None)
+
+
 def conciliar_receber(db: Session, entidade_id: int) -> dict:
     """Casa créditos do banco com extratos de comissão (1 crédito = 1 extrato, ou soma de até 4 extratos),
     com tolerância de R$ 0,05. Pagador desconhecido ou crédito sem extrato vira pergunta."""

@@ -418,6 +418,29 @@ export class Api {
       `${this.e(eid)}/conciliacao/${transacaoId}/abertos`,
     );
   }
+  extratosParaCredito(eid: number, transacaoId: number) {
+    return this.http.get<{
+      seguradora: string | null;
+      sugestao: number[];
+      extratos: {
+        id: number;
+        codigo: string;
+        seguradora: string;
+        data: string;
+        liquido: string;
+        documento: string | null;
+      }[];
+    }>(`${this.e(eid)}/conciliacao/${transacaoId}/extratos-comissao`);
+  }
+  receberExtratos(eid: number, transacao_id: number, extrato_ids: number[]) {
+    return this.http.post<{ ok: boolean; diferenca: string }>(
+      `${this.e(eid)}/conciliacao/receber-extratos`,
+      {
+        transacao_id,
+        extrato_ids,
+      },
+    );
+  }
   vincularVarios(eid: number, transacao_id: number, titulo_ids: number[]) {
     return this.http.post<Titulo[]>(`${this.e(eid)}/conciliacao/vincular-varios`, {
       transacao_id,

@@ -82,52 +82,96 @@ import { Categoria, Conta, Sugestao, Titulo, Transacao } from '../core/models';
                 }
               </td>
               <td class="acoes">
-                <button type="button" (click)="verCandidatos(t)">Títulos</button>
+                <button type="button" (click)="verCandidatos(t)">
+                  {{ modoExtrato(t) ? 'Extratos' : 'Títulos' }}
+                </button>
                 <button type="button" class="link" (click)="ignorar(t)">Sem título</button>
               </td>
             </tr>
             @if (abertaId() === t.id) {
               <tr class="candidatos">
                 <td colspan="6">
-                  @if (sugestao().length > 1) {
+                  @if (modoExtrato(t)) {
                     <p class="pequeno dica-combo">
-                      💡 {{ sugestao().length }} títulos somam exatamente este valor: já marquei.
+                      Extratos de comissão ainda não recebidos{{
+                        segCredito() ? ' · ' + segCredito() + ' primeiro' : ''
+                      }}{{ sugestao().length ? ' · o que fecha o valor já está marcado' : '' }}
                     </p>
-                  }
-                  <input
-                    class="busca-tit"
-                    placeholder="Filtrar títulos (descrição)"
-                    [ngModel]="filtroTit()"
-                    (ngModelChange)="filtroTit.set($event)"
-                  />
-                  @for (c of candidatosFiltrados(); track c.id) {
-                    <label class="candidato">
-                      <input
-                        type="checkbox"
-                        [checked]="marcados().has(c.id)"
-                        (change)="marcar(c.id)"
-                      />
-                      <span
-                        >{{ c.vencimento | dataBr }} · {{ c.descricao }} · saldo
-                        {{ c.saldo | brl }}</span
+                    @for (x of extratosCred(); track x.id) {
+                      <label class="candidato">
+                        <input
+                          type="checkbox"
+                          [checked]="marcados().has(x.id)"
+                          (change)="marcar(x.id)"
+                        />
+                        <span
+                          >{{ x.data | dataBr }} · {{ x.seguradora }} ·
+                          {{ x.documento || x.codigo }} · líquido {{ x.liquido | brl }}</span
+                        >
+                      </label>
+                    } @empty {
+                      <span class="sutil"
+                        >Nenhum extrato em aberto (±90 dias). Importe o extrato da seguradora e
+                        tente de novo.</span
                       >
-                    </label>
-                  } @empty {
-                    <span class="sutil">Nenhum título em aberto do mesmo tipo (±45 dias).</span>
+                    }
+                    <div class="rodape-vinc">
+                      <span [class.pos]="fechaExt(t)" [class.neg]="!fechaExt(t)">
+                        Marcados: {{ somaExt() | brl }} de {{ abs(t.valor) | brl }}
+                        @if (marcados().size && !fechaExt(t)) {
+                          · diferença {{ abs(t.valor) - somaExt() | brl }}
+                        }
+                      </span>
+                      <button
+                        type="button"
+                        class="primario"
+                        [disabled]="!marcados().size"
+                        (click)="receberMarcados(t)"
+                      >
+                        Marcar {{ marcados().size }} extrato(s) como recebido(s)
+                      </button>
+                    </div>
+                  } @else {
+                    @if (sugestao().length > 1) {
+                      <p class="pequeno dica-combo">
+                        💡 {{ sugestao().length }} títulos somam exatamente este valor: já marquei.
+                      </p>
+                    }
+                    <input
+                      class="busca-tit"
+                      placeholder="Filtrar títulos (descrição)"
+                      [ngModel]="filtroTit()"
+                      (ngModelChange)="filtroTit.set($event)"
+                    />
+                    @for (c of candidatosFiltrados(); track c.id) {
+                      <label class="candidato">
+                        <input
+                          type="checkbox"
+                          [checked]="marcados().has(c.id)"
+                          (change)="marcar(c.id)"
+                        />
+                        <span
+                          >{{ c.vencimento | dataBr }} · {{ c.descricao }} · saldo
+                          {{ c.saldo | brl }}</span
+                        >
+                      </label>
+                    } @empty {
+                      <span class="sutil">Nenhum título em aberto do mesmo tipo (±45 dias).</span>
+                    }
+                    <div class="rodape-vinc">
+                      <span [class.neg]="!fecha(t)" [class.pos]="fecha(t)">
+                        Marcados: {{ somaMarcados() | brl }} de {{ abs(t.valor) | brl }}
+                      </span>
+                      <button
+                        type="button"
+                        class="primario"
+                        [disabled]="!fecha(t)"
+                        (click)="vincularMarcados(t)"
+                      >
+                        Vincular {{ marcados().size }} título(s)
+                      </button>
+                    </div>
                   }
-                  <div class="rodape-vinc">
-                    <span [class.neg]="!fecha(t)" [class.pos]="fecha(t)">
-                      Marcados: {{ somaMarcados() | brl }} de {{ abs(t.valor) | brl }}
-                    </span>
-                    <button
-                      type="button"
-                      class="primario"
-                      [disabled]="!fecha(t)"
-                      (click)="vincularMarcados(t)"
-                    >
-                      Vincular {{ marcados().size }} título(s)
-                    </button>
-                  </div>
                 </td>
               </tr>
             }
@@ -212,6 +256,22 @@ export class Conciliacao {
   contas = signal<Conta[]>([]);
   candidatos = signal<Titulo[]>([]);
   sugestao = signal<number[]>([]);
+  extratosCred = signal<
+    {
+      id: number;
+      codigo: string;
+      seguradora: string;
+      data: string;
+      liquido: string;
+      documento: string | null;
+    }[]
+  >([]);
+  segCredito = signal<string | null>(null);
+  somaExt = computed(() =>
+    this.extratosCred()
+      .filter((x) => this.marcados().has(x.id))
+      .reduce((s, x) => s + Number(x.liquido), 0),
+  );
   marcados = signal<Set<number>>(new Set());
   filtroTit = signal('');
   candidatosFiltrados = computed(() => {
@@ -304,10 +364,42 @@ export class Conciliacao {
     this.candidatos.set([]);
     this.marcados.set(new Set());
     this.filtroTit.set('');
+    if (this.modoExtrato(t)) {
+      this.api.extratosParaCredito(this.ent.id()!, t.id).subscribe((r) => {
+        this.extratosCred.set(r.extratos);
+        this.segCredito.set(r.seguradora);
+        this.marcados.set(new Set(r.sugestao));
+      });
+      return;
+    }
     this.api.abertos(this.ent.id()!, t.id).subscribe((r) => {
       this.candidatos.set(r.titulos);
       this.sugestao.set(r.sugestao);
       this.marcados.set(new Set(r.sugestao));
+    });
+  }
+
+  modoExtrato(t: Transacao) {
+    return Number(t.valor) > 0 && this.ent.atual()?.segmento === 'corretora';
+  }
+
+  fechaExt(t: Transacao) {
+    return this.marcados().size > 0 && Math.abs(this.somaExt() - this.abs(t.valor)) <= 0.05;
+  }
+
+  receberMarcados(t: Transacao) {
+    const dif = this.abs(t.valor) - this.somaExt();
+    if (
+      Math.abs(dif) > 0.05 &&
+      !confirm(`O crédito difere dos extratos em R$ ${dif.toFixed(2)}. Marcar mesmo assim?`)
+    )
+      return;
+    this.api.receberExtratos(this.ent.id()!, t.id, [...this.marcados()]).subscribe({
+      next: () => {
+        this.abertaId.set(null);
+        this.carregar();
+      },
+      error: (e) => this.aviso.set(mensagemErro(e)),
     });
   }
 

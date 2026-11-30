@@ -408,6 +408,77 @@ def vincular_varios(dados: _VinculoVarios, entidade: EntidadeDep, db: DB, usuari
     return titulos
 
 
+class _ExtratoAberto(BaseModel):
+    id: int
+    codigo: str
+    seguradora: str
+    data: date
+    liquido: Decimal
+    documento: str | None = None
+
+
+class _ExtratosAbertos(BaseModel):
+    seguradora: str | None
+    extratos: list[_ExtratoAberto]
+    sugestao: list[int]
+
+
+@router.get("/conciliacao/{transacao_id}/extratos-comissao", response_model=_ExtratosAbertos)
+def extratos_para_credito(transacao_id: int, entidade: EntidadeDep, db: DB):
+    """Crédito de seguradora: extratos de comissão ainda não recebidos, os da seguradora do pagador primeiro,
+    com a combinação que fecha o valor já sugerida."""
+    from datetime import timedelta
+
+    from app.models import ExtratoComissao
+    from app.services.fechamento import norm_seguradora
+
+    trn = obter_do_escopo(db, Transacao, transacao_id, entidade.id)
+    abertos = db.scalars(select(ExtratoComissao).where(ExtratoComissao.entidade_id == entidade.id,
+                                                       ExtratoComissao.recebido_valor.is_(None))).all()
+    seg = decisoes.seguradora_do_credito(db, entidade.id, trn, {norm_seguradora(e.seguradora) for e in abertos})
+    perto = [e for e in abertos if abs((trn.data - e.data).days) <= 90]
+    da_seg = [e for e in perto if seg and norm_seguradora(e.seguradora) == seg]
+    janela = [e for e in da_seg if e.data - timedelta(days=3) <= trn.data <= e.data + timedelta(days=30)]
+    par = decisoes._casar(trn.valor, sorted(janela, key=lambda e: abs((trn.data - e.data).days))) or []
+    ordem = sorted(perto, key=lambda e: (not (seg and norm_seguradora(e.seguradora) == seg), abs(e.liquido - trn.valor)))
+    return _ExtratosAbertos(seguradora=seg, sugestao=[e.id for e in par],
+                            extratos=[_ExtratoAberto(id=e.id, codigo=e.codigo, seguradora=e.seguradora, data=e.data,
+                                                     liquido=e.liquido, documento=e.documento) for e in ordem[:60]])
+
+
+class _ReceberExtratos(BaseModel):
+    transacao_id: int
+    extrato_ids: list[int]
+
+
+@router.post("/conciliacao/receber-extratos")
+def receber_extratos(dados: _ReceberExtratos, entidade: EntidadeDep, db: DB, usuario: UsuarioAtual):
+    """Marca os extratos como recebidos por este crédito e ensina o pagador (próximos créditos dele: automático)."""
+    from app.models import ExtratoComissao
+    from app.services.fechamento import norm_seguradora
+
+    trn = obter_do_escopo(db, Transacao, dados.transacao_id, entidade.id)
+    if trn.conciliada or trn.valor <= 0:
+        raise HTTPException(409, "Crédito já conciliado ou não é entrada")
+    exts = [obter_do_escopo(db, ExtratoComissao, i, entidade.id) for i in dict.fromkeys(dados.extrato_ids)]
+    if not exts:
+        raise HTTPException(422, "Escolha pelo menos um extrato")
+    if any(e.recebido_valor is not None for e in exts):
+        raise HTTPException(409, "Algum extrato já está marcado como recebido")
+    soma = sum((e.liquido for e in exts), Decimal("0"))
+    for e in exts:
+        e.recebido_valor, e.recebido_em, e.transacao_id = e.liquido, trn.data, trn.id
+    exts[-1].recebido_valor += trn.valor - soma  # diferença (ISS, ajuste) fica no último: aparece como divergente
+    trn.conciliada = True
+    segs = {norm_seguradora(e.seguradora) for e in exts}
+    if len(segs) == 1:
+        chave, nome = decisoes._pagador(trn)
+        decisoes.aprender(db, entidade.id, "pagador", chave, f"{nome[:80]} → {next(iter(segs))}",
+                          {"seguradora": next(iter(segs))}, usuario.id)
+    db.commit()
+    return {"ok": True, "diferenca": trn.valor - soma}
+
+
 @router.post("/conciliacao/vincular", response_model=TituloLer)
 def vincular_manual(dados: VinculoManual, entidade: EntidadeDep, db: DB):
     trn = obter_do_escopo(db, Transacao, dados.transacao_id, entidade.id)
