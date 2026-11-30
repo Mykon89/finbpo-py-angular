@@ -37,9 +37,9 @@ def test_importar_do_depois_da_planilha_nao_duplica_e_desfazer(client, corretora
                          bruto=Decimal("300"), iss=Decimal("0"), liquido=Decimal("300"), arquivo="planilha")
     db.add(pl)
     db.flush()
-    for ap, v, h in (("0114 2248826", "100", "p1"), ("531 99", "200", "p2")):
-        db.add(Comissao(entidade_id=eid, extrato_id=pl.id, data=date(2026, 6, 15), apolice=ap, seguradora="PORTO",
-                        ramo="RE", bruta=Decimal(v), liquida=Decimal(v), hash=h))
+    for ap, v, h, nome in (("PROPOSTA 1", "100", "p1", "X"), ("531 99", "200", "p2", "Y")):
+        db.add(Comissao(entidade_id=eid, extrato_id=pl.id, data=date(2026, 6, 30), apolice=ap, seguradora="PORTO",
+                        ramo="RE", bruta=Decimal(v), liquida=Decimal(v), hash=h, cliente=nome))
     db.commit()
     ext = Extrato("PORTO-777", "PORTO", date(2026, 6, 16), "ORDEM 777", Decimal("300"), Decimal("0"), Decimal("300"),
                   grupos=[Grupo("01142248826", "RE", "X", Decimal("100"), ramo_codigo="114"),
@@ -56,8 +56,8 @@ def test_importar_do_depois_da_planilha_nao_duplica_e_desfazer(client, corretora
                           recebido_valor=Decimal("100"))
     db.add(dup)
     db.flush()
-    db.add(Comissao(entidade_id=eid, extrato_id=dup.id, data=date(2026, 6, 16), apolice="2248826", seguradora="PORTO",
-                    ramo="RE", bruta=Decimal("100"), liquida=Decimal("100"), hash="d1", ramo_codigo="114"))
+    db.add(Comissao(entidade_id=eid, extrato_id=dup.id, data=date(2026, 6, 3), apolice="2248826", seguradora="PORTO",
+                    ramo="RE", bruta=Decimal("100"), liquida=Decimal("100"), hash="d1", ramo_codigo="114", cliente="X"))
     db.commit()
     monkeypatch.setattr(desfazer_duplicados, "SessionLocal", lambda: db)
     desfazer_duplicados.main("PORTO", "2026-06", "2026-06", aplicar=False)

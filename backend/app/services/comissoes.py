@@ -255,30 +255,37 @@ def _apol(a: str | None) -> str:
     return re.sub(r"\D", "", a or "").lstrip("0")
 
 
-def gemeas(db: Session, entidade_id: int, seguradora: str, data, itens: list[tuple[str | None, Decimal]],
+def gemeas(db: Session, entidade_id: int, seguradora: str, data, itens: list[tuple],
            excluir_extrato: int | None = None) -> list:
-    """Para cada (apólice, valor) do extrato, a comissão já gravada igual (mesma seguradora, ±7 dias) ou None.
+    """Para cada (apólice, valor, segurado) do extrato, a comissão já gravada igual ou None.
 
-    Serve para reconhecer um extrato que já entrou pela planilha com outro código (ex.: "PORTO GERAIS 06-2026").
+    Igual = mesmo mês, mesma seguradora, mesmo valor e mesmo segurado (ou mesma apólice). Reconhece o extrato que
+    já entrou pela planilha com outro código e outra data (ex.: "PORTO GERAIS 06-2026", lançado uma vez no mês).
     """
-    from datetime import timedelta
+    import calendar
 
-    cand = db.scalars(select(Comissao).where(
-        Comissao.entidade_id == entidade_id, Comissao.seguradora == seguradora,
-        Comissao.data >= data - timedelta(days=7), Comissao.data <= data + timedelta(days=7),
+    ini = data.replace(day=1)
+    fim = data.replace(day=calendar.monthrange(data.year, data.month)[1])
+    seg = norm_seguradora(seguradora)
+    cand = [c for c in db.scalars(select(Comissao).where(
+        Comissao.entidade_id == entidade_id, Comissao.data >= ini, Comissao.data <= fim,
         *([Comissao.extrato_id.is_distinct_from(excluir_extrato)] if excluir_extrato else []))).all()
+        if norm_seguradora(c.seguradora) == seg]
     livres: dict[Decimal, list] = defaultdict(list)
     for c in cand:
         livres[c.bruta].append(c)
 
-    def bate(a: str, b: str) -> bool:  # "0114 2248826" x "2248826": um termina com o outro
-        return a == b or (min(len(a), len(b)) >= 5 and (a.endswith(b) or b.endswith(a)))
+    def bate_apol(a: str, b: str) -> bool:  # "0114 2248826" x "2248826": um termina com o outro
+        return bool(a) and bool(b) and (a == b or (min(len(a), len(b)) >= 5 and (a.endswith(b) or b.endswith(a))))
 
     saida = []
-    for ap, valor in itens:
+    for item in itens:
+        ap, valor, nome = (list(item) + [None])[:3]
         lst = livres.get(valor, [])
-        i = next((k for k, c in enumerate(lst) if bate(_apol(ap), _apol(c.apolice))), None)
-        saida.append(lst.pop(i) if i is not None else None)
+        k = next((n for n, c in enumerate(lst) if nome and c.cliente and nomes_batem(_nome_chave(nome), _nome_chave(c.cliente))), None)
+        if k is None:
+            k = next((n for n, c in enumerate(lst) if bate_apol(_apol(ap), _apol(c.apolice))), None)
+        saida.append(lst.pop(k) if k is not None else None)
     return saida
 
 
@@ -300,7 +307,7 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str)
         if not ext:
             # o mesmo extrato pode já estar no sistema pela planilha, com outro código: só completa o código do ramo
             gs = [g for g in e.grupos if not g.debito and g.bruta]
-            pares = gemeas(db, entidade_id, e.seguradora, e.data, [(g.apolice, g.bruta) for g in gs])
+            pares = gemeas(db, entidade_id, e.seguradora, e.data, [(g.apolice, g.bruta, g.cliente) for g in gs])
             if gs and sum(1 for x in pares if x) >= 0.8 * len(gs):
                 for g, c in zip(gs, pares):
                     if c is not None:

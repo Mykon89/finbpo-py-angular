@@ -1,7 +1,7 @@
 """Desfaz extratos que entraram em dobro (arquivo da seguradora x planilha com outro código).
 
-Para cada extrato vindo de arquivo no período: se ≥80% das linhas já existem pela planilha (mesma apólice e valor,
-±7 dias), copia o código do ramo (e o crédito no banco, se só o duplicado tinha) para as linhas da planilha e apaga
+Para cada extrato vindo de arquivo no período: se ≥80% das linhas já existem pela planilha (mesmo mês, seguradora,
+segurado e valor), copia o código do ramo (e o crédito no banco, se só o duplicado tinha) para as linhas da planilha e apaga
 o extrato duplicado. Sem --aplicar só mostra o que faria.
 
     docker compose exec backend python -m app.scripts.desfazer_duplicados PORTO 2026-06 2026-10
@@ -30,7 +30,7 @@ def main(seg: str, de: str, ate: str, aplicar: bool) -> int:
         cs = db.scalars(select(Comissao).where(Comissao.extrato_id == e.id)).all()
         if not cs:
             continue
-        pares = gemeas(db, e.entidade_id, seg, e.data, [(c.apolice, c.bruta) for c in cs], excluir_extrato=e.id)
+        pares = gemeas(db, e.entidade_id, seg, e.data, [(c.apolice, c.bruta, c.cliente) for c in cs], excluir_extrato=e.id)
         achadas = sum(1 for x in pares if x)
         if achadas < 0.8 * len(cs):
             print(f"{e.codigo} ({e.data:%d/%m/%Y}): só {achadas}/{len(cs)} linhas na planilha -> MANTIDO")
