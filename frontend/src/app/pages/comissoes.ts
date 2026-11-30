@@ -196,8 +196,11 @@ function lerFiltros(): FiltrosComissao {
             @for (x of extratosImportados(); track $index) {
               <tr>
                 <td>
-                  <strong>{{ x.codigo ?? x.arquivo }}</strong>
+                  <strong>{{ x.descricao || x.codigo || x.arquivo }}</strong>
                   <div class="sutil pequeno">{{ x.arquivo }}</div>
+                  @if (x.resumo) {
+                    <div class="pequeno">→ {{ x.resumo }}</div>
+                  }
                 </td>
                 @if (x.erro) {
                   <td colspan="4" class="neg">{{ x.erro }}</td>

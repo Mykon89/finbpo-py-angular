@@ -34,6 +34,8 @@ class ResultadoExtrato:
     sem_vinculo: list[str] = field(default_factory=list)
     divergencias: list[str] = field(default_factory=list)
     avisos: list[str] = field(default_factory=list)
+    descricao: str = ""  # ex.: PORTO GERAIS · 29/07/2026 · ordem 57454367
+    resumo: str = ""  # o que foi feito com o arquivo
 
 
 _FORA = {"LTDA", "ME", "EPP", "EIRELI", "SA", "S", "A", "DE", "DA", "DO", "DOS", "DAS", "E", "EM"}
@@ -343,11 +345,15 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str)
         r = ResultadoExtrato(arquivo, e.codigo, e.seguradora, e.data.isoformat(), e.bruto, e.iss, e.liquido, e.linhas,
                              divergencias=list(e.divergencias), avisos=list(e.avisos))
         saida.append(r)
+        r.descricao = e.documento or e.codigo
         ext = db.scalar(select(ExtratoComissao).where(ExtratoComissao.entidade_id == entidade_id, ExtratoComissao.codigo == e.codigo))
         if ext and db.scalar(select(Comissao.id).where(Comissao.extrato_id == ext.id).limit(1)):
             r.ja_importado = True
             _completar_codigos(db, ext.id, e)  # reimportar preenche o código do ramo de quem veio antes dele existir
+            if e.documento:
+                ext.documento = e.documento[:160]
             _completar_extrato(db, entidade_id, ext, e, r)
+            r.resumo = "já existia" + (": " + "; ".join(r.avisos) if r.avisos else ": nada a completar")
             continue
         if not ext:
             # o mesmo extrato pode já estar no sistema pela planilha, com outro código: só completa o código do ramo
@@ -361,6 +367,7 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str)
                             c.ramo = "AUTO"
                 r.ja_importado = True
                 r.avisos.append("Extrato já estava no sistema (planilha): só completei o código do ramo.")
+                r.resumo = f"já estava na planilha: código do ramo completado em {sum(1 for x in pares if x)} linha(s)"
                 continue
             ext = ExtratoComissao(entidade_id=entidade_id, codigo=e.codigo, seguradora=e.seguradora, data=e.data)
             db.add(ext)
@@ -453,6 +460,7 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str)
             db.add(nova)
             novas.append((e, ext, nova))
             r.gravadas += 1
+        r.resumo = f"novo: {r.gravadas} linha(s)"
         if e.divergencias:
             pendentes_div.append((e, ext))
     db.flush()

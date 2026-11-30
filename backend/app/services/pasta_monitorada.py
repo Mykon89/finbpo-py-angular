@@ -53,6 +53,8 @@ def varrer(db: Session, pasta: str | None = None) -> list[ArquivoMonitorado]:
     for arq in sorted(raiz.rglob("*")):
         if not arq.is_file() or arq.suffix.lower() not in EXTENSOES or arq.name.startswith((".", "~$")):
             continue
+        if PASTA_IMPORTADOS in arq.relative_to(raiz).parts:
+            continue
         if arq.stat().st_size > TAMANHO_MAX or arq.name.endswith((".crdownload", ".part")):
             continue
         eid = _entidade_da_pasta(db, str(raiz), raiz, arq)
@@ -94,14 +96,12 @@ def varrer(db: Session, pasta: str | None = None) -> list[ArquivoMonitorado]:
             reg.mensagem = "; ".join(avisos)[:2000] or None
             tocadas.add(eid)
         if reg.situacao in ("ignorado", "erro"):
-            padrao = padrao_arquivo(arq.name)
-            if decisoes.regra(db, eid, "ignorar_arquivo", padrao):
+            if perguntar_arquivo(db, eid, arq.name, reg.mensagem):
                 reg.situacao, reg.mensagem = "ignorado", "ignorado por regra aprendida"
-            else:
-                decisoes.perguntar(db, eid, "arquivo", padrao, f"Arquivo não reconhecido: {arq.name[:120]}",
-                                   reg.mensagem or "Não é um extrato que o sistema conheça.", {"exemplo": arq.name},
-                                   [{"id": "ignorar", "rotulo": "Ignorar arquivos assim (não perguntar mais)"},
-                                    {"id": "leitor", "rotulo": "É extrato de seguradora: preciso de um leitor novo (vou enviar o arquivo)"}], "ignorar")
+        elif reg.situacao in ("importado", "ja_importado"):
+            novo = guardar(raiz, arq, lidos)  # organiza: importados/PORTO GERAIS/2026-07/...
+            if novo:
+                reg.nome = str(novo.relative_to(raiz))[:255]
         db.add(reg)
         db.commit()
         novos.append(reg)
@@ -112,6 +112,47 @@ def varrer(db: Session, pasta: str | None = None) -> list[ArquivoMonitorado]:
 
         ramos.detalhar(db, eid)
     return novos
+
+
+def perguntar_arquivo(db: Session, eid: int, nome: str, mensagem: str | None) -> bool:
+    """Arquivo que não é extrato conhecido vira pergunta (ou é ignorado por regra aprendida: devolve True)."""
+    padrao = padrao_arquivo(nome)
+    if decisoes.regra(db, eid, "ignorar_arquivo", padrao):
+        return True
+    decisoes.perguntar(db, eid, "arquivo", padrao, f"Arquivo não reconhecido: {nome[:120]}",
+                       mensagem or "Não é um extrato que o sistema conheça.", {"exemplo": nome},
+                       [{"id": "ignorar", "rotulo": "Ignorar arquivos assim (não perguntar mais)"},
+                        {"id": "leitor", "rotulo": "É extrato de seguradora: preciso de um leitor novo (vou enviar o arquivo)"}], "ignorar")
+    return False
+
+
+PASTA_IMPORTADOS = "importados"
+
+
+def guardar(raiz: Path, arq: Path, lidos: list) -> Path | None:
+    """Move o arquivo lido para importados/<ROTULO>/<AAAA-MM>/<ROTULO> <AAAA-MM-DD> ordem N.ext (nome padronizado)."""
+    if not lidos:
+        return None
+    e = lidos[0]
+    nome_ext = extratos_seguradoras.rotulo(e)
+    ordem = re.search(r"ordem (\d+)", e.documento or "")
+    base = f"{nome_ext} {e.data:%Y-%m-%d}" + (f" ordem {ordem.group(1)}" if ordem else f" {e.codigo}")
+    base = re.sub(r'[<>:"/\\|?*]', "-", base)
+    partes = arq.relative_to(raiz).parts
+    base_dir = raiz / partes[0] if len(partes) > 1 and partes[0].isdigit() else raiz  # mantém a pasta da entidade
+    destino_dir = base_dir / PASTA_IMPORTADOS / re.sub(r'[<>:"/\\|?*]', "-", nome_ext) / f"{e.data:%Y-%m}"
+    try:
+        destino_dir.mkdir(parents=True, exist_ok=True)
+        destino = destino_dir / f"{base}{arq.suffix.lower()}"
+        n = 2
+        while destino.exists():
+            destino = destino_dir / f"{base} ({n}){arq.suffix.lower()}"
+            n += 1
+        arq.rename(destino)
+        return destino
+    except OSError as erro:
+        log.warning("não consegui organizar %s: %s", arq.name, erro)
+        return None
 
 
 def padrao_arquivo(nome: str) -> str:

@@ -386,6 +386,8 @@ export interface ExtratoImportado {
   divergencias: string[];
   avisos: string[];
   erro: string | null;
+  descricao?: string;
+  resumo?: string;
 }
 
 export interface FechamentoStatus {

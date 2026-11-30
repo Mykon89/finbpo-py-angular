@@ -138,6 +138,7 @@ def ler_porto(texto: str) -> list[Extrato]:
     saude = "SAUDE" in empresa
     vida = not saude and bool(re.search(r"VIDA|PREVID", empresa))
     azul = "AZUL" in empresa  # Azul (grupo Porto) é sempre automóvel
+    rotulo_porto = "AZUL" if azul else "PORTO SAÚDE" if saude else "PORTO VIDA" if vida else "PORTO GERAIS"
     num = r"(-?[\d.]*\d,\d{2})"
     tot = re.search(r"Bruta\s+INSS\s+IRRF\s+ISS\s+L\S{1,3}quido\s+D\S{1,3}bito/Cr\S{1,3}dito\s+A pagar" + (r"\s+" + num) * 7, plano, re.I)
 
@@ -189,7 +190,7 @@ def ler_porto(texto: str) -> list[Extrato]:
         codigo=f"PORTO-{ordem}",
         seguradora="PORTO",
         data=_dmy(dt.group(1)) if dt else date.today(),
-        documento=f"ORDEM {ordem} " + ("VIDA" if vida else "SAUDE" if saude else "AUTO/RE"),
+        documento=f"{rotulo_porto} · {(_dmy(dt.group(1)) if dt else date.today()):%d/%m/%Y} · ordem {ordem}",
         bruto=bruto,
         iss=(v[1] + v[2] + v[3]) if v else Z,
         liquido=v[4] if v else bruto,
@@ -1535,3 +1536,8 @@ def ler(conteudo: bytes, nome_arquivo: str = "") -> list[Extrato]:
 
 def parcela_texto(e: Extrato, g: Grupo) -> str:
     return _parcela_odonto(g) if e.seguradora == "ODONTOPREV" else g.parcela_txt
+
+
+def rotulo(e: Extrato) -> str:
+    """Nome curto padronizado do extrato para pastas e telas (PORTO GERAIS, PORTO SAÚDE, AZUL, BRADESCO...)."""
+    return e.documento.split(" · ")[0] if e.documento and " · " in e.documento else e.seguradora

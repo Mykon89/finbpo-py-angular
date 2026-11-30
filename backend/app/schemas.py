@@ -526,6 +526,8 @@ class ExtratoImportado(BaseModel):
     divergencias: list[str] = []
     avisos: list[str] = []
     erro: str | None = None
+    descricao: str = ""
+    resumo: str = ""
 
 
 class FechamentoConfig(BaseModel):

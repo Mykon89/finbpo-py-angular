@@ -90,8 +90,11 @@ async def importar_extratos(arquivos: list[UploadFile], entidade: EntidadeDep, d
         nome = arq.filename or "arquivo"
         try:
             lidos = extratos_seguradoras.ler(await arq.read(), nome)
-        except (ValueError, KeyError, IndexError) as e:
-            saida.append(ExtratoImportado(arquivo=nome, erro=str(e)))
+        except Exception as e:  # noqa: BLE001 - arquivo corrompido/desconhecido não pode derrubar os outros
+            ignorado = pasta_monitorada.perguntar_arquivo(db, entidade.id, nome, str(e))
+            db.commit()
+            saida.append(ExtratoImportado(arquivo=nome, erro=("ignorado por regra aprendida" if ignorado else
+                                                             f"{e} · virou pergunta na Central de decisões")))
             continue
         saida += [ExtratoImportado(**asdict(r)) for r in comissoes.gravar(db, entidade.id, lidos, nome)]
     previsao.classificar_novos(db, entidade.id)
