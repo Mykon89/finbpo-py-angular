@@ -255,11 +255,24 @@ def _apol(a: str | None) -> str:
     return re.sub(r"\D", "", a or "").lstrip("0")
 
 
+def _bate_apol(a: str, b: str) -> bool:  # "0114 2248826" x "2248826": um termina com o outro
+    return a == b or (min(len(a), len(b)) >= 5 and (a.endswith(b) or b.endswith(a)))
+
+
+def mesma_comissao(ap1, nome1, ap2, nome2) -> bool:
+    """Mesmo segurado e, quando os dois lados têm apólice, mesma apólice (cartão sem apólice: só o segurado).
+    Mês, seguradora e valor são conferidos por quem chama."""
+    if not (nome1 and nome2 and nomes_batem(_nome_chave(nome1), _nome_chave(nome2))):
+        return False
+    a, b = _apol(ap1), _apol(ap2)
+    return not (a and b) or _bate_apol(a, b)
+
+
 def gemeas(db: Session, entidade_id: int, seguradora: str, data, itens: list[tuple],
            excluir_extrato: int | None = None) -> list:
     """Para cada (apólice, valor, segurado) do extrato, a comissão já gravada igual ou None.
 
-    Igual = mesmo mês, mesma seguradora, mesmo valor e mesmo segurado (ou mesma apólice). Reconhece o extrato que
+    Igual = mesmo mês, seguradora, valor e segurado, e mesma apólice quando os dois lados têm (cartão: sem apólice). Reconhece o extrato que
     já entrou pela planilha com outro código e outra data (ex.: "PORTO GERAIS 06-2026", lançado uma vez no mês).
     """
     import calendar
@@ -275,16 +288,11 @@ def gemeas(db: Session, entidade_id: int, seguradora: str, data, itens: list[tup
     for c in cand:
         livres[c.bruta].append(c)
 
-    def bate_apol(a: str, b: str) -> bool:  # "0114 2248826" x "2248826": um termina com o outro
-        return bool(a) and bool(b) and (a == b or (min(len(a), len(b)) >= 5 and (a.endswith(b) or b.endswith(a))))
-
     saida = []
     for item in itens:
         ap, valor, nome = (list(item) + [None])[:3]
         lst = livres.get(valor, [])
-        k = next((n for n, c in enumerate(lst) if nome and c.cliente and nomes_batem(_nome_chave(nome), _nome_chave(c.cliente))), None)
-        if k is None:
-            k = next((n for n, c in enumerate(lst) if bate_apol(_apol(ap), _apol(c.apolice))), None)
+        k = next((n for n, c in enumerate(lst) if mesma_comissao(ap, nome, c.apolice, c.cliente)), None)
         saida.append(lst.pop(k) if k is not None else None)
     return saida
 
@@ -300,8 +308,7 @@ def _completar_extrato(db: Session, entidade_id: int, ext, e, r) -> None:
     faltam = []
     for g in gs:
         lst = pool.get(g.bruta, [])
-        k = next((i for i, c in enumerate(lst) if nomes_batem(_nome_chave(g.cliente), _nome_chave(c.cliente or ""))
-                  or (_apol(g.apolice) and _apol(g.apolice) == _apol(c.apolice))), None)
+        k = next((i for i, c in enumerate(lst) if mesma_comissao(g.apolice, g.cliente, c.apolice, c.cliente)), None)
         if k is not None:
             lst.pop(k)
         else:

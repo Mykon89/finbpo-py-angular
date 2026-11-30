@@ -37,7 +37,7 @@ def test_importar_do_depois_da_planilha_nao_duplica_e_desfazer(client, corretora
                          bruto=Decimal("300"), iss=Decimal("0"), liquido=Decimal("300"), arquivo="planilha")
     db.add(pl)
     db.flush()
-    for ap, v, h, nome in (("PROPOSTA 1", "100", "p1", "X"), ("531 99", "200", "p2", "Y")):
+    for ap, v, h, nome in (("0114 2248826", "100", "p1", "X"), ("531 99", "200", "p2", "Y")):
         db.add(Comissao(entidade_id=eid, extrato_id=pl.id, data=date(2026, 6, 30), apolice=ap, seguradora="PORTO",
                         ramo="RE", bruta=Decimal(v), liquida=Decimal(v), hash=h, cliente=nome))
     db.commit()
@@ -78,9 +78,9 @@ def test_religar_e_tirar_dobro(client, corretora, monkeypatch):
     db.add(e)
     db.flush()
     db.add(Comissao(entidade_id=eid, extrato_id=e.id, data=d, apolice="10681676", seguradora="PORTO", bruta=Decimal("50"),
-                    liquida=Decimal("50"), hash="a"))
+                    liquida=Decimal("50"), hash="a", cliente="ANA LIMA"))
     db.add(Comissao(entidade_id=eid, data=d, apolice="10681676", seguradora="PORTO", bruta=Decimal("50"),
-                    liquida=Decimal("50"), hash="b", origem="KETTE", produtor="GIOVANNA"))  # em dobro
+                    liquida=Decimal("50"), hash="b", origem="KETTE", produtor="GIOVANNA", cliente="ANA LIMA"))  # em dobro
     db.add(Comissao(entidade_id=eid, data=d, apolice="777", seguradora="PORTO", bruta=Decimal("100"),
                     liquida=Decimal("100"), hash="c"))  # falta no extrato
     db.commit()
@@ -115,3 +115,12 @@ def test_reimportar_do_liga_linhas_soltas(client, corretora):
     db.refresh(solta)
     assert r.ja_importado and solta.extrato_id == ext.id and solta.ramo_codigo == "114"
     assert any("1 linha(s) do arquivo não estão no sistema (R$ 50.00)" in a for a in r.avisos)
+
+
+def test_criterios_de_igualdade():
+    from app.services.comissoes import mesma_comissao
+
+    assert mesma_comissao("0114 2248826", "ANA LIMA", "2248826", "ANA LIMA")       # apólice compatível
+    assert not mesma_comissao("111111", "ANA LIMA", "222222", "ANA LIMA")          # apólices diferentes
+    assert mesma_comissao(None, "ANA LIMA", "", "ANA LIMA")                         # cartão sem apólice: 4 critérios
+    assert not mesma_comissao("111111", "ANA LIMA", "111111", "BIA SOUZA")          # segurado diferente

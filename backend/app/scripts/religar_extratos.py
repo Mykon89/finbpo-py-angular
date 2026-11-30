@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from app.db import SessionLocal
 from app.models import Comissao, ExtratoComissao
 from app.scripts.verificar_comissoes import _mes
-from app.services.comissoes import _apol
+from app.services.comissoes import _apol, mesma_comissao
 
 
 def main(seg: str, de: str, ate: str, aplicar: bool) -> int:
@@ -36,9 +36,10 @@ def main(seg: str, de: str, ate: str, aplicar: bool) -> int:
     apagadas = set()
     for s in soltas:
         par = idx.get((_apol(s.apolice), s.data, s.bruta))
-        if not par or not _apol(s.apolice):
+        k = next((i for i, c in enumerate(par or []) if mesma_comissao(s.apolice, s.cliente, c.apolice, c.cliente)), None)
+        if k is None or not _apol(s.apolice):
             continue
-        alvo = par.pop(0)
+        alvo = par.pop(k)
         for campo in ("origem", "produtor", "parceiro"):
             if not getattr(alvo, campo) and getattr(s, campo):
                 setattr(alvo, campo, getattr(s, campo))
