@@ -29,9 +29,11 @@ class PendenciaLer(BaseModel):
     resposta: dict | None
     contexto: dict = {}  # só campos sem dado pessoal (código do ramo, seguradora)
     extratos: list[str] = []  # de onde veio a comissão: extrato, data e arquivo (para saber onde procurar)
+    lancamentos: list[str] = []  # lançamentos do banco da pergunta: data, conta, valor, descrição completa
 
 
-_CONTEXTO_PUBLICO = ("ramo_codigo", "seguradora")
+_CONTEXTO_PUBLICO = ("ramo_codigo", "seguradora", "sinal")
+_TIPOS_TRANSACAO = ("categoria", "pagador")
 
 
 _TIPOS_COMISSAO = ("vinculo", "ramo", "ramo_detalhe", "negativo", "novo_negocio")
@@ -66,12 +68,39 @@ def _origens(db, pendencias: list[Pendencia]) -> dict[int, list[str]]:
     return saida
 
 
-def _ler(p: Pendencia, origens: dict[int, list[str]] | None = None) -> PendenciaLer:
+def _lancamentos(db, pendencias: list[Pendencia]) -> dict[int, list[str]]:
+    from app.models import ContaFinanceira, Transacao
+    from app.services.complemento import e_cpf_texto
+
+    ids = {i for p in pendencias if p.tipo in _TIPOS_TRANSACAO for i in (p.contexto or {}).get("ids", []) if isinstance(i, int)}
+    if not ids:
+        return {}
+    linhas = {t.id: t for t in db.scalars(select(Transacao).where(Transacao.id.in_(ids)))}
+    contas = {c.id: c.nome for c in db.scalars(select(ContaFinanceira).where(
+        ContaFinanceira.id.in_({t.conta_id for t in linhas.values()})))}
+    saida = {}
+    for p in pendencias:
+        if p.tipo not in _TIPOS_TRANSACAO:
+            continue
+        ts = sorted((linhas[i] for i in (p.contexto or {}).get("ids", []) if i in linhas), key=lambda t: t.data)
+        txt = []
+        for t in ts[:8]:
+            comp = e_cpf_texto(t.complemento or "")  # CPF de pessoa física sai mascarado (LGPD)
+            v = f"{'+' if t.valor > 0 else '-'} R$ {abs(t.valor):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+            txt.append(f"{t.data:%d/%m/%Y} · {contas.get(t.conta_id, '')} · {v} · {t.descricao}"
+                       + (f" — {comp}" if comp else "") + (f" · {t.contraparte_nome}" if t.contraparte_nome else ""))
+        if len(ts) > 8:
+            txt.append(f"e mais {len(ts) - 8}")
+        saida[p.id] = txt
+    return saida
+
+
+def _ler(p: Pendencia, origens: dict[int, list[str]] | None = None, lanc: dict[int, list[str]] | None = None) -> PendenciaLer:
     return PendenciaLer(id=p.id, tipo=p.tipo, tipo_rotulo=decisoes.TIPOS.get(p.tipo, p.tipo), titulo=p.titulo, descricao=p.descricao,
                         opcoes=p.opcoes or [], sugestao=p.sugestao, status=p.status, ocorrencias=p.ocorrencias,
                         criada_em=p.criada_em, resolvida_em=p.resolvida_em, resposta=p.resposta,
                         contexto={k: v for k, v in (p.contexto or {}).items() if k in _CONTEXTO_PUBLICO and v},
-                        extratos=(origens or {}).get(p.id, []))
+                        extratos=(origens or {}).get(p.id, []), lancamentos=(lanc or {}).get(p.id, []))
 
 
 @router.get("/pendencias", response_model=list[PendenciaLer])
@@ -80,8 +109,8 @@ def listar(entidade: EntidadeDep, db: DB, status: str = "aberta", tipo: str | No
     if tipo:
         stmt = stmt.where(Pendencia.tipo == tipo)
     ps = db.scalars(stmt.order_by(Pendencia.criada_em.desc(), Pendencia.id.desc()).limit(limite)).all()
-    origens = _origens(db, ps)
-    return [_ler(p, origens) for p in ps]
+    origens, lanc = _origens(db, ps), _lancamentos(db, ps)
+    return [_ler(p, origens, lanc) for p in ps]
 
 
 @router.get("/pendencias/resumo")

@@ -56,6 +56,15 @@ import { Perfil } from '../core/perfil';
         @if (p.descricao) {
           <p class="sutil">{{ p.descricao }}</p>
         }
+        @if (p.lancamentos?.length) {
+          <ul class="lancamentos">
+            @for (l of p.lancamentos; track $index) {
+              <li [class.entrada]="l.includes(' + R$')" [class.saida]="l.includes(' - R$')">
+                {{ l }}
+              </li>
+            }
+          </ul>
+        }
         @if (p.extratos?.length) {
           <p class="pequeno origem">
             📄 {{ p.extratos!.length > 1 ? 'Extratos' : 'Extrato' }}: {{ p.extratos!.join(' · ') }}
@@ -82,7 +91,7 @@ import { Perfil } from '../core/perfil';
                     @if (c === 'categoria_id') {
                       <select [(ngModel)]="valores[p.id][c]" aria-label="Categoria">
                         <option [ngValue]="undefined">Escolha a categoria…</option>
-                        @for (cat of categorias(); track cat.id) {
+                        @for (cat of categoriasPara(p); track cat.id) {
                           <option [ngValue]="cat.id">{{ cat.nome }}</option>
                         }
                       </select>
@@ -131,6 +140,17 @@ import { Perfil } from '../core/perfil';
     }
   `,
   styles: `
+    .lancamentos {
+      margin: 6px 0 10px;
+      padding-left: 18px;
+      font-size: 0.85rem;
+    }
+    .lancamentos .entrada {
+      color: #15803d;
+    }
+    .lancamentos .saida {
+      color: #b91c1c;
+    }
     .acoes {
       display: flex;
       gap: 8px;
@@ -243,6 +263,24 @@ export class Decisoes {
     this.api.resumoPendencias(eid).subscribe((r) => this.resumo.set(r));
     if (!this.categorias().length)
       this.api.categorias(eid).subscribe((c) => this.categorias.set(c.filter((x) => x.ativo)));
+  }
+
+  /** Entrada: só categorias de receita (e não operacionais); saída: só de despesa. */
+  categoriasPara(p: Pendencia) {
+    const sinal = p.contexto?.['sinal'];
+    const receita = ['receita_bruta', 'receitas_fin', 'nao_operacional'];
+    const despesa = [
+      'deducoes',
+      'custos',
+      'despesas_pessoal',
+      'despesas_adm',
+      'despesas_comerciais',
+      'despesas_fin',
+      'impostos_lucro',
+      'nao_operacional',
+    ];
+    const ok = sinal === '+' ? receita : sinal === '-' ? despesa : null;
+    return this.categorias().filter((c) => !ok || ok.includes(c.grupo_dre));
   }
 
   responder(p: Pendencia) {

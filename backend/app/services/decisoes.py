@@ -93,11 +93,35 @@ def perguntar(db: Session, entidade_id: int, tipo: str, chave: str, titulo: str,
 
 
 # ----------------------------------------------------------------- 1) categoria de lançamento
-def _grupo_transacao(t: Transacao) -> tuple[str, str]:
+def _grupo_antigo(t: Transacao) -> str:
     if t.contraparte_id:
-        return f"cp:{t.contraparte_id}", t.contraparte_nome or t.descricao
+        return f"cp:{t.contraparte_id}"
     texto = _norm(re.sub(r"\d", " ", t.complemento or t.descricao))[:60]
-    return f"tx:{'+' if t.valor > 0 else '-'}{texto}", (t.complemento or t.descricao)
+    return f"tx:{'+' if t.valor > 0 else '-'}{texto}"
+
+
+def _fmt_doc(d: str) -> str:
+    return f"{d[:2]}.{d[2:5]}.{d[5:8]}/{d[8:12]}-{d[12:]}" if len(d) == 14 else d
+
+
+def _grupo_transacao(t: Transacao) -> tuple[str, str]:
+    """Agrupa por quem pagou/recebeu: contraparte, senão o CNPJ do texto, senão a descrição principal do banco
+    (o complemento costuma ser só um código, como "CODIGO TED: T110...")."""
+    from app.services.complemento import extrair_documento
+
+    sinal = "+" if t.valor > 0 else "-"
+    doc = extrair_documento(f"{t.descricao} {t.complemento or ''}")
+    nome = t.contraparte_nome or t.descricao
+    if t.contraparte_id:
+        return f"cp:{t.contraparte_id}", nome
+    if doc and len(doc) == 14:  # CNPJ (CPF não aparece no texto da pergunta)
+        return f"doc:{sinal}{doc}", f"{nome} (CNPJ {_fmt_doc(doc)})"
+    texto = _norm(re.sub(r"\d", " ", t.descricao))[:60]
+    return f"tx:{sinal}{texto}", nome
+
+
+def _brl(v: Decimal) -> str:
+    return f"R$ {v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
 def gerar_categorias(db: Session, entidade_id: int, dias: int = 120) -> int:
@@ -119,7 +143,7 @@ def gerar_categorias(db: Session, entidade_id: int, dias: int = 120) -> int:
         if controla_pagar and t.valor < 0:
             continue  # débito sem conta é perguntado pela conciliação do PAGAR (já pede a categoria)
         k, r = _grupo_transacao(t)
-        if regra(db, entidade_id, "ignorar_lancamento", k):
+        if regra(db, entidade_id, "ignorar_lancamento", k) or regra(db, entidade_id, "ignorar_lancamento", _grupo_antigo(t)):
             t.conciliada = True
             continue
         grupos[k].append(t)
@@ -131,9 +155,18 @@ def gerar_categorias(db: Session, entidade_id: int, dias: int = 120) -> int:
         opcoes += [{"id": "outra", "rotulo": "Escolher outra categoria", "campos": ["categoria_id"]},
                    {"id": "ignorar", "rotulo": "Não é receita nem despesa (transferência entre contas, aplicação)"}]
         total = sum((t.valor for t in ts), Decimal(0))
-        perguntar(db, entidade_id, "categoria", k, f"Como categorizar: {rotulo[k][:120]}",
-                  f"{len(ts)} lançamento(s), total R$ {total:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."),
-                  {"ids": [t.id for t in ts]}, opcoes, opcoes[0]["id"] if votos else None)
+        entrada = total > 0
+        perguntar(db, entidade_id, "categoria", k,
+                  f"{'Entrada' if entrada else 'Saída'} de {_brl(abs(total))}: {rotulo[k][:110]}",
+                  f"{'Dinheiro que ENTROU na conta (receita, reembolso, aporte...)' if entrada else 'Dinheiro que SAIU da conta (despesa, pagamento, retirada...)'}"
+                  f" · {len(ts)} lançamento(s). Os lançamentos aparecem abaixo para você identificar.",
+                  {"ids": [t.id for t in ts], "sinal": "+" if entrada else "-"}, opcoes, opcoes[0]["id"] if votos else None)
+    # perguntas abertas no formato antigo (agrupadas pelo código do TED): saem, a nova já cobre os lançamentos
+    for p in db.scalars(select(Pendencia).where(Pendencia.entidade_id == entidade_id, Pendencia.tipo == "categoria",
+                                                Pendencia.status == "aberta")):
+        if p.chave not in grupos:
+            p.status, p.resolvida_em = "resolvida", datetime.now(UTC)
+            p.resposta = {"opcao": "automatico", "valores": {}, "sempre": False}
     db.commit()
     return len(grupos)
 

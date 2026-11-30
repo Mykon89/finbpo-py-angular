@@ -396,3 +396,11 @@ def casar(transacoes: list, linhas: list[LinhaComplementar], tolerancia_dias: in
             livres.remove(cands[0])
             pares.append((cands[0], linha))
     return pares
+
+
+def e_cpf_texto(texto: str) -> str:
+    """Mascara CPFs no texto (***.456.789-**); CNPJ fica, é de empresa."""
+    def _m(m):
+        d = so_digitos(m.group())
+        return f"***.{d[3:6]}.{d[6:9]}-**" if cpf_valido(d) else m.group()
+    return _RE_CPF.sub(_m, texto)

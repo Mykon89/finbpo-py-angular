@@ -165,3 +165,30 @@ def test_pasta_importa_ofx_e_pergunta_arquivo_desconhecido(client, corretora, tm
     client.post(f"/api/entidades/{eid}/pasta/varrer")
     assert not [p for p in client.get(f"/api/entidades/{eid}/pendencias").json() if p["tipo"] == "arquivo"]  # aprendeu
     assert json.dumps(st)  # serializável
+
+
+def test_pergunta_de_categoria_mostra_entrada_e_lancamentos(client, corretora):
+    import hashlib
+    from datetime import date, timedelta
+    from decimal import Decimal
+
+    from app.models import ContaFinanceira, OrigemTransacao, TipoConta, Transacao
+    from app.services import decisoes
+
+    eid = corretora["id"]
+    db = _db()
+    conta = ContaFinanceira(entidade_id=eid, tipo=TipoConta.CORRENTE, nome="Sicoob")
+    db.add(conta)
+    db.flush()
+    hoje = date.today()
+    for i, (cod, v) in enumerate((("T1104241262", "616.03"), ("T1105056263", "60.14"))):
+        db.add(Transacao(conta_id=conta.id, data=hoje - timedelta(days=i), valor=Decimal(v), origem=OrigemTransacao.OFX,
+                         descricao="BRADESCO AUTO RE CIA SEGUROS 92. CRÉD.TED-STR",
+                         complemento=f"CODIGO TED: {cod} 92.682.038/0001-00", hash=hashlib.sha256(cod.encode()).hexdigest()))
+    db.commit()
+    decisoes.gerar_categorias(db, eid)
+    ps = [p for p in client.get(f"/api/entidades/{eid}/pendencias").json() if p["tipo"] == "categoria"]
+    assert len(ps) == 1  # os dois TEDs da mesma seguradora numa pergunta só (pelo CNPJ), não um por código de TED
+    p = ps[0]
+    assert p["titulo"].startswith("Entrada de R$ 676,17: BRADESCO AUTO RE") and "92.682.038/0001-00" in p["titulo"]
+    assert p["contexto"]["sinal"] == "+" and len(p["lancamentos"]) == 2 and "+ R$ 616,03" in p["lancamentos"][-1]
