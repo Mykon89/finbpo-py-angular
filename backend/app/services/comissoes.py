@@ -251,6 +251,37 @@ def _completar_codigos(db: Session, extrato_id: int, e) -> None:
             c.ramo = "AUTO"
 
 
+def _apol(a: str | None) -> str:
+    return re.sub(r"\D", "", a or "").lstrip("0")
+
+
+def gemeas(db: Session, entidade_id: int, seguradora: str, data, itens: list[tuple[str | None, Decimal]],
+           excluir_extrato: int | None = None) -> list:
+    """Para cada (apólice, valor) do extrato, a comissão já gravada igual (mesma seguradora, ±7 dias) ou None.
+
+    Serve para reconhecer um extrato que já entrou pela planilha com outro código (ex.: "PORTO GERAIS 06-2026").
+    """
+    from datetime import timedelta
+
+    cand = db.scalars(select(Comissao).where(
+        Comissao.entidade_id == entidade_id, Comissao.seguradora == seguradora,
+        Comissao.data >= data - timedelta(days=7), Comissao.data <= data + timedelta(days=7),
+        *([Comissao.extrato_id.is_distinct_from(excluir_extrato)] if excluir_extrato else []))).all()
+    livres: dict[Decimal, list] = defaultdict(list)
+    for c in cand:
+        livres[c.bruta].append(c)
+
+    def bate(a: str, b: str) -> bool:  # "0114 2248826" x "2248826": um termina com o outro
+        return a == b or (min(len(a), len(b)) >= 5 and (a.endswith(b) or b.endswith(a)))
+
+    saida = []
+    for ap, valor in itens:
+        lst = livres.get(valor, [])
+        i = next((k for k, c in enumerate(lst) if bate(_apol(ap), _apol(c.apolice))), None)
+        saida.append(lst.pop(i) if i is not None else None)
+    return saida
+
+
 def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str) -> list[ResultadoExtrato]:
     vinc = Vinculos(db, entidade_id)
     fech = Fechamento(db, entidade_id)
@@ -267,6 +298,18 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str)
             _completar_codigos(db, ext.id, e)  # reimportar preenche o código do ramo de quem veio antes dele existir
             continue
         if not ext:
+            # o mesmo extrato pode já estar no sistema pela planilha, com outro código: só completa o código do ramo
+            gs = [g for g in e.grupos if not g.debito and g.bruta]
+            pares = gemeas(db, entidade_id, e.seguradora, e.data, [(g.apolice, g.bruta) for g in gs])
+            if gs and sum(1 for x in pares if x) >= 0.8 * len(gs):
+                for g, c in zip(gs, pares):
+                    if c is not None:
+                        c.ramo_codigo = c.ramo_codigo or g.ramo_codigo
+                        if g.ramo == "AUTO" and c.ramo in ("RE", "?"):
+                            c.ramo = "AUTO"
+                r.ja_importado = True
+                r.avisos.append("Extrato já estava no sistema (planilha): só completei o código do ramo.")
+                continue
             ext = ExtratoComissao(entidade_id=entidade_id, codigo=e.codigo, seguradora=e.seguradora, data=e.data)
             db.add(ext)
         ext.documento, ext.bruto, ext.iss, ext.liquido, ext.debitos = e.documento or None, e.bruto, e.iss, e.liquido, e.debitos
