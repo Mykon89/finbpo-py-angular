@@ -261,57 +261,53 @@ def ler_bradesco(texto: str) -> list[Extrato]:
 
 # ---------------------------------------------------------------- Odontoprev
 def ler_odontoprev(texto: str) -> list[Extrato]:
-    grupos: dict[str, Grupo] = {}
-    nomes: dict[str, Counter] = {}
-    soma, qtd, tot, iss, ir, liq, dt_raw = Z, 0, None, Z, Z, Z, ""
+    """TXT da Odontoprev. O arquivo do mês traz vários pagamentos: um extrato por data de pagamento
+    (NCO_AMD_COBRANCA), com líquido, ISS e IR somados por fatura (NCO_FAT_COMIS) daquela data."""
+    por_data: dict[str, dict] = {}
     for linha in texto.splitlines()[1:]:
         f = linha.split(";")
         if len(f) < 31 or not re.fullmatch(r"\d{8}", f[5].strip()):
             continue
+        dt = f[5].strip()
+        b = por_data.setdefault(dt, {"grupos": {}, "nomes": {}, "faturas": {}, "soma": Z, "qtd": 0})
+        b["faturas"][f[11].strip()] = (_ponto(f[23]), _ponto(f[24]), _ponto(f[25]))  # ISS, IR, líquido da fatura
         valor, apol = _ponto(f[14]), f[7].strip()
         nome = " ".join(f[17].split()).upper()
-        tot, iss, ir, dt_raw = _ponto(f[30]), _ponto(f[23]), _ponto(f[24]), f[5].strip()
-        liq += _ponto(f[25])
         if valor == 0:
             continue
-        qtd += 1
-        soma += valor
+        b["qtd"] += 1
+        b["soma"] += valor
         k = apol + (f"|NEG|{nome}" if valor < 0 else "")
-        g = grupos.setdefault(k, Grupo(apol, "ODONTO", "", origem_fixa="KETTE"))
+        g = b["grupos"].setdefault(k, Grupo(apol, "ODONTO", "", origem_fixa="KETTE"))
         g.bruta += valor
-        nomes.setdefault(k, Counter())[nome] += 1
+        b["nomes"].setdefault(k, Counter())[nome] += 1
         pn = _int(f[10])
         if pn is not None and pn not in g.parcelas:
             g.parcelas.append(pn)
-    if not qtd:
+    if not any(b["qtd"] for b in por_data.values()):
         raise ValueError("Nenhuma linha de comissão reconhecida no TXT da Odontoprev")
-    avisos, divergencias = [], []
-    if tot is not None and soma != tot and soma == liq + iss + ir:
-        avisos.append(f"Total do arquivo ({_brl(tot)}) é acumulado; importado só o pago nesta data: {_brl(soma)}.")
-        tot = soma
-    if tot is not None and soma != tot:
-        divergencias.append(f"Soma das linhas {_brl(soma)} x total do extrato {_brl(tot)}")
-    for k, g in grupos.items():
-        principal = nomes[k].most_common(1)[0][0]
-        neg = g.bruta < 0
-        g.cliente = f"RESTITUICAO DE COMISSAO APL. CANC. - CONTRATO {g.apolice}" if neg and "RESTITUI" in principal else principal
-    d = datetime.strptime(dt_raw, "%Y%m%d").date()
-    bruto = tot if tot is not None else soma
-    return [
-        Extrato(
-            codigo=f"ODONTOPREV-{d:%d%m%Y}",
-            seguradora="ODONTOPREV",
-            data=d,
-            documento="",
-            bruto=bruto,
-            iss=iss + ir,
-            liquido=bruto - iss - ir,
-            grupos=list(grupos.values()),
-            divergencias=divergencias,
-            avisos=avisos,
-            linhas=qtd,
-        )
-    ]
+    saida = []
+    for dt, b in sorted(por_data.items()):
+        if not b["qtd"]:
+            continue
+        iss = sum((x[0] for x in b["faturas"].values()), Z)
+        ir = sum((x[1] for x in b["faturas"].values()), Z)
+        liq = sum((x[2] for x in b["faturas"].values()), Z)
+        divergencias = []
+        if b["soma"] != liq + iss + ir:
+            divergencias.append(f"Soma das linhas {_brl(b['soma'])} x líquido + impostos das faturas {_brl(liq + iss + ir)}")
+        for k, g in b["grupos"].items():
+            principal = b["nomes"][k].most_common(1)[0][0]
+            neg = g.bruta < 0
+            g.cliente = f"RESTITUICAO DE COMISSAO APL. CANC. - CONTRATO {g.apolice}" if neg and "RESTITUI" in principal else principal
+        d = datetime.strptime(dt, "%Y%m%d").date()
+        saida.append(Extrato(
+            codigo=f"ODONTOPREV-{d:%d%m%Y}", seguradora="ODONTOPREV", data=d,
+            documento=f"ODONTOPREV · {d:%d/%m/%Y} · fatura(s) {', '.join(sorted(b['faturas']))}"[:160],
+            bruto=b["soma"], iss=iss + ir, liquido=liq if liq else b["soma"] - iss - ir,
+            grupos=list(b["grupos"].values()), divergencias=divergencias, linhas=b["qtd"],
+        ))
+    return saida
 
 
 def _parcela_odonto(g: Grupo) -> str:

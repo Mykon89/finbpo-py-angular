@@ -256,3 +256,41 @@ Sub-Total (Produção) : 33,72
     [g] = m.grupos
     assert m.codigo == "METLIFE-30092026" and m.liquido == Decimal("33.72") and not m.divergencias
     assert (g.apolice, g.ramo, g.bruta, g.parcela_txt) == ("91.424312", "VIDA", Decimal("33.72"), "23 e 24")
+
+
+def test_odontoprev_mes_fechado_vira_um_extrato_por_pagamento_e_refaz_o_errado(client, corretora):
+    from app.db import get_db
+    from app.main import app
+    from app.models import Comissao, ExtratoComissao
+    from app.services import comissoes as svc
+
+    cab = "NCO_CPF_CGC;" + ";".join(f"C{i}" for i in range(1, 40)) + ";NSE_TOT_COMISSAO"
+
+    def linha(dt, apol, fat, nome, com, liq):
+        f = ["0"] * 41
+        f[5], f[7], f[10], f[11], f[14], f[17], f[23], f[24], f[25], f[30] = dt, apol, "1", fat, com, nome, "0.00", "0.00", liq, "999"
+        return ";".join(f)
+
+    txt = "\n".join([cab, linha("20261105", "999936", "A1", "ANA", "46.04", "46.04"),
+                     linha("20261126", "762330", "B2", "BIA", "0.72", "3.65"), linha("20261126", "762330", "B2", "CAIO", "2.93", "3.65")])
+    es = ler(txt.encode(), "ODONTOPREV_EXTRATO_NOVEMBRO.txt")
+    assert [(e.codigo, e.liquido) for e in es] == [("ODONTOPREV-05112026", Decimal("46.04")), ("ODONTOPREV-26112026", Decimal("3.65"))]
+
+    eid = corretora["id"]
+    db = next(app.dependency_overrides[get_db]())
+    errado = ExtratoComissao(entidade_id=eid, codigo="ODONTOPREV-26112026", seguradora="ODONTOPREV", data=es[1].data,
+                             bruto=Decimal("49.69"), iss=Decimal("0"), liquido=Decimal("49.69"), arquivo="ODONTOPREV_EXTRATO_NOVEMBRO.txt")
+    db.add(errado)
+    db.flush()
+    db.add(Comissao(entidade_id=eid, extrato_id=errado.id, data=es[1].data, apolice="762330", seguradora="ODONTOPREV",
+                    cliente="BIA", bruta=Decimal("3.65"), liquida=Decimal("3.65"), hash="x1", origem="KETTE", parceiro="TRUST"))
+    db.add(Comissao(entidade_id=eid, extrato_id=errado.id, data=es[1].data, apolice="999936", seguradora="ODONTOPREV",
+                    cliente="ANA", bruta=Decimal("46.04"), liquida=Decimal("46.04"), hash="x2"))
+    db.commit()
+    rs = svc.gravar(db, eid, es, "ODONTOPREV_EXTRATO_NOVEMBRO.txt")
+    db.commit()
+    db.refresh(errado)
+    linhas = db.query(Comissao).filter(Comissao.extrato_id == errado.id).all()
+    assert errado.liquido == Decimal("3.65") and sum(c.bruta for c in linhas) == Decimal("3.65")
+    assert any("refeito" in a for r in rs for a in r.avisos)
+    assert linhas[0].parceiro == "TRUST"  # vínculo preenchido antes foi mantido

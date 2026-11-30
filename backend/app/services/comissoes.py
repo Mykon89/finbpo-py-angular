@@ -240,6 +240,11 @@ def _imposto(bruta: Decimal) -> Decimal:
     return (bruta * Decimal(str(settings.aliquota_imposto_comissao))).quantize(Decimal("0.01"), ROUND_HALF_UP)
 
 
+def _sem_obs_vinculo(obs: str | None) -> str | None:
+    partes = [x for x in (obs or "").split(" | ") if x and not x.startswith(SEM_VINCULO)]
+    return " | ".join(partes) or None
+
+
 def _completar_codigos(db: Session, extrato_id: int, e) -> None:
     por_apolice = {(g.apolice or "").strip(): g for g in e.grupos if g.ramo_codigo}
     if not por_apolice:
@@ -347,6 +352,17 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str)
         saida.append(r)
         r.descricao = e.documento or e.codigo
         ext = db.scalar(select(ExtratoComissao).where(ExtratoComissao.entidade_id == entidade_id, ExtratoComissao.codigo == e.codigo))
+        refeito: dict = {}
+        if (ext and ext.arquivo not in (None, "planilha") and ext.recebido_valor is None and e.bruto
+                and abs((ext.bruto or Decimal("0")) - e.bruto) > Decimal("0.05")
+                and db.scalar(select(Comissao.id).where(Comissao.extrato_id == ext.id).limit(1))):
+            # extrato gravado por uma leitura antiga e errada (ex.: arquivo do mês lido como um dia só): refaz,
+            # guardando o vínculo e o ramo que já estavam preenchidos
+            for c in db.scalars(select(Comissao).where(Comissao.extrato_id == ext.id)):
+                refeito[(_apol(c.apolice), _nome_chave(c.cliente or ""))] = (c.origem, c.produtor, c.parceiro, c.ramo_detalhe)
+                db.delete(c)
+            db.flush()
+            r.avisos.append(f"Extrato {e.codigo} refeito: a leitura anterior tinha R$ {ext.bruto:,.2f}, o arquivo tem R$ {e.bruto:,.2f}.")
         if ext and db.scalar(select(Comissao.id).where(Comissao.extrato_id == ext.id).limit(1)):
             r.ja_importado = True
             _completar_codigos(db, ext.id, e)  # reimportar preenche o código do ramo de quem veio antes dele existir
@@ -457,6 +473,11 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str)
                     parcela_texto=ptxt or None,
                     hash=chave_comissao(e.codigo, g.apolice, g.cliente, g.bruta, n),
                 )
+            antigo = refeito.get((_apol(nova.apolice), _nome_chave(nova.cliente or "")))
+            if antigo:
+                nova.origem, nova.produtor, nova.parceiro = antigo[0] or nova.origem, antigo[1] or nova.produtor, antigo[2] or nova.parceiro
+                nova.ramo_detalhe = antigo[3]
+                nova.observacao = _sem_obs_vinculo(nova.observacao) if (nova.origem or nova.produtor or nova.parceiro) else nova.observacao
             db.add(nova)
             novas.append((e, ext, nova))
             r.gravadas += 1
