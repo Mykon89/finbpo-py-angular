@@ -289,6 +289,43 @@ def gemeas(db: Session, entidade_id: int, seguradora: str, data, itens: list[tup
     return saida
 
 
+def _completar_extrato(db: Session, entidade_id: int, ext, e, r) -> None:
+    """Extrato já no sistema: as linhas do arquivo que faltam nele são procuradas soltas (planilha, sem extrato) e ligadas;
+    as que não existirem em lugar nenhum só são avisadas."""
+    gs = [g for g in e.grupos if not g.debito and g.bruta]
+    ja = db.scalars(select(Comissao).where(Comissao.extrato_id == ext.id)).all()
+    pool: dict = defaultdict(list)
+    for c in ja:
+        pool[c.bruta].append(c)
+    faltam = []
+    for g in gs:
+        lst = pool.get(g.bruta, [])
+        k = next((i for i, c in enumerate(lst) if nomes_batem(_nome_chave(g.cliente), _nome_chave(c.cliente or ""))
+                  or (_apol(g.apolice) and _apol(g.apolice) == _apol(c.apolice))), None)
+        if k is not None:
+            lst.pop(k)
+        else:
+            faltam.append(g)
+    if not faltam:
+        return
+    soltas = gemeas(db, entidade_id, e.seguradora, e.data, [(g.apolice, g.bruta, g.cliente) for g in faltam])
+    ligadas = sem = Decimal("0")
+    n_lig = n_sem = 0
+    for g, c in zip(faltam, soltas):
+        if c is not None and c.extrato_id is None:
+            c.extrato_id = ext.id
+            c.ramo_codigo = c.ramo_codigo or g.ramo_codigo
+            ligadas += g.bruta
+            n_lig += 1
+        else:
+            sem += g.bruta
+            n_sem += 1
+    if n_lig:
+        r.avisos.append(f"{n_lig} linha(s) da planilha ligadas a este extrato (R$ {ligadas:,.2f}).")
+    if n_sem:
+        r.avisos.append(f"{n_sem} linha(s) do arquivo não estão no sistema (R$ {sem:,.2f}): confira a planilha.")
+
+
 def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str) -> list[ResultadoExtrato]:
     vinc = Vinculos(db, entidade_id)
     fech = Fechamento(db, entidade_id)
@@ -303,6 +340,7 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str)
         if ext and db.scalar(select(Comissao.id).where(Comissao.extrato_id == ext.id).limit(1)):
             r.ja_importado = True
             _completar_codigos(db, ext.id, e)  # reimportar preenche o código do ramo de quem veio antes dele existir
+            _completar_extrato(db, entidade_id, ext, e, r)
             continue
         if not ext:
             # o mesmo extrato pode já estar no sistema pela planilha, com outro código: só completa o código do ramo

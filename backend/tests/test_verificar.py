@@ -89,3 +89,29 @@ def test_religar_e_tirar_dobro(client, corretora, monkeypatch):
     cs = db.query(Comissao).all()
     assert len(cs) == 2 and all(c.extrato_id == e.id for c in cs)
     assert next(c for c in cs if c.apolice == "10681676").produtor == "GIOVANNA"
+
+
+def test_reimportar_do_liga_linhas_soltas(client, corretora):
+    from app.services import comissoes as svc
+    from app.services.extratos_seguradoras import Extrato, Grupo
+
+    db = next(app.dependency_overrides[get_db]())
+    eid = corretora["id"]
+    ext = ExtratoComissao(entidade_id=eid, codigo="PORTO-9", seguradora="PORTO", data=date(2026, 7, 29),
+                          bruto=Decimal("300"), iss=Decimal("0"), liquido=Decimal("300"), arquivo="p.do")
+    db.add(ext)
+    db.flush()
+    db.add(Comissao(entidade_id=eid, extrato_id=ext.id, data=date(2026, 7, 29), apolice="1", seguradora="PORTO",
+                    cliente="ANA", bruta=Decimal("100"), liquida=Decimal("100"), hash="h1"))
+    solta = Comissao(entidade_id=eid, data=date(2026, 7, 2), apolice="X", seguradora="PORTO", cliente="BIA SOUZA",
+                     bruta=Decimal("150"), liquida=Decimal("150"), hash="h2")
+    db.add(solta)
+    db.commit()
+    e = Extrato("PORTO-9", "PORTO", date(2026, 7, 29), "", Decimal("300"), Decimal("0"), Decimal("300"), linhas=3,
+                grupos=[Grupo("1", "AUTO", "ANA", Decimal("100")), Grupo("2", "RE", "BIA SOUZA", Decimal("150"), ramo_codigo="114"),
+                        Grupo("3", "RE", "CAIO", Decimal("50"))])
+    [r] = svc.gravar(db, eid, [e], "p.do")
+    db.commit()
+    db.refresh(solta)
+    assert r.ja_importado and solta.extrato_id == ext.id and solta.ramo_codigo == "114"
+    assert any("1 linha(s) do arquivo não estão no sistema (R$ 50.00)" in a for a in r.avisos)
