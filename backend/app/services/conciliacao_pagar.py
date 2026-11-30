@@ -96,6 +96,56 @@ def chave_favorecido(t: Transacao) -> str:
     return decisoes._pagador(t)[0]
 
 
+def chave_multiplo(t: Transacao) -> str:
+    """Quem recebeu o pagamento, estável mês a mês: CNPJ do texto, senão a descrição sem números
+    (o complemento muda todo mês, ex.: "Pedido a63165b1")."""
+    import re
+
+    from app.services.complemento import extrair_documento
+
+    doc = extrair_documento(f"{t.descricao} {t.complemento or ''}")
+    if doc and len(doc) == 14:
+        return f"doc:{doc}"
+    return "tx:" + decisoes._norm(re.sub(r"\d", " ", t.descricao))[:60]
+
+
+def aprender_multiplo(db: Session, entidade_id: int, t: Transacao, titulos: list[Titulo], uid: int | None) -> None:
+    """Depois de juntar vários títulos num pagamento: os próximos desse favorecido quitam títulos da mesma categoria."""
+    from collections import Counter
+
+    cats = Counter(x.categoria_id for x in titulos if x.categoria_id)
+    if len(titulos) < 2 or not cats:
+        return
+    cat_id = cats.most_common(1)[0][0]
+    cat = db.get(Categoria, cat_id)
+    decisoes.aprender(db, entidade_id, "pagamento_multiplo", chave_multiplo(t),
+                      f"{(t.contraparte_nome or t.descricao)[:70]} → quita títulos de {cat.nome if cat else 'mesma categoria'} (soma)",
+                      {"categoria_id": cat_id}, uid)
+
+
+def _por_combinacao(db, entidade_id: int, livres: list, titulos: list[Titulo], saldo: dict) -> int:
+    """Pagamento de favorecido aprendido (ex.: Caju): acha os títulos da categoria que somam o valor e quita todos."""
+    feitos = 0
+    for d in list(livres):
+        r = decisoes.regra(db, entidade_id, "pagamento_multiplo", chave_multiplo(d.t))
+        if not r:
+            continue
+        cand = [l for l in titulos if saldo[l.id] > TOL and l.categoria_id == r.acao.get("categoria_id")
+                and abs((d.t.data - l.vencimento).days) <= 45]
+        cand.sort(key=lambda l: abs((d.t.data - l.vencimento).days))
+        hit = _achar([(l.id, saldo[l.id]) for l in cand[:16]], d.valor, 8)
+        if not hit:
+            continue
+        por_id = {l.id: l for l in cand}
+        for tid, v in hit:
+            saldo[tid] -= v
+            vincular(db, d.t, por_id[tid], v)
+            por_id[tid].observacao = ((por_id[tid].observacao or "") + " · conciliado (pagamento de vários títulos aprendido)").strip(" ·")[:2000]
+        livres.remove(d)
+        feitos += 1
+    return feitos
+
+
 def conciliar_pagar(db: Session, entidade_id: int, dias: int = 180, perguntar: bool = True) -> dict:
     debitos_t = db.scalars(
         select(Transacao).join(ContaFinanceira).where(
@@ -117,7 +167,7 @@ def conciliar_pagar(db: Session, entidade_id: int, dias: int = 180, perguntar: b
         apelido = decisoes.regra(db, entidade_id, "favorecido", chave_favorecido(t))
         forn = apelido.acao["contraparte_id"] if apelido else t.contraparte_id
         livres.append(_Deb(t, -t.valor, forn, t.categoria_id, f"{t.descricao} {t.complemento or ''}"))
-    feitos = 0
+    feitos = _por_combinacao(db, entidade_id, livres, titulos, saldo)
     variaveis_dif: list[tuple[Titulo, Decimal]] = []
     for ps in PASSADAS:
         for d in list(livres):

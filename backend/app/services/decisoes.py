@@ -36,6 +36,7 @@ TIPOS = {
     "ramo": "Ramo desconhecido",
     "ramo_detalhe": "Qual o ramo (RE)?",
     "ramo_codigo": "Ramo pelo código do extrato",
+    "pagamento_multiplo": "Pagamento que quita vários títulos",
     "divergencia": "Extrato com diferença",
     "arquivo": "Arquivo não reconhecido",
     "negativo": "Comissão negativa",

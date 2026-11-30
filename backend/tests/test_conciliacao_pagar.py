@@ -175,3 +175,27 @@ def test_um_pagamento_quita_varios_titulos(client, corretora):
     assert errado.status_code == 422 and "somam" in errado.json()["detail"]
     ok = client.post(f"/api/entidades/{eid}/conciliacao/vincular-varios", json={"transacao_id": d.id, "titulo_ids": r["sugestao"]})
     assert ok.status_code == 200 and all(t["status"] == "pago" for t in ok.json())
+
+
+def test_pagamento_de_varios_titulos_aprendido_vira_automatico(client, corretora):
+    eid = corretora["id"]
+    c = Cenario(eid)
+    cat = c.cat("Benefícios")
+    nov = [c.titulo(dsc, v, date(2026, 10, 27), cat=cat) for dsc, v in (("VA A 11/2026", "400"), ("VT A 11/2026", "77"))]
+    d1 = c.debito("477", date(2026, 10, 30), "Pix enviado Caju 33.449.007 0001")
+    d1.complemento = "Pedido aaa111 33.449.007/0001-44"
+    c.db.commit()
+    r = client.post(f"/api/entidades/{eid}/conciliacao/vincular-varios", json={"transacao_id": d1.id, "titulo_ids": [t.id for t in nov]})
+    assert r.status_code == 200, r.text
+
+    # mês seguinte: outro pedido, outros valores; nenhuma pergunta, quita sozinho
+    c2 = Cenario(eid)
+    dez = [c2.titulo(dsc, v, date(2026, 11, 27), cat=c2.cat("Benefícios")) for dsc, v in (("VA A 12/2026", "420"), ("VT A 12/2026", "80"))]
+    c2.titulo("ALUGUEL", "1200", date(2026, 11, 27))
+    d2 = c2.debito("500", date(2026, 11, 30), "Pix enviado Caju 33.449.007 0001")
+    d2.complemento = "Pedido bbb222 33.449.007/0001-44"
+    res = c2.rodar()
+    assert res["conciliados"] >= 1
+    for t in dez:
+        c2.db.refresh(t)
+        assert t.status == StatusTitulo.PAGO

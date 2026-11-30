@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from fastapi import APIRouter, Form, HTTPException, UploadFile
 from sqlalchemy import select
 
-from app.deps import DB, EntidadeDep, obter_do_escopo
+from app.deps import DB, EntidadeDep, UsuarioAtual, obter_do_escopo
 from app.models import (
     Categoria,
     ContaFinanceira,
@@ -382,7 +382,7 @@ class _VinculoVarios(BaseModel):
 
 
 @router.post("/conciliacao/vincular-varios", response_model=list[TituloLer])
-def vincular_varios(dados: _VinculoVarios, entidade: EntidadeDep, db: DB):
+def vincular_varios(dados: _VinculoVarios, entidade: EntidadeDep, db: DB, usuario: UsuarioAtual):
     """Um pagamento que quita vários títulos (ex.: Caju = VA e VT de duas pessoas). A soma tem de fechar o valor."""
     trn = obter_do_escopo(db, Transacao, dados.transacao_id, entidade.id)
     if trn.conciliada:
@@ -400,6 +400,10 @@ def vincular_varios(dados: _VinculoVarios, entidade: EntidadeDep, db: DB):
         raise HTTPException(422, f"Os títulos somam R$ {soma:,.2f} e o lançamento é de R$ {abs(trn.valor):,.2f}")
     for t in titulos:
         vincular(db, trn, t, t.saldo)
+    from app.services.conciliacao_pagar import aprender_multiplo
+
+    if trn.valor < 0:
+        aprender_multiplo(db, entidade.id, trn, titulos, usuario.id)  # próximos meses: automático
     db.commit()
     return titulos
 
