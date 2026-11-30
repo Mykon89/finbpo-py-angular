@@ -65,3 +65,27 @@ def test_importar_do_depois_da_planilha_nao_duplica_e_desfazer(client, corretora
     desfazer_duplicados.main("PORTO", "2026-06", "2026-06", aplicar=True)
     assert db.query(Comissao).count() == 2 and db.get(ExtratoComissao, dup.id) is None
     assert db.get(ExtratoComissao, pl.id).recebido_valor == Decimal("100")  # crédito no banco preservado
+
+
+def test_religar_e_tirar_dobro(client, corretora, monkeypatch):
+    from app.scripts import religar_extratos
+
+    db = next(app.dependency_overrides[get_db]())
+    eid = corretora["id"]
+    d = date(2026, 9, 23)
+    e = ExtratoComissao(entidade_id=eid, codigo="PORTO-5", seguradora="PORTO", data=d, bruto=Decimal("150"),
+                        iss=Decimal("0"), liquido=Decimal("150"), arquivo="p.do")
+    db.add(e)
+    db.flush()
+    db.add(Comissao(entidade_id=eid, extrato_id=e.id, data=d, apolice="10681676", seguradora="PORTO", bruta=Decimal("50"),
+                    liquida=Decimal("50"), hash="a"))
+    db.add(Comissao(entidade_id=eid, data=d, apolice="10681676", seguradora="PORTO", bruta=Decimal("50"),
+                    liquida=Decimal("50"), hash="b", origem="KETTE", produtor="GIOVANNA"))  # em dobro
+    db.add(Comissao(entidade_id=eid, data=d, apolice="777", seguradora="PORTO", bruta=Decimal("100"),
+                    liquida=Decimal("100"), hash="c"))  # falta no extrato
+    db.commit()
+    monkeypatch.setattr(religar_extratos, "SessionLocal", lambda: db)
+    religar_extratos.main("PORTO", "2026-09", "2026-09", aplicar=True)
+    cs = db.query(Comissao).all()
+    assert len(cs) == 2 and all(c.extrato_id == e.id for c in cs)
+    assert next(c for c in cs if c.apolice == "10681676").produtor == "GIOVANNA"
