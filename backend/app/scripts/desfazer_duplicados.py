@@ -25,7 +25,7 @@ def main(seg: str, de: str, ate: str, aplicar: bool) -> int:
     exts = db.scalars(select(ExtratoComissao).where(
         ExtratoComissao.seguradora == seg, ExtratoComissao.data >= ini, ExtratoComissao.data < fim,
         ExtratoComissao.arquivo.is_not(None), ExtratoComissao.arquivo != "planilha").order_by(ExtratoComissao.data)).all()
-    apagados = linhas = codigos = 0
+    apagados = linhas = codigos = mantidos = 0
     for e in exts:
         cs = db.scalars(select(Comissao).where(Comissao.extrato_id == e.id)).all()
         if not cs:
@@ -36,7 +36,7 @@ def main(seg: str, de: str, ate: str, aplicar: bool) -> int:
             print(f"{e.codigo} ({e.data:%d/%m/%Y}): só {achadas}/{len(cs)} linhas na planilha -> MANTIDO")
             continue
         print(f"{e.codigo} ({e.data:%d/%m/%Y}, {e.arquivo}): {achadas}/{len(cs)} linhas já estão na planilha -> "
-              f"{'APAGADO' if aplicar else 'seria apagado'}")
+              f"{'duplicadas apagadas' if aplicar else 'duplicadas seriam apagadas'}")
         for c, g in zip(cs, pares):
             if g is None:
                 continue
@@ -51,18 +51,22 @@ def main(seg: str, de: str, ate: str, aplicar: bool) -> int:
         if alvo and e.recebido_valor is not None and alvo.recebido_valor is None:
             alvo.recebido_valor, alvo.recebido_em, alvo.transacao_id = e.recebido_valor, e.recebido_em, e.transacao_id
         sobras = [c for c, g in zip(cs, pares) if g is None]
-        if sobras:
-            print(f"    {len(sobras)} linha(s) sem par na planilha ficam, passando para {alvo.codigo if alvo else 'sem extrato'}")
-            for c in sobras:
-                c.extrato_id = alvo.id if alvo else None
         for c, g in zip(cs, pares):
             if g is not None:
                 db.delete(c)
                 linhas += 1
         db.flush()
-        db.delete(e)
-        apagados += 1
-    print(f"\nExtratos duplicados: {apagados} · linhas repetidas: {linhas} · códigos do ramo aproveitados: {codigos}")
+        # o extrato só some se não sobrar linha nova nem crédito no banco que só ele tenha
+        guarda_credito = e.recebido_valor is not None and not (alvo and alvo.recebido_valor is not None)
+        if sobras or guarda_credito:
+            motivo = f"{len(sobras)} linha(s) que não estão na planilha" if sobras else "o crédito no banco"
+            print(f"    extrato mantido só com {motivo}")
+            mantidos += 1
+        else:
+            db.delete(e)
+            apagados += 1
+    print(f"\nExtratos apagados: {apagados} · mantidos com linhas novas/crédito: {mantidos} · "
+          f"linhas repetidas: {linhas} · códigos do ramo aproveitados: {codigos}")
     if aplicar:
         db.commit()
         from app.services import ramos
