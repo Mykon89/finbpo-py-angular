@@ -6,7 +6,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -353,16 +353,22 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str)
         r.descricao = e.documento or e.codigo
         ext = db.scalar(select(ExtratoComissao).where(ExtratoComissao.entidade_id == entidade_id, ExtratoComissao.codigo == e.codigo))
         refeito: dict = {}
-        if (ext and ext.arquivo not in (None, "planilha") and ext.recebido_valor is None and e.bruto
-                and abs((ext.bruto or Decimal("0")) - e.bruto) > Decimal("0.05")
-                and db.scalar(select(Comissao.id).where(Comissao.extrato_id == ext.id).limit(1))):
+        n_ja = db.scalar(select(func.count(Comissao.id)).where(Comissao.extrato_id == ext.id)) if ext else 0
+        valor_mudou = ext is not None and e.bruto and abs((ext.bruto or Decimal("0")) - e.bruto) > Decimal("0.05")
+        # leitura que mudou o jeito de separar as linhas (Odontoprev: de contrato para segurado), com o mesmo total
+        linhas_mudaram = (ext is not None and e.seguradora == "ODONTOPREV" and not valor_mudou and n_ja
+                          and n_ja < len([g for g in e.grupos if g.bruta]))
+        if (ext and ext.arquivo not in (None, "planilha") and n_ja
+                and ((valor_mudou and ext.recebido_valor is None) or linhas_mudaram)):
             # extrato gravado por uma leitura antiga e errada (ex.: arquivo do mês lido como um dia só): refaz,
             # guardando o vínculo e o ramo que já estavam preenchidos
             for c in db.scalars(select(Comissao).where(Comissao.extrato_id == ext.id)):
                 refeito[(_apol(c.apolice), _nome_chave(c.cliente or ""))] = (c.origem, c.produtor, c.parceiro, c.ramo_detalhe)
                 db.delete(c)
             db.flush()
-            r.avisos.append(f"Extrato {e.codigo} refeito: a leitura anterior tinha R$ {ext.bruto:,.2f}, o arquivo tem R$ {e.bruto:,.2f}.")
+            r.avisos.append(f"Extrato {e.codigo} refeito: a leitura anterior tinha R$ {ext.bruto:,.2f}, o arquivo tem R$ {e.bruto:,.2f}."
+                            if valor_mudou else f"Extrato {e.codigo} refeito: agora uma linha por segurado ({n_ja} → "
+                            f"{len([g for g in e.grupos if g.bruta])} linhas, mesmo total).")
         if ext and db.scalar(select(Comissao.id).where(Comissao.extrato_id == ext.id).limit(1)):
             r.ja_importado = True
             _completar_codigos(db, ext.id, e)  # reimportar preenche o código do ramo de quem veio antes dele existir

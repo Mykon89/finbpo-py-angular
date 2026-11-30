@@ -277,7 +277,7 @@ def ler_odontoprev(texto: str) -> list[Extrato]:
             continue
         b["qtd"] += 1
         b["soma"] += valor
-        k = apol + (f"|NEG|{nome}" if valor < 0 else "")
+        k = f"{apol}|{nome}|{'NEG' if valor < 0 else f[10].strip()}"  # uma linha por segurado (não soma o contrato)
         g = b["grupos"].setdefault(k, Grupo(apol, "ODONTO", "", origem_fixa="KETTE"))
         g.bruta += valor
         b["nomes"].setdefault(k, Counter())[nome] += 1

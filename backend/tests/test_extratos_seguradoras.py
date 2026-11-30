@@ -65,7 +65,7 @@ def test_bradesco_uma_linha_por_beneficiario():
     assert all(g.apolice == "99911" and g.ramo == "SAUDE" for g in e.grupos)
 
 
-def test_odontoprev_agrupa_por_contrato():
+def test_odontoprev_uma_linha_por_segurado():
     cab = "NCO_CPF_CGC;" + ";".join(f"C{i}" for i in range(1, 40)) + ";NSE_TOT_COMISSAO"
     def linha(apol, nome, prest, valor):
         f = ["0"] * 41
@@ -74,8 +74,8 @@ def test_odontoprev_agrupa_por_contrato():
     txt = "\n".join([cab, linha("555", "ANA", "1", "10.00"), linha("555", "BIA", "1", "10.00"), linha("555", "ANA", "2", "10.00")])
     [e] = ler(txt.encode(), "o.txt")
     assert e.codigo == "ODONTOPREV-06112026" and e.bruto == Decimal("30.00")
-    [g] = e.grupos
-    assert g.cliente == "ANA" and g.ramo == "ODONTO" and g.origem_fixa == "KETTE"
+    assert sorted(g.cliente for g in e.grupos) == ["ANA", "ANA", "BIA"]  # por segurado (e parcela), sem somar o contrato
+    assert all(g.ramo == "ODONTO" and g.origem_fixa == "KETTE" and g.bruta == Decimal("10.00") for g in e.grupos)
 
 
 def test_mag_csv_e_azos_xlsx():
@@ -283,7 +283,7 @@ def test_odontoprev_mes_fechado_vira_um_extrato_por_pagamento_e_refaz_o_errado(c
     db.add(errado)
     db.flush()
     db.add(Comissao(entidade_id=eid, extrato_id=errado.id, data=es[1].data, apolice="762330", seguradora="ODONTOPREV",
-                    cliente="BIA", bruta=Decimal("3.65"), liquida=Decimal("3.65"), hash="x1", origem="KETTE", parceiro="TRUST"))
+                    cliente="BIA", bruta=Decimal("0.72"), liquida=Decimal("0.72"), hash="x1", origem="KETTE", parceiro="TRUST"))
     db.add(Comissao(entidade_id=eid, extrato_id=errado.id, data=es[1].data, apolice="999936", seguradora="ODONTOPREV",
                     cliente="ANA", bruta=Decimal("46.04"), liquida=Decimal("46.04"), hash="x2"))
     db.commit()
@@ -293,4 +293,35 @@ def test_odontoprev_mes_fechado_vira_um_extrato_por_pagamento_e_refaz_o_errado(c
     linhas = db.query(Comissao).filter(Comissao.extrato_id == errado.id).all()
     assert errado.liquido == Decimal("3.65") and sum(c.bruta for c in linhas) == Decimal("3.65")
     assert any("refeito" in a for r in rs for a in r.avisos)
-    assert linhas[0].parceiro == "TRUST"  # vínculo preenchido antes foi mantido
+    assert len(linhas) == 2 and next(c for c in linhas if c.cliente == "BIA").parceiro == "TRUST"  # vínculo mantido
+
+
+def test_odontoprev_ja_importado_por_contrato_vira_por_segurado(client, corretora):
+    from app.db import get_db
+    from app.main import app
+    from app.models import Comissao, ExtratoComissao
+    from app.services import comissoes as svc
+
+    cab = "NCO_CPF_CGC;" + ";".join(f"C{i}" for i in range(1, 40)) + ";NSE_TOT_COMISSAO"
+
+    def linha(nome):
+        f = ["0"] * 41
+        f[5], f[7], f[10], f[11], f[14], f[17], f[23], f[24], f[25], f[30] = "20261105", "999936", "1", "A", "46.04", nome, "0", "0", "92.08", "92.08"
+        return ";".join(f)
+
+    es = ler("\n".join([cab, linha("ANA"), linha("JOAO")]).encode(), "o.txt")
+    eid = corretora["id"]
+    db = next(app.dependency_overrides[get_db]())
+    ext = ExtratoComissao(entidade_id=eid, codigo="ODONTOPREV-05112026", seguradora="ODONTOPREV", data=es[0].data,
+                          bruto=Decimal("92.08"), iss=Decimal("0"), liquido=Decimal("92.08"), arquivo="o.txt",
+                          recebido_valor=Decimal("92.08"))
+    db.add(ext)
+    db.flush()
+    db.add(Comissao(entidade_id=eid, extrato_id=ext.id, data=es[0].data, apolice="999936", seguradora="ODONTOPREV",
+                    cliente="ANA", bruta=Decimal("92.08"), liquida=Decimal("92.08"), hash="c1"))  # leitura antiga: contrato somado
+    db.commit()
+    svc.gravar(db, eid, es, "o.txt")
+    db.commit()
+    db.refresh(ext)
+    assert sorted(c.cliente for c in db.query(Comissao).filter(Comissao.extrato_id == ext.id)) == ["ANA", "JOAO"]
+    assert ext.recebido_valor == Decimal("92.08")  # já recebido: o total não mudou, o crédito no banco continua
