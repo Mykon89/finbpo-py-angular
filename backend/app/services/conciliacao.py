@@ -113,7 +113,59 @@ def abertos_para(db: Session, entidade_id: int, transacao: Transacao, dias: int 
     return titulos[:60], sugestao
 
 
+def casar_ja_baixados(db: Session, entidade_id: int, dias: int = 3) -> int:
+    """O que a planilha já deu como pago/recebido, mas sem ligar ao banco: liga o lançamento do extrato à baixa
+    (ou ao extrato de comissão) de mesmo valor, até `dias` de diferença; soma de até 4 no mesmo dia também vale."""
+    from itertools import combinations
+
+    from app.models import Baixa, ExtratoComissao
+
+    tol = Decimal("0.05")
+    pend = db.scalars(select(Transacao).join(ContaFinanceira).where(
+        ContaFinanceira.entidade_id == entidade_id, Transacao.conciliada.is_(False)).order_by(Transacao.data)).all()
+    if not pend:
+        return 0
+    baixas = db.scalars(select(Baixa).join(Titulo).where(
+        Titulo.entidade_id == entidade_id, Baixa.transacao_id.is_(None))).all()
+    exts = db.scalars(select(ExtratoComissao).where(
+        ExtratoComissao.entidade_id == entidade_id, ExtratoComissao.recebido_valor.is_not(None),
+        ExtratoComissao.transacao_id.is_(None))).all()
+    feitos = 0
+    for t in pend:
+        alvo = abs(t.valor)
+        if t.valor < 0:
+            pool = [b for b in baixas if b.titulo.tipo == TipoTitulo.PAGAR and abs((b.data - t.data).days) <= dias]
+            val = lambda b: b.valor  # noqa: E731
+        else:
+            pool = [b for b in baixas if b.titulo.tipo == TipoTitulo.RECEBER and abs((b.data - t.data).days) <= dias]
+            pool += [e for e in exts if e.recebido_em and abs((e.recebido_em - t.data).days) <= dias]
+            val = lambda x: x.valor if isinstance(x, Baixa) else x.recebido_valor  # noqa: E731
+        pool.sort(key=lambda x: abs(((x.data if isinstance(x, Baixa) else x.recebido_em) - t.data).days))
+        par = next(([x] for x in pool if abs(val(x) - alvo) <= tol), None)
+        if par is None:
+            for n in (2, 3, 4):
+                par = next((list(c) for c in combinations(pool[:12], n) if abs(sum((val(x) for x in c), Decimal(0)) - alvo) <= tol), None)
+                if par:
+                    break
+        if not par:
+            continue
+        for x in par:
+            if isinstance(x, Baixa):
+                x.transacao_id = t.id
+                baixas.remove(x)
+                if t.categoria_id is None and x.titulo.categoria_id:
+                    t.categoria_id = x.titulo.categoria_id
+            else:
+                x.transacao_id = t.id
+                exts.remove(x)
+        t.conciliada = True
+        feitos += 1
+    db.commit()
+    return feitos
+
+
 def conciliar_entidade(db: Session, entidade_id: int, tolerancia: int | None = None) -> ResultadoConciliacao:
+    ja = casar_ja_baixados(db, entidade_id)  # planilha já deu baixa: só liga ao banco
     tol = settings.conciliacao_tolerancia_dias if tolerancia is None else tolerancia
     pendentes = db.scalars(
         select(Transacao)
@@ -150,5 +202,5 @@ def conciliar_entidade(db: Session, entidade_id: int, tolerancia: int | None = N
     from app.services import decisoes
 
     rc = decisoes.conciliar_receber(db, entidade_id)  # créditos de seguradora x extratos de comissão (corretora)
-    res.conciliadas += rc["conciliados"]
+    res.conciliadas += rc["conciliados"] + ja
     return res

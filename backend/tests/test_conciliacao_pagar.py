@@ -199,3 +199,26 @@ def test_pagamento_de_varios_titulos_aprendido_vira_automatico(client, corretora
     for t in dez:
         c2.db.refresh(t)
         assert t.status == StatusTitulo.PAGO
+
+
+def test_liga_ao_banco_o_que_a_planilha_ja_baixou(client, corretora):
+    from app.models import Baixa, ExtratoComissao
+
+    eid = corretora["id"]
+    c = Cenario(eid)
+    tit = c.titulo("ALUGUEL 11/2026", "1200", date(2026, 11, 5))
+    tit.baixas.append(Baixa(data=date(2026, 11, 5), valor=Decimal("1200")))  # planilha: PAGO, sem banco
+    tit.status = StatusTitulo.PAGO
+    ext = ExtratoComissao(entidade_id=eid, codigo="AKAD-9", seguradora="AKAD", data=date(2026, 11, 3), bruto=Decimal("150"),
+                          iss=Decimal("4.25"), liquido=Decimal("145.75"), recebido_valor=Decimal("145.75"), recebido_em=date(2026, 11, 4))
+    c.db.add(ext)
+    d = c.debito("1200", date(2026, 11, 6), "PAG BOLETO")
+    cr = Transacao(conta_id=c.conta.id, data=date(2026, 11, 4), valor=Decimal("145.75"), descricao="AKAD SEGUROS CRED TED",
+                   origem=OrigemTransacao.OFX, hash="cr-akad")
+    c.db.add(cr)
+    c.db.commit()
+    r = client.post(f"/api/entidades/{eid}/conciliacao/automatica").json()
+    assert r["conciliadas"] >= 2
+    db = _db()
+    assert db.get(Transacao, d.id).conciliada and db.get(Transacao, cr.id).conciliada
+    assert db.get(ExtratoComissao, ext.id).transacao_id == cr.id
