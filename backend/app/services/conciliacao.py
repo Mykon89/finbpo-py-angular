@@ -147,4 +147,8 @@ def conciliar_entidade(db: Session, entidade_id: int, tolerancia: int | None = N
     pg = conciliar_pagar(db, entidade_id)
     res.conciliadas += pg["conciliados"] + pg["lancados_automaticamente"]
     res.sem_candidato += pg["sem_conta"]
+    from app.services import decisoes
+
+    rc = decisoes.conciliar_receber(db, entidade_id)  # créditos de seguradora x extratos de comissão (corretora)
+    res.conciliadas += rc["conciliados"]
     return res
