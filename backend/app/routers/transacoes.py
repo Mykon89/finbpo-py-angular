@@ -2,6 +2,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Annotated
 
+from pydantic import BaseModel
 from fastapi import APIRouter, Form, HTTPException, UploadFile
 from sqlalchemy import select
 
@@ -33,7 +34,7 @@ from app.schemas import (
 from app.services import decisoes
 from app.services.categorizacao import aplicar_regras, criar_regra_de, sugerir
 from app.services.complemento import ArquivoInvalido, ler_complemento
-from app.services.conciliacao import candidatos, conciliar_entidade, vincular
+from app.services.conciliacao import abertos_para, candidatos, conciliar_entidade, vincular
 from app.services.contrapartes import ResultadoComplemento, complementar, extrair_do_ofx
 from app.services.bancos import nome_banco, normalizar_codigo
 from app.services.cnpj import so_digitos
@@ -360,6 +361,47 @@ def conciliar(entidade: EntidadeDep, db: DB, tolerancia_dias: int | None = None)
 def listar_candidatos(transacao_id: int, entidade: EntidadeDep, db: DB, tolerancia_dias: int = 15):
     trn = obter_do_escopo(db, Transacao, transacao_id, entidade.id)
     return candidatos(db, entidade.id, trn, tolerancia_dias)
+
+
+class _Abertos(BaseModel):
+    titulos: list[TituloLer]
+    sugestao: list[int]
+
+
+@router.get("/conciliacao/{transacao_id}/abertos", response_model=_Abertos)
+def listar_abertos(transacao_id: int, entidade: EntidadeDep, db: DB, dias: int = 45):
+    """Títulos em aberto para escolher um ou vários, com a combinação que fecha o valor já sugerida."""
+    trn = obter_do_escopo(db, Transacao, transacao_id, entidade.id)
+    ts, sug = abertos_para(db, entidade.id, trn, dias)
+    return _Abertos(titulos=ts, sugestao=sug)
+
+
+class _VinculoVarios(BaseModel):
+    transacao_id: int
+    titulo_ids: list[int]
+
+
+@router.post("/conciliacao/vincular-varios", response_model=list[TituloLer])
+def vincular_varios(dados: _VinculoVarios, entidade: EntidadeDep, db: DB):
+    """Um pagamento que quita vários títulos (ex.: Caju = VA e VT de duas pessoas). A soma tem de fechar o valor."""
+    trn = obter_do_escopo(db, Transacao, dados.transacao_id, entidade.id)
+    if trn.conciliada:
+        raise HTTPException(409, "Transação já conciliada")
+    titulos = [obter_do_escopo(db, Titulo, i, entidade.id) for i in dict.fromkeys(dados.titulo_ids)]
+    if not titulos:
+        raise HTTPException(422, "Escolha pelo menos um título")
+    for t in titulos:
+        if t.status in (StatusTitulo.PAGO, StatusTitulo.CANCELADO):
+            raise HTTPException(409, f"{t.descricao}: já pago ou cancelado")
+        if (trn.valor < 0) != (t.tipo.value == "pagar"):
+            raise HTTPException(422, "Saída só concilia com título a pagar; entrada, com título a receber")
+    soma = sum((t.saldo for t in titulos), Decimal("0"))
+    if abs(soma - abs(trn.valor)) > Decimal("0.05"):
+        raise HTTPException(422, f"Os títulos somam R$ {soma:,.2f} e o lançamento é de R$ {abs(trn.valor):,.2f}")
+    for t in titulos:
+        vincular(db, trn, t, t.saldo)
+    db.commit()
+    return titulos
 
 
 @router.post("/conciliacao/vincular", response_model=TituloLer)

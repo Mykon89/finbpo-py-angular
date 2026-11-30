@@ -77,6 +77,42 @@ def candidatos(db: Session, entidade_id: int, transacao: Transacao, tolerancia: 
     return [t for t in titulos if t.saldo == valor]
 
 
+def abertos_para(db: Session, entidade_id: int, transacao: Transacao, dias: int = 45) -> tuple[list[Titulo], list[int]]:
+    """Títulos em aberto do mesmo tipo perto da data (para escolher um ou vários) e, se achar, a combinação que
+    soma exatamente o valor do lançamento (ex.: Caju = VA + VT de duas pessoas)."""
+    from itertools import combinations
+
+    tipo = TipoTitulo.PAGAR if transacao.valor < 0 else TipoTitulo.RECEBER
+    titulos = db.scalars(select(Titulo).options(selectinload(Titulo.baixas)).where(
+        Titulo.entidade_id == entidade_id, Titulo.tipo == tipo, Titulo.status.in_([StatusTitulo.ABERTO, StatusTitulo.PARCIAL]),
+        Titulo.vencimento.between(transacao.data - timedelta(days=dias), transacao.data + timedelta(days=dias)))).all()
+    valor = abs(transacao.valor)
+
+    def ordem(t: Titulo):
+        return (t.saldo != valor, t.categoria_id != transacao.categoria_id or transacao.categoria_id is None,
+                abs((t.vencimento - transacao.data).days))
+
+    titulos.sort(key=ordem)
+    sugestao: list[int] = []
+    exato = [t for t in titulos if t.saldo == valor]
+    if exato:
+        sugestao = [exato[0].id]
+    else:  # combinação: primeiro dentro da mesma categoria ou do mesmo vencimento, depois entre os 12 mais próximos
+        grupos: dict = {}
+        for t in titulos:
+            grupos.setdefault(("c", t.categoria_id), []).append(t)
+            grupos.setdefault(("v", t.vencimento), []).append(t)
+        tentativas = sorted(grupos.values(), key=len) + [titulos[:12]]
+        for g in tentativas:
+            g = g[:12]
+            achou = next((c for n in range(2, min(6, len(g)) + 1) for c in combinations(g, n)
+                          if abs(sum((x.saldo for x in c), Decimal("0")) - valor) <= Decimal("0.05")), None)
+            if achou:
+                sugestao = [x.id for x in achou]
+                break
+    return titulos[:60], sugestao
+
+
 def conciliar_entidade(db: Session, entidade_id: int, tolerancia: int | None = None) -> ResultadoConciliacao:
     tol = settings.conciliacao_tolerancia_dias if tolerancia is None else tolerancia
     pendentes = db.scalars(

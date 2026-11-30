@@ -89,19 +89,45 @@ import { Categoria, Conta, Sugestao, Titulo, Transacao } from '../core/models';
             @if (abertaId() === t.id) {
               <tr class="candidatos">
                 <td colspan="6">
-                  @for (c of candidatos(); track c.id) {
-                    <div class="candidato">
+                  @if (sugestao().length > 1) {
+                    <p class="pequeno dica-combo">
+                      💡 {{ sugestao().length }} títulos somam exatamente este valor: já marquei.
+                    </p>
+                  }
+                  <input
+                    class="busca-tit"
+                    placeholder="Filtrar títulos (descrição)"
+                    [ngModel]="filtroTit()"
+                    (ngModelChange)="filtroTit.set($event)"
+                  />
+                  @for (c of candidatosFiltrados(); track c.id) {
+                    <label class="candidato">
+                      <input
+                        type="checkbox"
+                        [checked]="marcados().has(c.id)"
+                        (change)="marcar(c.id)"
+                      />
                       <span
                         >{{ c.vencimento | dataBr }} · {{ c.descricao }} · saldo
                         {{ c.saldo | brl }}</span
                       >
-                      <button type="button" class="primario" (click)="vincular(t, c)">
-                        Vincular
-                      </button>
-                    </div>
+                    </label>
                   } @empty {
-                    <span class="sutil">Nenhum título em aberto com o mesmo valor (±15 dias).</span>
+                    <span class="sutil">Nenhum título em aberto do mesmo tipo (±45 dias).</span>
                   }
+                  <div class="rodape-vinc">
+                    <span [class.neg]="!fecha(t)" [class.pos]="fecha(t)">
+                      Marcados: {{ somaMarcados() | brl }} de {{ abs(t.valor) | brl }}
+                    </span>
+                    <button
+                      type="button"
+                      class="primario"
+                      [disabled]="!fecha(t)"
+                      (click)="vincularMarcados(t)"
+                    >
+                      Vincular {{ marcados().size }} título(s)
+                    </button>
+                  </div>
                 </td>
               </tr>
             }
@@ -119,6 +145,23 @@ import { Categoria, Conta, Sugestao, Titulo, Transacao } from '../core/models';
     >
   `,
   styles: `
+    .rodape-vinc {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      justify-content: flex-end;
+      margin-top: 8px;
+    }
+    .busca-tit {
+      margin: 4px 0 8px;
+      width: 280px;
+    }
+    .dica-combo {
+      margin: 0 0 6px;
+    }
+    .pos {
+      color: #15803d;
+    }
     .acoes {
       white-space: nowrap;
       text-align: right;
@@ -168,6 +211,20 @@ export class Conciliacao {
   categorias = signal<Categoria[]>([]);
   contas = signal<Conta[]>([]);
   candidatos = signal<Titulo[]>([]);
+  sugestao = signal<number[]>([]);
+  marcados = signal<Set<number>>(new Set());
+  filtroTit = signal('');
+  candidatosFiltrados = computed(() => {
+    const f = this.filtroTit().trim().toUpperCase();
+    return this.candidatos().filter(
+      (c) => !f || c.descricao.toUpperCase().includes(f) || this.marcados().has(c.id),
+    );
+  });
+  somaMarcados = computed(() =>
+    this.candidatos()
+      .filter((c) => this.marcados().has(c.id))
+      .reduce((s, c) => s + Number(c.saldo), 0),
+  );
   abertaId = signal<number | null>(null);
   aviso = signal('');
   salvarRegra = true;
@@ -245,7 +302,38 @@ export class Conciliacao {
     if (this.abertaId() === t.id) return this.abertaId.set(null);
     this.abertaId.set(t.id);
     this.candidatos.set([]);
-    this.api.candidatos(this.ent.id()!, t.id).subscribe((c) => this.candidatos.set(c));
+    this.marcados.set(new Set());
+    this.filtroTit.set('');
+    this.api.abertos(this.ent.id()!, t.id).subscribe((r) => {
+      this.candidatos.set(r.titulos);
+      this.sugestao.set(r.sugestao);
+      this.marcados.set(new Set(r.sugestao));
+    });
+  }
+
+  marcar(id: number) {
+    const m = new Set(this.marcados());
+    if (m.has(id)) m.delete(id);
+    else m.add(id);
+    this.marcados.set(m);
+  }
+
+  abs(v: string | number) {
+    return Math.abs(Number(v));
+  }
+
+  fecha(t: Transacao) {
+    return this.marcados().size > 0 && Math.abs(this.somaMarcados() - this.abs(t.valor)) <= 0.05;
+  }
+
+  vincularMarcados(t: Transacao) {
+    this.api.vincularVarios(this.ent.id()!, t.id, [...this.marcados()]).subscribe({
+      next: () => {
+        this.abertaId.set(null);
+        this.carregar();
+      },
+      error: (e) => this.aviso.set(mensagemErro(e)),
+    });
   }
 
   vincular(t: Transacao, titulo: Titulo) {

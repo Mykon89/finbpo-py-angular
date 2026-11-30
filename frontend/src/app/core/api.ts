@@ -413,6 +413,17 @@ export class Api {
   candidatos(eid: number, transacaoId: number) {
     return this.http.get<Titulo[]>(`${this.e(eid)}/conciliacao/${transacaoId}/candidatos`);
   }
+  abertos(eid: number, transacaoId: number) {
+    return this.http.get<{ titulos: Titulo[]; sugestao: number[] }>(
+      `${this.e(eid)}/conciliacao/${transacaoId}/abertos`,
+    );
+  }
+  vincularVarios(eid: number, transacao_id: number, titulo_ids: number[]) {
+    return this.http.post<Titulo[]>(`${this.e(eid)}/conciliacao/vincular-varios`, {
+      transacao_id,
+      titulo_ids,
+    });
+  }
   vincular(eid: number, transacao_id: number, titulo_id: number) {
     return this.http.post<Titulo>(`${this.e(eid)}/conciliacao/vincular`, {
       transacao_id,

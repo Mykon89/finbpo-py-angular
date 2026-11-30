@@ -158,3 +158,20 @@ def test_recorrencia_com_valor_diferente_pergunta(client, corretora):
     assert p and "899.90" in p.titulo
     client.post(f"/api/entidades/{eid}/pendencias/{p.id}/responder", json={"opcao": "atualizar", "sempre": False})
     assert _db().get(Recorrencia, rec.id).valor == Decimal("899.90")
+
+
+def test_um_pagamento_quita_varios_titulos(client, corretora):
+    c = Cenario(corretora["id"])
+    cat = c.cat("Benefícios")
+    ts = [c.titulo(d, v, date(2026, 11, 27), cat=cat) for d, v in
+          (("FABIANA VA 12/2026", "400"), ("GIOVANNA VA 12/2026", "760"), ("FABIANA VT 12/2026", "77"), ("GIOVANNA VT 12/2026", "165"))]
+    c.titulo("OUTRA CONTA", "999", date(2026, 11, 28))
+    d = c.debito("1402", date(2026, 11, 30), "Pix enviado Caju 33.449.007 0001", cat=cat)
+    c.db.commit()
+    eid = corretora["id"]
+    r = client.get(f"/api/entidades/{eid}/conciliacao/{d.id}/abertos").json()
+    assert sorted(r["sugestao"]) == sorted(t.id for t in ts)  # achou a combinação que fecha R$ 1.402
+    errado = client.post(f"/api/entidades/{eid}/conciliacao/vincular-varios", json={"transacao_id": d.id, "titulo_ids": [ts[0].id]})
+    assert errado.status_code == 422 and "somam" in errado.json()["detail"]
+    ok = client.post(f"/api/entidades/{eid}/conciliacao/vincular-varios", json={"transacao_id": d.id, "titulo_ids": r["sugestao"]})
+    assert ok.status_code == 200 and all(t["status"] == "pago" for t in ok.json())
