@@ -110,6 +110,16 @@ export class Api {
   salvarAnalise(eid: number, ano: number, mes: number, texto: string) {
     return this.http.put(`${this.e(eid)}/fechamento-mensal/analise`, { ano, mes, texto });
   }
+  emailBusca(testar: boolean) {
+    return this.http.get<{
+      configurado: boolean;
+      usuario: string | null;
+      meses: number;
+      origem_padrao: string;
+      remetentes: number;
+      conexao: string | null;
+    }>(`${this.base}/admin/email-busca`, { params: params({ testar }) });
+  }
   statusEmail() {
     return this.http.get<{
       configurado: boolean;
@@ -322,9 +332,15 @@ export class Api {
       params: params({ mes }),
     });
   }
-  extratosComissao(eid: number, mes?: string, situacao?: string) {
+  extratosComissao(
+    eid: number,
+    mes?: string,
+    situacao?: string,
+    data_de?: string,
+    data_ate?: string,
+  ) {
     return this.http.get<ExtratoComissao[]>(`${this.e(eid)}/extratos-comissao`, {
-      params: params({ mes, situacao }),
+      params: params({ mes, situacao, data_de, data_ate }),
     });
   }
   recorrencias(eid: number) {

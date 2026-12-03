@@ -51,7 +51,7 @@ function lerFiltros(): FiltrosComissao {
   imports: [FormsModule, BrlPipe, DataBrPipe],
   template: `
     <header class="cabecalho">
-      <h1>Extratos das seguradoras</h1>
+      <h1>Lançamentos de comissão</h1>
       <div class="acoes-topo">
         <input
           type="month"
@@ -59,10 +59,6 @@ function lerFiltros(): FiltrosComissao {
           (ngModelChange)="mes.set($event)"
           aria-label="Mês do extrato"
         />
-        <label class="botao">
-          {{ importandoExt() ? 'Lendo extratos…' : 'Importar extratos das seguradoras' }}
-          <input type="file" multiple hidden (change)="importarExtratos($event)" />
-        </label>
         <label class="botao secundario">
           {{ importando() ? 'Importando…' : 'Importar planilha (.xlsx)' }}
           <input type="file" accept=".xlsx,.xlsm" hidden (change)="importar($event)" />
@@ -74,174 +70,6 @@ function lerFiltros(): FiltrosComissao {
       <p class="erro">{{ erro() }}</p>
     }
 
-    <details class="cartao fech so-admin" [open]="!fech()?.propostas">
-      <summary>
-        <strong>FECHAMENTO DE PROPOSTAS</strong>
-        @if (fech(); as f) {
-          <span class="sutil">
-            @if (f.propostas) {
-              · {{ f.propostas }} propostas · atualizado {{ f.sincronizado_em | dataBr }}
-              @if (f.resumo) {
-                ({{ f.resumo }})
-              }
-            } @else {
-              · não ligado: o vínculo e o "novo negócio" ficam só pela BASE
-            }
-          </span>
-          @if (f.erro) {
-            <span class="neg"> · não está atualizando</span>
-          }
-        }
-      </summary>
-      <div class="fech-form">
-        <label class="largo"
-          >Link da planilha no Google Sheets
-          <input
-            [(ngModel)]="linkFech"
-            placeholder="https://docs.google.com/spreadsheets/d/.../edit"
-            aria-label="Link da planilha FECHAMENTO"
-        /></label>
-        <button type="button" class="link" (click)="salvarFech()">Salvar link</button>
-        <button
-          type="button"
-          class="primario"
-          (click)="sincronizarFech()"
-          [disabled]="sincronizando() || !fech()?.planilha_id"
-        >
-          {{ sincronizando() ? 'Sincronizando…' : 'Sincronizar agora' }}
-        </button>
-        <label class="link arquivo"
-          >ou subir o .xlsx
-          <input type="file" accept=".xlsx" hidden (change)="subirFech($event)" />
-        </label>
-      </div>
-      @if (fech(); as f) {
-        @if (f.erro) {
-          <p class="neg">Última verificação falhou: {{ f.erro }}</p>
-        }
-        <p class="sutil pequeno">
-          @if (f.planilha_id) {
-            O sistema confere a planilha a cada {{ f.intervalo_minutos }} min e só baixa quando ela
-            muda.
-          }
-          @if (f.conta_servico) {
-            Acesso pela conta de serviço do Google (compartilhe a planilha com o e-mail dela, como
-            leitor).
-          } @else {
-            Sem conta de serviço configurada: a planilha precisa estar com "qualquer pessoa com o
-            link pode ver". Veja docs/FECHAMENTO.md para o acesso privado (recomendado).
-          }
-          @if (f.abas.length) {
-            Abas lidas: {{ f.abas.join(', ') }}.
-          }
-          @if (f.novos_negocios !== null) {
-            {{ f.novos_negocios }} comissões marcadas como novo negócio.
-          }
-        </p>
-        @for (a of f.avisos; track a) {
-          <p class="neg pequeno">{{ a }}</p>
-        }
-      }
-    </details>
-
-    @if (pasta(); as pst) {
-      <details class="cartao fech so-admin">
-        <summary>
-          <strong>Pasta monitorada</strong>
-          <span class="sutil">
-            @if (pst.configurada) {
-              · lida a cada {{ pst.intervalo_segundos }}s · {{ pst.arquivos.length }} arquivo(s)
-              recentes
-            } @else {
-              · desligada (robôs e Claude in Chrome salvam nela; ver docs/ROBOS.md)
-            }
-          </span>
-        </summary>
-        @if (pst.configurada) {
-          <div class="fech-form">
-            <button type="button" class="primario" (click)="lerPasta()">Ler a pasta agora</button>
-          </div>
-          <table>
-            <tbody>
-              @for (a of pst.arquivos; track a.id) {
-                <tr>
-                  <td>{{ a.processado_em | dataBr }}</td>
-                  <td>{{ a.nome }}</td>
-                  <td>
-                    <span class="status" [attr.data-s]="cssArquivo(a.situacao)">{{
-                      a.situacao.replace('_', ' ')
-                    }}</span>
-                  </td>
-                  <td class="sutil pequeno">{{ a.extratos }} {{ a.mensagem }}</td>
-                </tr>
-              } @empty {
-                <tr>
-                  <td class="sutil">Nenhum arquivo ainda.</td>
-                </tr>
-              }
-            </tbody>
-          </table>
-        }
-      </details>
-    }
-
-    @if (extratosImportados().length) {
-      <section class="cartao sem-padding aviso">
-        <h2>
-          Extratos lidos
-          <button type="button" class="link" (click)="extratosImportados.set([])">fechar</button>
-        </h2>
-        <table>
-          <tbody>
-            @for (x of extratosImportados(); track $index) {
-              <tr>
-                <td>
-                  <strong>{{ x.descricao || x.codigo || x.arquivo }}</strong>
-                  <div class="sutil pequeno">{{ x.arquivo }}</div>
-                  @if (x.resumo) {
-                    <div class="pequeno">→ {{ x.resumo }}</div>
-                  }
-                </td>
-                @if (x.erro) {
-                  <td colspan="4" class="neg">{{ x.erro }}</td>
-                } @else {
-                  <td>{{ x.data | dataBr }}</td>
-                  <td class="num">bruto {{ x.bruto | brl }} · líquido {{ x.liquido | brl }}</td>
-                  <td>
-                    @if (x.ja_importado) {
-                      <span class="status" data-s="pago">já importado</span>
-                    } @else {
-                      {{ x.gravadas }} lançamentos
-                    }
-                  </td>
-                  <td>
-                    @for (d of x.divergencias; track d) {
-                      <div class="neg">⚠ {{ d }}</div>
-                    }
-                    @if (x.sem_vinculo.length) {
-                      <div class="neg">
-                        {{ x.sem_vinculo.length }} sem vínculo:
-                        {{ x.sem_vinculo.slice(0, 4).join('; ')
-                        }}{{
-                          x.sem_vinculo.length > 4
-                            ? ' e mais ' +
-                              (x.sem_vinculo.length - 4) +
-                              ' (filtro "sem produtor/parceiro")'
-                            : ''
-                        }}
-                      </div>
-                    }
-                    @for (a of x.avisos; track a) {
-                      <div class="sutil pequeno">{{ a }}</div>
-                    }
-                  </td>
-                }
-              </tr>
-            }
-          </tbody>
-        </table>
-      </section>
-    }
     @if (resultado(); as r) {
       <p class="cartao aviso">
         Planilha importada ({{ r.abas.join(', ') }}): {{ r.contas_pagar }} contas a pagar ({{
@@ -259,129 +87,86 @@ function lerFiltros(): FiltrosComissao {
       </p>
     }
 
-    @if (cmp(); as c) {
-      <section class="grade-kpi">
-        <div class="cartao kpi">
-          <span>Comissão bruta</span><strong>{{ c.total_atual | brl }}</strong>
-          <small [class.neg]="+c.total_atual < +c.total_anterior"
-            >{{ variacao(c.total_anterior, c.total_atual) }} vs {{ rotulo(c.anterior) }}</small
+    <details class="cartao comparativo">
+      <summary>
+        <strong>Comparativo do mês</strong> <span class="sutil">· por ramo e seguradora</span>
+      </summary>
+      @if (cmp(); as c) {
+        <section class="grade-kpi">
+          <div class="cartao kpi">
+            <span>Comissão bruta</span><strong>{{ c.total_atual | brl }}</strong>
+            <small [class.neg]="+c.total_atual < +c.total_anterior"
+              >{{ variacao(c.total_anterior, c.total_atual) }} vs {{ rotulo(c.anterior) }}</small
+            >
+          </div>
+          <div class="cartao kpi">
+            <span>Impostos</span><strong>{{ c.imposto_atual | brl }}</strong>
+          </div>
+          <div class="cartao kpi">
+            <span>Comissão líquida</span><strong>{{ c.liquido_atual | brl }}</strong>
+          </div>
+          <div class="cartao kpi">
+            <span>Novos negócios</span><strong>{{ c.novos_valor | brl }}</strong>
+            <small>{{ c.novos_qtd }} apólices</small>
+          </div>
+          <button
+            type="button"
+            class="cartao kpi clicavel"
+            [class.alerta]="c.sem_vinculo"
+            (click)="filtrarSemVinculo()"
           >
-        </div>
-        <div class="cartao kpi">
-          <span>Impostos</span><strong>{{ c.imposto_atual | brl }}</strong>
-        </div>
-        <div class="cartao kpi">
-          <span>Comissão líquida</span><strong>{{ c.liquido_atual | brl }}</strong>
-        </div>
-        <div class="cartao kpi">
-          <span>Novos negócios</span><strong>{{ c.novos_valor | brl }}</strong>
-          <small>{{ c.novos_qtd }} apólices</small>
-        </div>
-        <button
-          type="button"
-          class="cartao kpi clicavel"
-          [class.alerta]="c.sem_vinculo"
-          (click)="filtrarSemVinculo()"
-        >
-          <span>Sem vínculo (origem, produtor e parceiro vazios)</span
-          ><strong>{{ c.sem_vinculo }}</strong>
-          <small>clique para ver</small>
-        </button>
-      </section>
+            <span>Sem vínculo (origem, produtor e parceiro vazios)</span
+            ><strong>{{ c.sem_vinculo }}</strong>
+            <small>clique para ver</small>
+          </button>
+        </section>
 
-      <div class="duas-colunas">
-        @for (bloco of blocos(); track bloco.titulo) {
-          <section class="cartao sem-padding">
-            <h2>{{ bloco.titulo }}</h2>
-            <table>
-              <thead>
-                <tr>
-                  <th></th>
-                  <th class="num">{{ rotulo(c.anterior) }}</th>
-                  <th class="num">{{ rotulo(c.mes) }}</th>
-                  <th class="num">Variação</th>
-                </tr>
-              </thead>
-              <tbody>
-                @for (l of bloco.linhas; track l.chave) {
+        <div class="duas-colunas">
+          @for (bloco of blocos(); track bloco.titulo) {
+            <section class="cartao sem-padding">
+              <h2>{{ bloco.titulo }}</h2>
+              <table>
+                <thead>
                   <tr>
-                    <td>
-                      @if (bloco.campo === 'seguradora') {
-                        <button
-                          type="button"
-                          class="link"
-                          (click)="filtrar({ seguradora: l.chave })"
-                        >
-                          {{ l.chave }}
-                        </button>
-                      } @else {
-                        <button type="button" class="link" (click)="filtrar({ ramo: l.chave })">
-                          {{ l.chave }}
-                        </button>
-                      }
-                    </td>
-                    <td class="num">{{ l.anterior | brl }}</td>
-                    <td class="num">{{ l.atual | brl }}</td>
-                    <td class="num" [class.neg]="+l.variacao < 0">
-                      {{ +l.variacao < 0 ? '▼' : '▲' }}
-                      {{ l.variacao_pct === null ? 'novo' : pct(l.variacao_pct) }}
-                    </td>
+                    <th></th>
+                    <th class="num">{{ rotulo(c.anterior) }}</th>
+                    <th class="num">{{ rotulo(c.mes) }}</th>
+                    <th class="num">Variação</th>
                   </tr>
-                }
-              </tbody>
-            </table>
-          </section>
-        }
-      </div>
-    }
-
-    <section class="cartao sem-padding">
-      <h2>Extratos do mês (conferência)</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Extrato</th>
-            <th>Data</th>
-            <th class="num">Linhas</th>
-            <th class="num">Bruto</th>
-            <th class="num">ISS</th>
-            <th class="num">Líquido</th>
-            <th class="num">Recebido</th>
-            <th>Situação</th>
-          </tr>
-        </thead>
-        <tbody>
-          @for (e of extratos(); track e.id) {
-            <tr [class.selecionado]="filtro().extrato_id === e.id">
-              <td>
-                <button type="button" class="link" (click)="filtrar({ extrato_id: e.id })">
-                  {{ e.codigo }}
-                </button>
-                <div class="sutil pequeno">{{ e.documento }}</div>
-              </td>
-              <td>{{ e.data | dataBr }}</td>
-              <td class="num">{{ e.linhas }}</td>
-              <td class="num">{{ e.bruto | brl }}</td>
-              <td class="num">{{ e.iss | brl }}</td>
-              <td class="num">{{ e.liquido | brl }}</td>
-              <td class="num">
-                {{ e.recebido_valor | brl }}
-                @if (e.recebido_em) {
-                  <div class="sutil pequeno">{{ e.recebido_em | dataBr }}</div>
-                }
-              </td>
-              <td>
-                <span class="status" [attr.data-s]="situacaoCss(e.situacao)">{{ e.situacao }}</span>
-              </td>
-            </tr>
-          } @empty {
-            <tr>
-              <td colspan="8" class="sutil">Nenhum extrato neste mês.</td>
-            </tr>
+                </thead>
+                <tbody>
+                  @for (l of bloco.linhas; track l.chave) {
+                    <tr>
+                      <td>
+                        @if (bloco.campo === 'seguradora') {
+                          <button
+                            type="button"
+                            class="link"
+                            (click)="filtrar({ seguradora: l.chave })"
+                          >
+                            {{ l.chave }}
+                          </button>
+                        } @else {
+                          <button type="button" class="link" (click)="filtrar({ ramo: l.chave })">
+                            {{ l.chave }}
+                          </button>
+                        }
+                      </td>
+                      <td class="num">{{ l.anterior | brl }}</td>
+                      <td class="num">{{ l.atual | brl }}</td>
+                      <td class="num" [class.neg]="+l.variacao < 0">
+                        {{ +l.variacao < 0 ? '▼' : '▲' }}
+                        {{ l.variacao_pct === null ? 'novo' : pct(l.variacao_pct) }}
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </section>
           }
-        </tbody>
-      </table>
-    </section>
+        </div>
+      }
+    </details>
 
     <section class="cartao sem-padding">
       <header class="cabecalho-tabela">

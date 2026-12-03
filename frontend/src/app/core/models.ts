@@ -336,6 +336,7 @@ export interface ExtratoComissao {
   recebido_em: string | null;
   linhas: number;
   situacao: 'A RECEBER' | 'RECEBIDO' | 'DIVERGENTE';
+  arquivo?: string | null;
 }
 
 export interface LinhaComparativo {

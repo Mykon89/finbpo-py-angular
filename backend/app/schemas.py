@@ -474,6 +474,7 @@ class ExtratoComissaoLer(ORM):
     debitos: Decimal
     recebido_valor: Decimal | None
     recebido_em: date | None
+    arquivo: str | None = None
     linhas: int = 0
     situacao: str = "A RECEBER"
 

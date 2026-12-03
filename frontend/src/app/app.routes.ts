@@ -28,6 +28,13 @@ export const routes: Routes = [
         import('./pages/recorrencias').then((m) => m.Recorrencias),
       ),
       pagina('comissoes', 'comissoes', () => import('./pages/comissoes').then((m) => m.Comissoes)),
+      pagina('extratos', 'comissoes', () => import('./pages/extratos').then((m) => m.Extratos)),
+      pagina(
+        'integracoes',
+        '',
+        () => import('./pages/integracoes').then((m) => m.Integracoes),
+        true,
+      ),
       pagina('comissao-produtoras', 'comissao_produtoras', () =>
         import('./pages/comissao-produtoras').then((m) => m.ComissaoProdutoras),
       ),

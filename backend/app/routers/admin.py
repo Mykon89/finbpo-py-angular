@@ -293,3 +293,24 @@ def anonimizar_titular(dados: Anonimizar, db: DB):
 
 def _404(o: str):
     raise HTTPException(404, f"{o} não encontrado")
+
+
+@router.get("/email-busca")
+def status_email_busca(testar: bool = False):
+    """Busca no e-mail das propostas: configuração e, com testar=true, se o login no Gmail funciona."""
+    import imaplib
+
+    from app.config import settings
+    from app.services import email_busca
+
+    st = {"configurado": email_busca.configurado(), "usuario": settings.email_busca_usuario or None,
+          "meses": settings.email_busca_meses, "origem_padrao": settings.email_origem_padrao,
+          "remetentes": len([p for p in settings.email_produtores.split(",") if p.strip()]), "conexao": None}
+    if testar and st["configurado"]:
+        try:
+            with imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=20) as imap:
+                imap.login(settings.email_busca_usuario, settings.email_busca_senha)
+            st["conexao"] = "ok"
+        except (imaplib.IMAP4.error, OSError) as e:
+            st["conexao"] = f"falhou: {e}"[:200]
+    return st

@@ -249,7 +249,8 @@ export class Shell implements OnInit {
       nome: 'Comissões',
       segmentos: ['corretora'],
       itens: [
-        { link: '/comissoes', rotulo: 'Extratos das seguradoras', area: 'comissoes' },
+        { link: '/extratos', rotulo: 'Extratos das seguradoras', area: 'comissoes' },
+        { link: '/comissoes', rotulo: 'Lançamentos de comissão', area: 'comissoes' },
         { link: '/previsao', rotulo: 'Previsão de recebimentos', area: 'previsao' },
         {
           link: '/comissao-produtoras',
@@ -279,6 +280,7 @@ export class Shell implements OnInit {
       nome: 'Administração',
       admin: true,
       itens: [
+        { link: '/integracoes', rotulo: 'Integrações', area: '' },
         { link: '/acessos', rotulo: 'Usuários e acessos', area: '' },
         { link: '/auditoria', rotulo: 'Auditoria', area: '' },
         { link: '/privacidade', rotulo: 'Privacidade (LGPD)', area: '' },

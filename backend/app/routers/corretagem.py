@@ -305,8 +305,15 @@ def comparativo(entidade: EntidadeDep, db: DB, mes: str):
 
 
 @router.get("/extratos-comissao", response_model=list[ExtratoComissaoLer])
-def listar_extratos(entidade: EntidadeDep, db: DB, mes: str | None = None, situacao: str | None = None):
+def listar_extratos(entidade: EntidadeDep, db: DB, mes: str | None = None, situacao: str | None = None,
+                    seguradora: str | None = None, data_de: date | None = None, data_ate: date | None = None):
     stmt = select(ExtratoComissao).where(ExtratoComissao.entidade_id == entidade.id)
+    if seguradora:
+        stmt = stmt.where(ExtratoComissao.seguradora == seguradora.upper())
+    if data_de:
+        stmt = stmt.where(ExtratoComissao.data >= data_de)
+    if data_ate:
+        stmt = stmt.where(ExtratoComissao.data <= data_ate)
     if mes:
         ini, fim = _mes(mes)
         stmt = stmt.where(ExtratoComissao.data >= ini, ExtratoComissao.data < fim)
