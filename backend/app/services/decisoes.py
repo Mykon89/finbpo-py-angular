@@ -333,6 +333,40 @@ def combos_vinculo(db, entidade_id: int) -> list[tuple]:
     return [c for c, _ in Counter(tuple(l) for l in linhas).most_common(5)]
 
 
+def revisar_vinculos(db: Session, entidade_id: int) -> int:
+    """Perguntas de "quem vendeu" abertas: tenta de novo pelo e-mail; as que se resolvem são fechadas."""
+    from app.services import email_busca
+
+    if not email_busca.configurado():
+        return 0
+    fechadas = 0
+    for p in db.scalars(select(Pendencia).where(Pendencia.entidade_id == entidade_id, Pendencia.tipo == "vinculo",
+                                                Pendencia.status == "aberta")).all():
+        ids = (p.contexto or {}).get("ids", [])
+        perguntar_vinculo(db, entidade_id, p.chave, p.contexto.get("cliente") or "", p.contexto.get("seguradora") or "", ids,
+                          combos_vinculo(db, entidade_id))
+        db.flush()
+        cs = db.scalars(select(Comissao).where(Comissao.id.in_(ids))).all()
+        if cs and all(c.origem for c in cs):
+            p.status, p.resolvida_em = "resolvida", datetime.now(UTC)
+            p.resposta = {"opcao": "email", "valores": {}, "sempre": True}
+            fechadas += 1
+    db.commit()
+    return fechadas
+
+
+def _origem_no_fechamento(db, entidade_id: int, cliente: str) -> str | None:
+    """Origem do cliente na planilha FECHAMENTO (linha mais recente), em qualquer seguradora."""
+    from app.models import PropostaFechamento
+    from app.services.comissoes import _nome_chave, nomes_batem
+
+    nome = _nome_chave(cliente)
+    cands = [p for p in db.scalars(select(PropostaFechamento).where(PropostaFechamento.entidade_id == entidade_id,
+                                                                    PropostaFechamento.origem.is_not(None)))
+             if nomes_batem(nome, _nome_chave(p.cliente))]
+    return max(cands, key=lambda p: (p.ano, p.mes, p.linha)).origem.strip().upper() if cands else None
+
+
 def perguntar_vinculo(db, entidade_id: int, chave: str, cliente: str, seguradora: str, ids: list[int], combos: list[tuple]):
     from app.services import email_busca
 
@@ -347,7 +381,7 @@ def perguntar_vinculo(db, entidade_id: int, chave: str, cliente: str, seguradora
             Comissao.parceiro.is_not(None)).group_by(Comissao.origem, Comissao.produtor, Comissao.parceiro)
             .order_by(func.count(Comissao.id))).all():
         origens[(pr.upper(), pa.upper())] = o  # o mais usado fica por último
-    achou = email_busca.vinculo(achados, origens)
+    achou = email_busca.vinculo(achados, origens, _origem_no_fechamento(db, entidade_id, cliente))
     if achou:
         (o, pr, pa), a = achou
         for c in db.scalars(select(Comissao).where(Comissao.id.in_(ids))):

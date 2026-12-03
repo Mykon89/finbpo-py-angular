@@ -161,6 +161,12 @@ def test_vinculo_pelo_email(client, corretora, monkeypatch):
     db.refresh(b)
     assert (a.origem, a.produtor, a.parceiro) == ("FABIANA", "FABIANA", "FABIANA")  # indicação minha: tudo dela
     assert (b.origem, b.produtor, b.parceiro) == ("KETTE", "GIOVANNA", "TRUST")
+
+    # e-mail sem parceiro: origem do FECHAMENTO; sem FECHAMENTO, KETTE
+    assert email_busca.vinculo([{"produtor": "GIOVANNA", "proposta": True, "parceiro": None, "indicacao_propria": False}],
+                               {}, "ISADORA")[0] == ("ISADORA", "GIOVANNA", None)
+    assert email_busca.vinculo([{"produtor": "FABIANA", "proposta": True, "parceiro": None, "indicacao_propria": False}],
+                               {}, None)[0] == ("KETTE", "FABIANA", None)
     assert db.scalar(select(Pendencia).where(Pendencia.tipo == "vinculo")) is None
 
 

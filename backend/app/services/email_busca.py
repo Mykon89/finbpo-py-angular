@@ -43,11 +43,11 @@ def produtor_do_remetente(remetente: str) -> str | None:
     return None
 
 
-def vinculo(achados: list[dict], origens: dict[tuple, str]) -> tuple[tuple, dict] | None:
+def vinculo(achados: list[dict], origens: dict[tuple, str], origem_fechamento: str | None = None) -> tuple[tuple, dict] | None:
     """(origem, produtor, parceiro) que as propostas do e-mail indicam, se for um só; senão None.
 
     INDICAÇÃO MINHA → tudo é da produtora. PARCEIRO - X → parceiro X e a origem mais usada com essa produtora e esse
-    parceiro (origens[(produtor, parceiro)]).
+    parceiro. Sem parceiro no e-mail → origem do FECHAMENTO (se o cliente estiver lá), senão EMAIL_ORIGEM_PADRAO (KETTE).
     """
     vistos = {}
     for a in achados:
@@ -63,7 +63,9 @@ def vinculo(achados: list[dict], origens: dict[tuple, str]) -> tuple[tuple, dict
                 continue
             v = (org, prod, par)
         else:
-            continue
+            v = ((origem_fechamento or settings.email_origem_padrao or "").upper() or None, prod, None)
+            if not v[0]:
+                continue
         vistos.setdefault(v, a)
     return next(iter(vistos.items())) if len(vistos) == 1 else None
 

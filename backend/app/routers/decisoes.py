@@ -156,7 +156,8 @@ def verificar(entidade: EntidadeDep, db: DB):
     from app.services import ramos
 
     ram = ramos.detalhar(db, entidade.id) if entidade.segmento == Segmento.CORRETORA else {}  # atualiza opções e fecha resolvidas
-    return {**rec, "grupos_sem_categoria": grupos, "ramos": ram}
+    vinc = decisoes.revisar_vinculos(db, entidade.id) if entidade.segmento == Segmento.CORRETORA else 0
+    return {**rec, "grupos_sem_categoria": grupos, "ramos": ram, "vinculos_pelo_email": vinc}
 
 
 # --- o que o sistema aprendeu
