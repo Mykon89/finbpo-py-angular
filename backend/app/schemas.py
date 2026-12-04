@@ -452,6 +452,7 @@ class ComissaoLer(ORM):
     parcela_texto: str | None = None
     novo_negocio: bool | None = None
     recebida: bool | None = None  # o extrato desta comissão já caiu no banco? (None = sem extrato)
+    extrato_codigo: str | None = None
 
 
 class ComissaoAtualizar(BaseModel):

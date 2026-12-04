@@ -83,24 +83,8 @@ const iso = (d: Date) => d.toISOString().slice(0, 10);
       </section>
     }
 
-    <section class="grade-kpi">
-      <div class="cartao kpi">
-        <span>A receber</span><strong class="neg">{{ total('A RECEBER') | brl }}</strong>
-      </div>
-      <div class="cartao kpi">
-        <span>Recebido no período</span><strong class="pos">{{ total('RECEBIDO') | brl }}</strong>
-      </div>
-      <div class="cartao kpi">
-        <span>Divergente</span><strong>{{ total('DIVERGENTE') | brl }}</strong>
-      </div>
-      <div class="cartao kpi">
-        <span>Extratos</span><strong>{{ filtrados().length }}</strong>
-      </div>
-    </section>
-
     <div class="barra-filtros cartao">
-      <label>De <input type="date" [ngModel]="de()" (ngModelChange)="de.set($event)" /></label>
-      <label>Até <input type="date" [ngModel]="ate()" (ngModelChange)="ate.set($event)" /></label>
+      <label>Mês <input type="month" [ngModel]="mes()" (ngModelChange)="mes.set($event)" /></label>
       <label
         >Seguradora
         <select [ngModel]="seg()" (ngModelChange)="seg.set($event)">
@@ -111,98 +95,111 @@ const iso = (d: Date) => d.toISOString().slice(0, 10);
         </select>
       </label>
       <label
-        >Situação
-        <select [ngModel]="sit()" (ngModelChange)="sit.set($event)">
-          <option value="">Todas</option>
-          <option value="A RECEBER">A receber</option>
-          <option value="RECEBIDO">Recebido</option>
-          <option value="DIVERGENTE">Divergente</option>
+        >Extrato
+        <select [ngModel]="ext()" (ngModelChange)="ext.set($event)">
+          <option value="">Todos</option>
+          @for (x of extratosDoMes(); track x.id) {
+            <option [value]="x.codigo">
+              {{ x.codigo }} · {{ x.liquido | brl }} · {{ x.situacao }}
+            </option>
+          }
         </select>
       </label>
+      <label
+        >Produtor
+        <select [ngModel]="prod()" (ngModelChange)="prod.set($event)">
+          <option value="">Todos</option>
+          @for (s of produtores(); track s) {
+            <option [value]="s">{{ s }}</option>
+          }
+        </select>
+      </label>
+      <label class="largo"
+        >Buscar
+        <input
+          placeholder="Cliente, apólice, parceiro"
+          [ngModel]="busca()"
+          (ngModelChange)="busca.set($event)"
+      /></label>
+      <button type="button" class="botao" (click)="exportar()">Exportar .xlsx</button>
     </div>
 
-    <section class="cartao sem-padding">
+    <section class="grade-kpi">
+      <div class="cartao kpi">
+        <span>Lançamentos</span><strong>{{ tot().qtd }}</strong>
+        <small>{{ extratosDoMes().length }} extrato(s) no mês</small>
+      </div>
+      <div class="cartao kpi">
+        <span>C. bruta</span><strong>{{ tot().bruta | brl }}</strong>
+      </div>
+      <div class="cartao kpi">
+        <span>Imposto</span><strong>{{ tot().imposto | brl }}</strong>
+      </div>
+      <div class="cartao kpi">
+        <span>C. líquida</span><strong class="pos">{{ tot().liquida | brl }}</strong>
+      </div>
+      <div class="cartao kpi">
+        <span>Extratos recebidos no banco</span>
+        <strong>{{ recebidos().qtd }} / {{ extratosDoMes().length }}</strong>
+        <small>a receber {{ recebidos().aReceber | brl }}</small>
+      </div>
+    </section>
+
+    <section class="cartao sem-padding tabela">
       <table>
         <thead>
           <tr>
-            <th>Data</th>
-            <th>Seguradora</th>
+            <th>Dt extrato</th>
+            <th>Proposta / apólice</th>
+            <th>Seg</th>
+            <th>Ramo</th>
+            <th>Cliente</th>
+            <th class="num">C. bruta</th>
+            <th class="num">Imp</th>
+            <th class="num">C. líquida</th>
+            <th>Origem</th>
+            <th>Produtor</th>
+            <th>Parceiro</th>
+            <th>Obs</th>
+            <th>Parcela</th>
             <th>Extrato</th>
-            <th class="num">Bruto</th>
-            <th class="num">Líquido</th>
-            <th class="num">Linhas</th>
-            <th>Situação</th>
-            <th class="num">Recebido</th>
-            <th>Arquivo</th>
           </tr>
         </thead>
         <tbody>
-          @for (e of filtrados(); track e.id) {
-            <tr class="clicavel" [class.selecionado]="aberto() === e.id" (click)="abrir(e)">
-              <td>{{ e.data | dataBr }}</td>
-              <td>{{ e.seguradora }}</td>
+          @for (l of filtradas(); track l.id) {
+            <tr>
+              <td>{{ l.data | dataBr }}</td>
+              <td>{{ l.apolice }}</td>
+              <td>{{ l.seguradora }}</td>
+              <td>{{ l.ramo_detalhe ?? l.ramo }}</td>
+              <td class="cliente">{{ l.cliente }}</td>
+              <td class="num" [class.neg]="+l.bruta < 0">{{ l.bruta | brl }}</td>
+              <td class="num">{{ l.imposto | brl }}</td>
+              <td class="num" [class.neg]="+l.liquida < 0">{{ l.liquida | brl }}</td>
+              <td>{{ l.origem }}</td>
+              <td>{{ l.produtor }}</td>
+              <td>{{ l.parceiro }}</td>
+              <td class="pequeno obs">{{ l.observacao }}</td>
+              <td>{{ l.parcela_texto ?? l.parcela }}</td>
               <td>
-                {{ e.documento || e.codigo }}
-                @if (e.documento) {
-                  <div class="sutil pequeno">{{ e.codigo }}</div>
+                @if (l.extrato_codigo) {
+                  <button
+                    type="button"
+                    class="ext"
+                    [class.recebido]="l.recebida"
+                    [title]="l.recebida ? 'Já caiu no banco' : 'Ainda não caiu no banco'"
+                    (click)="ext.set(ext() === l.extrato_codigo ? '' : l.extrato_codigo!)"
+                  >
+                    {{ l.extrato_codigo }}
+                  </button>
                 }
               </td>
-              <td class="num">{{ e.bruto | brl }}</td>
-              <td class="num">{{ e.liquido | brl }}</td>
-              <td class="num">{{ e.linhas }}</td>
-              <td>
-                <span class="status" [attr.data-s]="css(e.situacao)">{{ e.situacao }}</span>
-              </td>
-              <td class="num">
-                {{ e.recebido_valor | brl }}
-                @if (e.recebido_em) {
-                  <div class="sutil pequeno">{{ e.recebido_em | dataBr }}</div>
-                }
-              </td>
-              <td class="pequeno">{{ e.arquivo }}</td>
             </tr>
-            @if (aberto() === e.id) {
-              <tr class="detalhe">
-                <td colspan="9">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Segurado</th>
-                        <th>Apólice</th>
-                        <th>Ramo</th>
-                        <th>Parcela</th>
-                        <th class="num">Bruta</th>
-                        <th class="num">Líquida</th>
-                        <th>Origem / produtor / parceiro</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      @for (l of linhas(); track l.id) {
-                        <tr>
-                          <td>{{ l.cliente }}</td>
-                          <td>{{ l.apolice }}</td>
-                          <td>{{ l.ramo_detalhe ?? l.ramo }}</td>
-                          <td>{{ l.parcela_texto ?? l.parcela }}</td>
-                          <td class="num" [class.neg]="+l.bruta < 0">{{ l.bruta | brl }}</td>
-                          <td class="num">{{ l.liquida | brl }}</td>
-                          <td class="pequeno">
-                            {{ l.origem || '—' }} / {{ l.produtor || '—' }} /
-                            {{ l.parceiro || '—' }}
-                          </td>
-                        </tr>
-                      } @empty {
-                        <tr>
-                          <td colspan="7" class="sutil">Carregando…</td>
-                        </tr>
-                      }
-                    </tbody>
-                  </table>
-                </td>
-              </tr>
-            }
           } @empty {
             <tr>
-              <td colspan="9" class="sutil">Nenhum extrato no período.</td>
+              <td colspan="14" class="sutil">
+                {{ carregando() ? 'Carregando…' : 'Nenhum lançamento no mês.' }}
+              </td>
             </tr>
           }
         </tbody>
@@ -367,31 +364,105 @@ const iso = (d: Date) => d.toISOString().slice(0, 10);
       font-size: 0.75rem;
       gap: 2px;
     }
+    .barra-filtros .largo {
+      flex: 1 1 200px;
+    }
+    .tabela > table {
+      font-size: 0.76rem;
+    }
+    .tabela > table > * > tr > th,
+    .tabela > table > * > tr > td {
+      padding: 5px 5px;
+    }
+    .tabela thead th {
+      position: sticky;
+      top: 0;
+      background: var(--cartao);
+      white-space: nowrap;
+    }
+    .cliente {
+      min-width: 150px;
+      max-width: 220px;
+    }
+    .obs {
+      max-width: 160px;
+    }
+    .pos {
+      color: #15803d;
+    }
+    .ext {
+      border: 1px solid var(--borda);
+      background: rgba(234, 179, 8, 0.15);
+      border-radius: 6px;
+      padding: 1px 6px;
+      font: inherit;
+      font-size: 0.75rem;
+      white-space: nowrap;
+      cursor: pointer;
+      color: inherit;
+    }
+    .ext.recebido {
+      background: rgba(22, 163, 74, 0.15);
+    }
   `,
 })
 export class Extratos {
   private api = inject(Api);
   private ent = inject(EntidadeAtual);
-  de = signal(iso(new Date(hoje.getFullYear(), hoje.getMonth() - 2, 1)));
-  ate = signal(iso(hoje));
+  mes = signal(iso(hoje).slice(0, 7));
   seg = signal('');
-  sit = signal('');
-  extratos = signal<ExtratoComissao[]>([]);
-  aberto = signal<number | null>(null);
+  ext = signal('');
+  prod = signal('');
+  busca = signal('');
   linhas = signal<Comissao[]>([]);
+  extratos = signal<ExtratoComissao[]>([]);
+  carregando = signal(false);
   erro = signal('');
   importandoExt = signal(false);
   extratosImportados = signal<ExtratoImportado[]>([]);
-  seguradoras = computed(() => [...new Set(this.extratos().map((e) => e.seguradora))].sort());
-  filtrados = computed(() =>
-    this.extratos()
-      .filter(
-        (e) =>
-          (!this.seg() || e.seguradora === this.seg()) &&
-          (!this.sit() || e.situacao === this.sit()),
-      )
-      .sort((a, b) => b.data.localeCompare(a.data)),
+  seguradoras = computed(() => [...new Set(this.linhas().map((l) => l.seguradora))].sort());
+  produtores = computed(() =>
+    [
+      ...new Set(
+        this.linhas()
+          .map((l) => l.produtor)
+          .filter((x): x is string => !!x),
+      ),
+    ].sort(),
   );
+  extratosDoMes = computed(() =>
+    this.extratos()
+      .filter((e) => !this.seg() || e.seguradora === this.seg())
+      .sort((a, b) => a.data.localeCompare(b.data) || a.codigo.localeCompare(b.codigo)),
+  );
+  filtradas = computed(() => {
+    const b = this.busca().trim().toUpperCase();
+    return this.linhas().filter(
+      (l) =>
+        (!this.seg() || l.seguradora === this.seg()) &&
+        (!this.ext() || l.extrato_codigo === this.ext()) &&
+        (!this.prod() || l.produtor === this.prod()) &&
+        (!b || [l.cliente, l.apolice, l.parceiro].some((t) => (t ?? '').toUpperCase().includes(b))),
+    );
+  });
+  tot = computed(() => {
+    const l = this.filtradas();
+    return {
+      qtd: l.length,
+      bruta: l.reduce((s, x) => s + Number(x.bruta), 0),
+      imposto: l.reduce((s, x) => s + Number(x.imposto), 0),
+      liquida: l.reduce((s, x) => s + Number(x.liquida), 0),
+    };
+  });
+  recebidos = computed(() => {
+    const l = this.extratosDoMes();
+    return {
+      qtd: l.filter((e) => e.situacao === 'RECEBIDO').length,
+      aReceber: l
+        .filter((e) => e.situacao !== 'RECEBIDO')
+        .reduce((s, e) => s + Number(e.liquido), 0),
+    };
+  });
 
   constructor() {
     effect(() => this.carregar());
@@ -399,35 +470,42 @@ export class Extratos {
 
   carregar() {
     const eid = this.ent.id();
+    const mes = this.mes();
+    if (!eid || !mes) return;
+    const [a, m] = mes.split('-').map(Number);
+    const fim = iso(new Date(Date.UTC(a, m, 0)));
+    this.carregando.set(true);
+    this.api.comissoes(eid, { mes, limite: 10000 }).subscribe({
+      next: (l) => {
+        this.linhas.set(l);
+        this.carregando.set(false);
+      },
+      error: (e) => {
+        this.erro.set(mensagemErro(e));
+        this.carregando.set(false);
+      },
+    });
+    this.api
+      .extratosComissao(eid, undefined, undefined, `${mes}-01`, fim)
+      .subscribe((e) => this.extratos.set(e));
+  }
+
+  exportar() {
+    const eid = this.ent.id();
     if (!eid) return;
     this.api
-      .extratosComissao(eid, undefined, undefined, this.de() || undefined, this.ate() || undefined)
-      .subscribe({
-        next: (e) => this.extratos.set(e),
-        error: (e) => this.erro.set(mensagemErro(e)),
+      .exportarComissoes(
+        eid,
+        this.filtradas().map((l) => l.id),
+      )
+      .subscribe((b) => {
+        const url = URL.createObjectURL(b);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `extratos-${this.mes()}.xlsx`;
+        a.click();
+        URL.revokeObjectURL(url);
       });
-  }
-
-  total(sit: string) {
-    return this.filtrados()
-      .filter((e) => e.situacao === sit)
-      .reduce(
-        (s, e) => s + Number(sit === 'RECEBIDO' ? (e.recebido_valor ?? e.liquido) : e.liquido),
-        0,
-      );
-  }
-
-  css(s: string) {
-    return s === 'RECEBIDO' ? 'pago' : s === 'DIVERGENTE' ? 'cancelado' : 'aberto';
-  }
-
-  abrir(e: ExtratoComissao) {
-    if (this.aberto() === e.id) return this.aberto.set(null);
-    this.aberto.set(e.id);
-    this.linhas.set([]);
-    this.api
-      .comissoes(this.ent.id()!, { extrato_id: e.id, limite: 5000 })
-      .subscribe((l) => this.linhas.set(l));
   }
 
   importarExtratos(ev: Event) {

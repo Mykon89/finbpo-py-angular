@@ -81,6 +81,24 @@ def _num(v) -> Decimal | None:
     return -d if neg else d
 
 
+def _pct(v) -> Decimal | None:
+    """25% / "25,00%" / 0,25 → 0,25."""
+    if v in (None, ""):
+        return None
+    if isinstance(v, (int, float)):
+        x = Decimal(str(v))
+    else:
+        t = str(v).strip()
+        x = _num(t.replace("%", ""))
+        if x is None:
+            return None
+        if "%" in t:
+            x /= 100
+    if x > 1:
+        x /= 100
+    return x.quantize(Decimal("0.0001")) if abs(x) < 1000 else None
+
+
 def _data(v) -> date | None:
     if isinstance(v, datetime):
         return v.date()
@@ -135,6 +153,12 @@ def ler_xlsx(conteudo: bytes, ano_padrao: int | None = None) -> Leitura:
             "desc": pos("DESCRICAO"),
             "dt": pos("DATADEEMAIL", prefixo=True),
             "vig": pos("VIGENCIAINICIAL", prefixo=True),
+            "vigf": pos("VIGENCIAFINAL", prefixo=True),
+            "pct": pos("COMISSAO", "COMISSAOPCT"),
+            "imp": pos("IMPOSTO"),
+            "corr": pos("COMCORRETORA", "COMISSAOCORRETORA"),
+            "pago": pos("PAGO"),
+            "pagto": next((i for i, x in enumerate(H) if x.endswith("PAGTO") or x.endswith("PAGAMENTO")), -1),
             "pl": pos("PREMIOLIQ", prefixo=True),
             "bruta": pos("COMBRUTA", "COMISSAOBRUTA", "CBRUTA"),
             "em": pos("EMISSAO"),
@@ -163,6 +187,9 @@ def ler_xlsx(conteudo: bytes, ano_padrao: int | None = None) -> Leitura:
                 "produtor": mapear(v(r, "prod"), MAPA_PRODUTOR), "origem": mapear(v(r, "orig"), {}),
                 "parceiro": mapear(v(r, "parc"), MAPA_PARCEIRO), "premio": _num(v(r, "pl")), "com_bruta": _num(v(r, "bruta")),
                 "emissao": (str(v(r, "em") or "").strip().upper() or None), "recebido": _num(v(r, "rec")),
+                "vigencia_fim": _data(v(r, "vigf")), "comissao_pct": _pct(v(r, "pct")), "imposto": _num(v(r, "imp")),
+                "com_corretora": _num(v(r, "corr")), "pago": (str(v(r, "pago") or "").strip().upper()[:30] or None),
+                "primeiro_pagto": _data(v(r, "pagto")),
             })
         res.abas.append(f"{nome} ({n})")
     return res

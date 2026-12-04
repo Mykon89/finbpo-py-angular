@@ -26,6 +26,7 @@ import {
   FechamentoStatus,
   PastaStatus,
   Previsao,
+  CarteiraRecebimentos,
   ImportacaoPlanilha,
   PainelPagar,
   Recorrencia,
@@ -299,6 +300,18 @@ export class Api {
     return this.http.get<Previsao>(`${this.e(eid)}/comissoes/previsao`, {
       params: params({ meses }),
     });
+  }
+  carteira(eid: number, ano: number, mes: number | null) {
+    return this.http.get<CarteiraRecebimentos>(`${this.e(eid)}/comissoes/carteira`, {
+      params: params({ ano, mes: mes ?? undefined }),
+    });
+  }
+  exportarCarteira(eid: number, ano: number, mes: number | null, ids: number[]) {
+    return this.http.post(
+      `${this.e(eid)}/comissoes/carteira/exportar`,
+      { ano, mes, ids },
+      { responseType: 'blob' },
+    );
   }
   importarExtratos(eid: number, arquivos: File[]) {
     const form = new FormData();

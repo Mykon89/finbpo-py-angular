@@ -320,6 +320,7 @@ export interface Comissao {
   parcela_texto: string | null;
   novo_negocio?: boolean | null;
   recebida?: boolean | null;
+  extrato_codigo?: string | null;
 }
 
 export interface ExtratoComissao {
@@ -682,4 +683,61 @@ export interface MetaMes {
   mes: number;
   tipo: 'patrimonial' | 'saude';
   faixas: number[];
+}
+
+export interface LancamentoCarteira {
+  id: number;
+  data: string;
+  extrato: string | null;
+  apolice: string | null;
+  parcela: string | null;
+  bruta: number;
+  liquida: number;
+}
+
+export type SituacaoCarteira =
+  'QUITADO' | 'PARCIAL' | 'AGUARDANDO' | 'ATRASADO' | 'ESTORNADO' | 'CANCELADO' | 'RECORRENTE';
+
+export interface ItemCarteira {
+  id: number;
+  ano: number;
+  mes: number;
+  aba: string;
+  data_email: string | null;
+  vigencia_inicio: string | null;
+  vigencia_fim: string | null;
+  tipo: string | null;
+  seguradora: string;
+  ramo: string | null;
+  descricao: string | null;
+  cliente: string;
+  produtor: string | null;
+  origem: string | null;
+  parceiro: string | null;
+  premio: number | null;
+  comissao_pct: number | null;
+  com_bruta: number | null;
+  com_corretora: number | null;
+  emissao: string | null;
+  recebido: number;
+  recebido_bruto: number;
+  falta: number;
+  pct: number | null;
+  primeiro_pagto: string | null;
+  ultimo_pagto: string | null;
+  parcela: string | null;
+  situacao: SituacaoCarteira;
+  dias_sem_pagar: number | null;
+  dias_vencer: number | null;
+  renovada: boolean;
+  planilha_pago: string | null;
+  planilha_primeiro_pagto: string | null;
+  planilha_recebido: number | null;
+  divergente: boolean;
+  lancamentos: LancamentoCarteira[];
+}
+
+export interface CarteiraRecebimentos {
+  itens: ItemCarteira[];
+  vencimentos: ItemCarteira[];
 }

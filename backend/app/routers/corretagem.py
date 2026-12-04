@@ -162,6 +162,56 @@ def previsao_recebimentos(entidade: EntidadeDep, db: DB, meses: int = Query(6, g
     return PrevisaoLer(meses=p.meses, itens=[asdict(i) for i in p.itens], atrasados=[asdict(i) for i in p.atrasados])
 
 
+@router.get("/comissoes/carteira")
+def carteira_recebimentos(entidade: EntidadeDep, db: DB, ano: int, mes: int | None = Query(None, ge=1, le=12),
+                          hoje: date | None = None):
+    """Previsão de recebimentos: propostas do FECHAMENTO x comissões recebidas, situação e vigências."""
+    from app.services import carteira
+
+    c = carteira.montar(db, entidade.id, ano, mes, hoje)
+    return {"itens": [asdict(i) for i in c.itens], "vencimentos": [asdict(i) for i in c.vencimentos]}
+
+
+class _ExportarCarteira(BaseModel):
+    ano: int
+    mes: int | None = None
+    ids: list[int] | None = None
+
+
+@router.post("/comissoes/carteira/exportar")
+def exportar_carteira(dados: _ExportarCarteira, entidade: EntidadeDep, db: DB):
+    from io import BytesIO
+
+    from fastapi import Response
+    from openpyxl import Workbook
+
+    from app.services import carteira
+
+    itens = carteira.montar(db, entidade.id, dados.ano, dados.mes).itens
+    if dados.ids is not None:
+        ids = set(dados.ids)
+        itens = [i for i in itens if i.id in ids]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "PREVISAO"
+    ws.append(["ABA", "VIGÊNCIA INICIAL", "VIGÊNCIA FINAL", "TIPO", "SEGURADORA", "RAMO", "DESCRIÇÃO", "CLIENTE", "PRODUTOR",
+               "ORIGEM", "PRÊMIO LÍQUIDO", "COMISSÃO %", "COM. CORRETORA", "PARCEIRO(A)", "PAGO", "1º PAGTO", "RECEBIDO",
+               "FALTA RECEBER", "% RECEBIDO", "ÚLTIMA PARCELA"])
+    f = lambda v: float(v) if v is not None else None
+    for i in itens:
+        ws.append([i.aba, i.vigencia_inicio, i.vigencia_fim, i.tipo, i.seguradora, i.ramo, i.descricao, i.cliente, i.produtor,
+                   i.origem, f(i.premio), f(i.comissao_pct), f(i.com_corretora), i.parceiro, i.situacao, i.primeiro_pagto,
+                   f(i.recebido), f(i.falta), f(i.pct), i.parcela])
+    for col, fmt in (("K", "#,##0.00"), ("L", "0.00%"), ("M", "#,##0.00"), ("Q", "#,##0.00"), ("R", "#,##0.00"),
+                     ("S", "0%"), ("B", "dd/mm/yyyy"), ("C", "dd/mm/yyyy"), ("P", "dd/mm/yyyy")):
+        for cel in ws[col][1:]:
+            cel.number_format = fmt
+    buf = BytesIO()
+    wb.save(buf)
+    return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="previsao_recebimentos.xlsx"'})
+
+
 # --- comissões
 @router.get("/comissoes", response_model=list[ComissaoLer])
 def listar_comissoes(
@@ -200,12 +250,14 @@ def listar_comissoes(
         stmt = stmt.where(Comissao.origem.is_(None), Comissao.produtor.is_(None), Comissao.parceiro.is_(None))
     linhas = db.scalars(stmt.order_by(Comissao.data, Comissao.seguradora, Comissao.id).limit(limite)).all()
     ext_ids = {c.extrato_id for c in linhas if c.extrato_id}
-    recebidos = dict(db.execute(select(ExtratoComissao.id, ExtratoComissao.recebido_valor.is_not(None))
-                                .where(ExtratoComissao.id.in_(ext_ids))).all()) if ext_ids else {}
+    extratos = {i: (r, cod) for i, r, cod in db.execute(
+        select(ExtratoComissao.id, ExtratoComissao.recebido_valor.is_not(None), ExtratoComissao.codigo)
+        .where(ExtratoComissao.id.in_(ext_ids))).all()} if ext_ids else {}
     saida = []
     for c in linhas:
         x = ComissaoLer.model_validate(c)
-        x.recebida = recebidos.get(c.extrato_id) if c.extrato_id else None
+        if c.extrato_id in extratos:
+            x.recebida, x.extrato_codigo = extratos[c.extrato_id]
         saida.append(x)
     return saida
 

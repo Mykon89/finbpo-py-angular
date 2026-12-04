@@ -401,6 +401,7 @@ class PropostaFechamento(Base):
     linha: Mapped[int] = mapped_column()
     data_email: Mapped[date | None] = mapped_column(Date)
     vigencia_inicio: Mapped[date | None] = mapped_column(Date)
+    vigencia_fim: Mapped[date | None] = mapped_column(Date)
     tipo: Mapped[str | None] = mapped_column(String(40))  # Seguro Novo / Renovação / Endosso
     seguradora: Mapped[str] = mapped_column(String(60), index=True)  # normalizada (AZUL→PORTO, ALIRO→YELUM...)
     ramo: Mapped[str | None] = mapped_column(String(60))
@@ -411,8 +412,13 @@ class PropostaFechamento(Base):
     parceiro: Mapped[str | None] = mapped_column(String(60))
     premio: Mapped[Decimal | None] = mapped_column(Dinheiro)
     com_bruta: Mapped[Decimal | None] = mapped_column(Dinheiro)
+    comissao_pct: Mapped[Decimal | None] = mapped_column(Numeric(7, 4))  # 0,25 = 25%
+    imposto: Mapped[Decimal | None] = mapped_column(Dinheiro)
+    com_corretora: Mapped[Decimal | None] = mapped_column(Dinheiro)  # com. bruta - imposto
     emissao: Mapped[str | None] = mapped_column(String(30))  # EMITIDA / CANCELADA / ...
-    recebido: Mapped[Decimal | None] = mapped_column(Dinheiro)
+    recebido: Mapped[Decimal | None] = mapped_column(Dinheiro)  # colunas preenchidas à mão na planilha
+    pago: Mapped[str | None] = mapped_column(String(30))
+    primeiro_pagto: Mapped[date | None] = mapped_column(Date)
 
 
 class ArquivoMonitorado(Base):
