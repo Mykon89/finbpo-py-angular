@@ -250,7 +250,7 @@ export class Shell implements OnInit {
       segmentos: ['corretora'],
       itens: [
         { link: '/extratos', rotulo: 'Extratos das seguradoras', area: 'comissoes' },
-        { link: '/comissoes', rotulo: 'Lançamentos de comissão', area: 'comissoes' },
+        { link: '/comissoes', rotulo: 'Base de comissões', area: 'comissoes' },
         { link: '/previsao', rotulo: 'Previsão de recebimentos', area: 'previsao' },
         {
           link: '/comissao-produtoras',

@@ -51,7 +51,7 @@ function lerFiltros(): FiltrosComissao {
   imports: [FormsModule, BrlPipe, DataBrPipe],
   template: `
     <header class="cabecalho">
-      <h1>Lançamentos de comissão</h1>
+      <h1>Base de comissões</h1>
       <div class="acoes-topo">
         <input
           type="month"
@@ -171,7 +171,7 @@ function lerFiltros(): FiltrosComissao {
     <section class="cartao sem-padding">
       <header class="cabecalho-tabela">
         <h2>
-          Lançamentos de comissão
+          Base de comissões
           @if (descricaoFiltro()) {
             <span class="sutil pequeno">· {{ descricaoFiltro() }}</span>
             <button type="button" class="link" (click)="filtrar({})">limpar filtro</button>
