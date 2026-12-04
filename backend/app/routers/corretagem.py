@@ -81,6 +81,12 @@ async def importar_planilha(arquivo: UploadFile, entidade: EntidadeDep, db: DB):
     return ImportacaoPlanilha(**asdict(res))
 
 
+@router.get("/extratos-comissao/formatos")
+def formatos_extratos(entidade: EntidadeDep):
+    """Formatos de arquivo aceitos por seguradora (tela de importação)."""
+    return [{k: f[k] for k in ("seguradora", "arquivos", "exemplos", "obs")} for f in extratos_seguradoras.FORMATOS]
+
+
 @router.post("/extratos-comissao/importar", response_model=list[ExtratoImportado])
 async def importar_extratos(arquivos: list[UploadFile], entidade: EntidadeDep, db: DB):
     """Extratos das seguradoras (Porto .do, Bradesco/Odontoprev TXT, MAG CSV, Azos XLSX, Sura/AKAD/Allianz PDF).
@@ -91,6 +97,8 @@ async def importar_extratos(arquivos: list[UploadFile], entidade: EntidadeDep, d
         try:
             lidos = extratos_seguradoras.ler(await arq.read(), nome)
         except Exception as e:  # noqa: BLE001 - arquivo corrompido/desconhecido não pode derrubar os outros
+            if not isinstance(e, ValueError):
+                e = ValueError(f"{nome}: não consegui abrir o arquivo — {extratos_seguradoras.dica_formato(nome)}")
             ignorado = pasta_monitorada.perguntar_arquivo(db, entidade.id, nome, str(e))
             db.commit()
             saida.append(ExtratoImportado(arquivo=nome, erro=("ignorado por regra aprendida" if ignorado else

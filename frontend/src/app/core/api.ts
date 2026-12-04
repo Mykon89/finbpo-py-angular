@@ -27,6 +27,7 @@ import {
   PastaStatus,
   Previsao,
   CarteiraRecebimentos,
+  FormatoExtrato,
   ImportacaoPlanilha,
   PainelPagar,
   Recorrencia,
@@ -312,6 +313,9 @@ export class Api {
       { ano, mes, ids },
       { responseType: 'blob' },
     );
+  }
+  formatosExtratos(eid: number) {
+    return this.http.get<FormatoExtrato[]>(`${this.e(eid)}/extratos-comissao/formatos`);
   }
   importarExtratos(eid: number, arquivos: File[]) {
     const form = new FormData();

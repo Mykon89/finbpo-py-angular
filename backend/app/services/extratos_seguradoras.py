@@ -1468,6 +1468,71 @@ def texto_de_pdf(conteudo: bytes) -> str:
         return "\n".join((p.extract_text() or "") for p in leitor.pages)
 
 
+# Formatos aceitos (mostrados na tela de importação e nas mensagens de erro).
+# nomes: como reconhecer a seguradora pelo nome do arquivo; exemplos: nomes que já funcionam.
+FORMATOS: list[dict] = [
+    {"seguradora": "Porto Gerais / Saúde / Vida / Azul", "nomes": ["PORTO", "AZUL"], "arquivos": ["DO"],
+     "exemplos": ["PORTO_GERAIS_EXTRATO_17-11-2026.do", "PORTO_SAUDE_EXTRATO_09-11-2026.do"],
+     "obs": "Arquivo .do (HTML) do Corretor Online; a data e o tipo saem do conteúdo"},
+    {"seguradora": "Porto Consórcio", "nomes": ["PORTO_CONSORCIO", "PORTO CONSORCIO"], "arquivos": ["PDF"],
+     "exemplos": ["PORTO_CONSORCIO_EXTRATO_19-10-2026.pdf"], "obs": ""},
+    {"seguradora": "Bradesco (Auto/RE e Saúde)", "nomes": ["BRADESCO"], "arquivos": ["TXT"],
+     "exemplos": ["BRADESCO_EXTRATO_10-11-2026.txt", "BRADESCO_SAUDE_EXTRATO_09-11_A_11-11.txt"],
+     "obs": "Pode ter vários dias: um extrato por fatura"},
+    {"seguradora": "SulAmérica", "nomes": ["SULAMERICA", "SUL AMERICA", "SUL_AMERICA"], "arquivos": ["TXT"],
+     "exemplos": ["SULAMERICA_EXTRATO_03-11-2026.txt", "SULAMERICA_EXTRATO_01-11_A_09-11.txt"],
+     "obs": "Pode ter vários dias: um extrato por data de pagamento"},
+    {"seguradora": "Amil", "nomes": ["AMIL"], "arquivos": ["TXT"],
+     "exemplos": ["AMIL_238325_EXTRATO_01-10-2026.txt"], "obs": "Um arquivo por contrato"},
+    {"seguradora": "Odontoprev", "nomes": ["ODONTOPREV", "ODONTO PREV"], "arquivos": ["TXT"],
+     "exemplos": ["ODONTOPREV_EXTRATO_NOVEMBRO.txt", "ODONTOPREV_EXTRATO_01-11_A_15-11.txt"],
+     "obs": "Só o .TXT (o .XLS não é lido); pode ser o mês inteiro: um extrato por data de pagamento"},
+    {"seguradora": "Tokio Marine", "nomes": ["TOKIO"], "arquivos": ["XLSX", "PDF"],
+     "exemplos": ["TOKIO_EXTRATO_16-11-2026.xlsx"], "obs": "No XLSX a data vem do nome do arquivo (DD-MM-AAAA)"},
+    {"seguradora": "Suhai", "nomes": ["SUHAI"], "arquivos": ["XLSX", "PDF"], "exemplos": ["SUHAI_EXTRATO_03-11-2026.xlsx"], "obs": ""},
+    {"seguradora": "Azos", "nomes": ["AZOS"], "arquivos": ["XLSX"], "exemplos": ["AZOS_EXTRATO_03-11-2026.xlsx"], "obs": ""},
+    {"seguradora": "Petlove", "nomes": ["PETLOVE"], "arquivos": ["XLSX"], "exemplos": ["PETLOVE_EXTRATO_15-10-2026.xlsx"], "obs": ""},
+    {"seguradora": "Zurich", "nomes": ["ZURICH"], "arquivos": ["XLSX"], "exemplos": ["ZURICH_EXTRATO_09-2026.xlsx"],
+     "obs": "Planilha do mês: um extrato por data de pagamento"},
+    {"seguradora": "Yelum", "nomes": ["YELUM", "YELLUM", "LIBERTY", "ALIRO"], "arquivos": ["CSV"],
+     "exemplos": ["YELUM_EXTRATO_09-11-2026.csv"], "obs": ""},
+    {"seguradora": "MAG", "nomes": ["MAG"], "arquivos": ["CSV"], "exemplos": ["MAG_EXTRATO_30-10-2026.csv"], "obs": ""},
+    {"seguradora": "Allianz", "nomes": ["ALLIANZ"], "arquivos": ["PDF"], "exemplos": ["ALLIANZ_EXTRATO_03-11-2026.pdf"], "obs": ""},
+    {"seguradora": "AKAD", "nomes": ["AKAD"], "arquivos": ["PDF"], "exemplos": ["AKAD_EXTRATO_04-11-2026.pdf"],
+     "obs": "Se o PDF não trouxer a data, ela vem do nome do arquivo"},
+    {"seguradora": "Sura", "nomes": ["SURA"], "arquivos": ["PDF"], "exemplos": ["SURA_EXTRATO_167_03-11-2026.pdf"], "obs": ""},
+    {"seguradora": "Mapfre", "nomes": ["MAPFRE"], "arquivos": ["PDF"], "exemplos": ["MAPFRE_EXTRATO_29-10-2026.pdf"], "obs": ""},
+    {"seguradora": "HDI", "nomes": ["HDI"], "arquivos": ["PDF"], "exemplos": ["HDI_EXTRATO_08-10-2026.pdf"], "obs": ""},
+    {"seguradora": "MetLife", "nomes": ["METLIFE"], "arquivos": ["PDF"], "exemplos": ["METLIFE_EXTRATO_30-09-2026.pdf"], "obs": ""},
+    {"seguradora": "Pier", "nomes": ["PIER"], "arquivos": ["PDF"], "exemplos": ["PIER_EXTRATO_03-11-2026.pdf"],
+     "obs": "A data vem do nome do arquivo quando não está no PDF"},
+    {"seguradora": "EZZE", "nomes": ["EZZE"], "arquivos": ["PDF"], "exemplos": ["EZZE_EXTRATO_24-10-2026.pdf"],
+     "obs": "A data vem do nome do arquivo quando não está no PDF"},
+]
+
+_EXT = {"DO": ("DO", "HTML", "HTM"), "TXT": ("TXT",), "CSV": ("CSV", "TXT"), "XLSX": ("XLSX",), "PDF": ("PDF",)}
+
+
+def formato_do_nome(nome_arquivo: str) -> dict | None:
+    """Seguradora provável pelo nome do arquivo (o nome mais específico vence: PORTO_CONSORCIO antes de PORTO)."""
+    n = _sem_acento(nome_arquivo or "").upper()
+    achados = [(len(k), f) for f in FORMATOS for k in f["nomes"] if re.search(rf"(^|[^A-Z]){re.escape(k)}([^A-Z]|$)", n)]
+    return max(achados, key=lambda x: x[0])[1] if achados else None
+
+
+def dica_formato(nome_arquivo: str) -> str:
+    """Complemento da mensagem de erro: o formato certo da seguradora do nome do arquivo."""
+    f = formato_do_nome(nome_arquivo)
+    if not f:
+        return "veja \"Formatos aceitos\" na tela de extratos"
+    ext = (nome_arquivo.rsplit(".", 1)[-1].upper() if "." in nome_arquivo else "")
+    aceitas = [e for a in f["arquivos"] for e in _EXT[a]]
+    esperado = " ou ".join("." + a for a in f["arquivos"])
+    if ext and ext not in aceitas:
+        return f"{f['seguradora']}: envie o arquivo {esperado}, não o .{ext}"
+    return f"{f['seguradora']}: o esperado é {esperado} (ex.: {f['exemplos'][0]}); o conteúdo não bateu com o modelo conhecido"
+
+
 def ler(conteudo: bytes, nome_arquivo: str = "") -> list[Extrato]:
     if conteudo[:4] == b"%PDF":
         texto = texto_de_pdf(conteudo)
@@ -1524,10 +1589,7 @@ def ler(conteudo: bytes, nome_arquivo: str = "") -> list[Extrato]:
     if re.search(r"Extrato de Comiss\S{1,3}o", texto, re.I) and re.search(r"Nome do cliente|sem lan\S{1,2}amentos", texto, re.I) \
             and re.search(r"Saldo anterior", texto, re.I):
         return ler_sura(texto, nome_arquivo)
-    raise ValueError(
-        f"{nome_arquivo or 'Arquivo'}: formato não reconhecido "
-        "(aceitos hoje: Porto, Bradesco, Odontoprev, Sura, AKAD, Allianz, Azos, MAG, Tokio, HDI, Mapfre, Amil, SulAmérica, Yelum, Pier, Petlove, EZZE, Zurich, MetLife, Suhai, Porto Consórcio)"
-    )
+    raise ValueError(f"{nome_arquivo or 'Arquivo'}: formato não reconhecido — {dica_formato(nome_arquivo)}")
 
 
 def parcela_texto(e: Extrato, g: Grupo) -> str:

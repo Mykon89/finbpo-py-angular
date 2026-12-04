@@ -4,7 +4,7 @@ import { Api } from '../core/api';
 import { mensagemErro } from '../core/auth';
 import { EntidadeAtual } from '../core/entidade-atual';
 import { BrlPipe, DataBrPipe } from '../core/formato';
-import { Comissao, ExtratoComissao, ExtratoImportado } from '../core/models';
+import { Comissao, ExtratoComissao, ExtratoImportado, FormatoExtrato } from '../core/models';
 
 const hoje = new Date();
 const iso = (d: Date) => d.toISOString().slice(0, 10);
@@ -16,6 +16,9 @@ const iso = (d: Date) => d.toISOString().slice(0, 10);
     <header class="cabecalho">
       <h1>Extratos das seguradoras</h1>
       <div class="acoes-topo">
+        <button type="button" class="botao secundario" (click)="abrirFormatos()">
+          Formatos aceitos
+        </button>
         <label class="botao">
           {{ importandoExt() ? 'Lendo extratos…' : 'Importar extratos' }}
           <input type="file" multiple hidden (change)="importarExtratos($event)" />
@@ -24,6 +27,51 @@ const iso = (d: Date) => d.toISOString().slice(0, 10);
     </header>
     @if (erro()) {
       <p class="erro">{{ erro() }}</p>
+    }
+    @if (verFormatos()) {
+      <section class="cartao sem-padding aviso formatos">
+        <h2>
+          Formatos aceitos por seguradora
+          <button type="button" class="link" (click)="verFormatos.set(false)">fechar</button>
+        </h2>
+        <p class="sutil pequeno dica">
+          A seguradora e a data são reconhecidas pelo conteúdo do arquivo; o nome pode variar (um
+          dia, um período como <code>01-11_A_09-11</code> ou o mês). Use o nome com a data
+          (DD-MM-AAAA) quando a observação pedir: nesses casos ela não vem dentro do arquivo.
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Seguradora</th>
+              <th>Arquivo</th>
+              <th>Exemplos de nome</th>
+              <th>Observação</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (f of formatos(); track f.seguradora) {
+              <tr>
+                <td>
+                  <strong>{{ f.seguradora }}</strong>
+                </td>
+                <td>
+                  @for (a of f.arquivos; track a) {
+                    <span class="ext-tag">.{{ a.toLowerCase() }}</span>
+                  }
+                </td>
+                <td class="pequeno">
+                  @for (x of f.exemplos; track x) {
+                    <div>
+                      <code>{{ x }}</code>
+                    </div>
+                  }
+                </td>
+                <td class="pequeno">{{ f.obs }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </section>
     }
     @if (extratosImportados().length) {
       <section class="cartao sem-padding aviso">
@@ -401,6 +449,18 @@ const iso = (d: Date) => d.toISOString().slice(0, 10);
       cursor: pointer;
       color: inherit;
     }
+    .ext-tag {
+      display: inline-block;
+      border: 1px solid var(--borda);
+      border-radius: 6px;
+      padding: 0 6px;
+      margin-right: 4px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .formatos .dica {
+      padding: 0 12px;
+    }
     .ext.recebido {
       background: rgba(22, 163, 74, 0.15);
     }
@@ -420,6 +480,8 @@ export class Extratos {
   erro = signal('');
   importandoExt = signal(false);
   extratosImportados = signal<ExtratoImportado[]>([]);
+  verFormatos = signal(false);
+  formatos = signal<FormatoExtrato[]>([]);
   seguradoras = computed(() => [...new Set(this.linhas().map((l) => l.seguradora))].sort());
   produtores = computed(() =>
     [
@@ -488,6 +550,13 @@ export class Extratos {
     this.api
       .extratosComissao(eid, undefined, undefined, `${mes}-01`, fim)
       .subscribe((e) => this.extratos.set(e));
+  }
+
+  abrirFormatos() {
+    this.verFormatos.set(!this.verFormatos());
+    const eid = this.ent.id();
+    if (this.formatos().length || !eid) return;
+    this.api.formatosExtratos(eid).subscribe((f) => this.formatos.set(f));
   }
 
   exportar() {

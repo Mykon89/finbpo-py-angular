@@ -741,3 +741,10 @@ export interface CarteiraRecebimentos {
   itens: ItemCarteira[];
   vencimentos: ItemCarteira[];
 }
+
+export interface FormatoExtrato {
+  seguradora: string;
+  arquivos: string[];
+  exemplos: string[];
+  obs: string;
+}

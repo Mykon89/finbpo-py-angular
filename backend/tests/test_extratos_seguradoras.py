@@ -325,3 +325,17 @@ def test_odontoprev_ja_importado_por_contrato_vira_por_segurado(client, corretor
     db.refresh(ext)
     assert sorted(c.cliente for c in db.query(Comissao).filter(Comissao.extrato_id == ext.id)) == ["ANA", "JOAO"]
     assert ext.recebido_valor == Decimal("92.08")  # já recebido: o total não mudou, o crédito no banco continua
+
+
+def test_formatos_e_dica_do_nome(client, corretora):
+    from app.services import extratos_seguradoras as es
+
+    assert es.formato_do_nome("PORTO_CONSORCIO_EXTRATO_19-10-2026.pdf")["seguradora"] == "Porto Consórcio"
+    assert es.formato_do_nome("SULAMERICA_EXTRATO_01-11_A_09-11.txt")["seguradora"] == "SulAmérica"
+    assert "não o .XLS" in es.dica_formato("ODONTOPREV_EXTRATO_NOVEMBRO.xls")
+    assert "Formatos aceitos" in es.dica_formato("qualquer.pdf")
+    r = client.get(f"/api/entidades/{corretora['id']}/extratos-comissao/formatos").json()
+    assert any(f["seguradora"] == "Odontoprev" and f["arquivos"] == ["TXT"] for f in r)
+    up = client.post(f"/api/entidades/{corretora['id']}/extratos-comissao/importar",
+                     files=[("arquivos", ("ODONTOPREV_EXTRATO_NOVEMBRO.xls", b"\xd0\xcf\x11\xe0lixo", "application/octet-stream"))]).json()
+    assert "não o .XLS" in up[0]["erro"]
