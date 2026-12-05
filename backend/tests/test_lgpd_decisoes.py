@@ -315,3 +315,62 @@ def test_revalidar_fecha_perguntas_sem_sentido(client, corretora):
     assert (p1.status, p2.status, p3.status, p4.status) == ("resolvida", "aberta", "resolvida", "resolvida")
     db.refresh(c)
     assert c.ramo == "AUTO"
+
+
+def test_iss_fora_do_extrato_pergunta_aprende_e_confere(client, corretora):
+    import hashlib
+    from datetime import date
+    from decimal import Decimal
+
+    from sqlalchemy import select
+
+    from app.models import Comissao, ContaFinanceira, ExtratoComissao, OrigemTransacao, Pendencia, TipoConta, Transacao
+    from app.services import decisoes
+
+    eid = corretora["id"]
+    db = _db()
+    conta = ContaFinanceira(entidade_id=eid, tipo=TipoConta.CORRENTE, nome="Banco")
+    db.add(conta)
+    db.flush()
+
+    def extrato(cod, dt, bruto):
+        e = ExtratoComissao(entidade_id=eid, codigo=cod, seguradora="MAG", data=dt, bruto=Decimal(bruto), iss=Decimal("0"),
+                            liquido=Decimal(bruto))
+        db.add(e)
+        db.flush()
+        for v in (Decimal(bruto) * Decimal("0.4"), Decimal(bruto) * Decimal("0.6")):
+            db.add(Comissao(entidade_id=eid, extrato_id=e.id, data=dt, seguradora="MAG", ramo="VIDA", cliente="FULANO",
+                            bruta=v.quantize(Decimal("0.01")), liquida=v.quantize(Decimal("0.01")), hash=hashlib.sha256(f"{cod}{v}".encode()).hexdigest()))
+        return e
+
+    def credito(dt, valor, h):
+        t = Transacao(conta_id=conta.id, data=dt, valor=Decimal(valor), origem=OrigemTransacao.OFX, descricao="TED",
+                      contraparte_nome="Mongeral Aegon Seguros e Previdencia S a", hash=hashlib.sha256(h).hexdigest())
+        db.add(t)
+        return t
+
+    e1 = extrato("MAG-30112026", date(2026, 11, 30), "453.86")
+    t1 = credito(date(2026, 11, 30), "441.52", b"m1")
+    db.commit()
+    decisoes.conciliar_receber(db, eid)
+    p = db.scalar(select(Pendencia).where(Pendencia.tipo == "credito_sem_extrato", Pendencia.status == "aberta"))
+    assert p.opcoes[0]["id"] == f"iss:{e1.id}" and "12.34" in p.opcoes[0]["rotulo"]
+    r = client.post(f"/api/entidades/{eid}/pendencias/{p.id}/responder", json={"opcao": f"iss:{e1.id}", "sempre": True})
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    e1 = db.get(ExtratoComissao, e1.id)
+    assert e1.iss == Decimal("12.34") and e1.liquido == Decimal("441.52") and e1.recebido_valor == Decimal("441.52")
+    assert sum(c.liquida for c in db.scalars(select(Comissao).where(Comissao.extrato_id == e1.id))) == Decimal("441.52")
+    # próximo mês: mesma alíquota → concilia sozinho, sem perguntar
+    e2 = extrato("MAG-30122026", date(2026, 12, 30), "200.00")
+    credito(date(2026, 12, 30), str((Decimal("200") * (1 - Decimal("12.34") / Decimal("453.86"))).quantize(Decimal("0.01"))), b"m2")
+    db.commit()
+    assert decisoes.conciliar_receber(db, eid)["conciliados"] == 1
+    db.refresh(e2)
+    assert e2.recebido_valor is not None and e2.iss > 0
+    # alíquota diferente → pergunta de novo
+    extrato("MAG-30012027", date(2027, 1, 30), "300.00")
+    credito(date(2027, 1, 30), "280.00", b"m3")
+    db.commit()
+    decisoes.conciliar_receber(db, eid)
+    assert db.scalar(select(Pendencia).where(Pendencia.tipo == "credito_sem_extrato", Pendencia.status == "aberta"))

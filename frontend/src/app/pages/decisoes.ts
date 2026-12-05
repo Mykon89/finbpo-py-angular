@@ -388,6 +388,7 @@ export class Decisoes {
         produtor: 'Produtora',
         parceiro: 'Parceiro',
         ramo: 'Ramo',
+        iss: 'Valor do ISS (R$)',
         fornecedor: 'Nome do fornecedor ou sócio',
         descricao: 'Descrição da conta (opcional)',
       }[c] ?? c

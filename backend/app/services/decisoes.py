@@ -41,6 +41,7 @@ TIPOS = {
     "arquivo": "Arquivo não reconhecido",
     "negativo": "Comissão negativa",
     "novo_negocio": "Cliente novo?",
+    "iss_fora": "ISS fora do extrato",
 }
 
 
@@ -212,6 +213,10 @@ def _pagador(t: Transacao) -> tuple[str, str]:
 # como a seguradora aparece no extrato do banco quando o nome é outro (nomes ou CNPJ-raiz, só dígitos)
 NOMES_NO_BANCO: dict[str, list[str]] = {
     "YOUSE": ["CAIXA"],
+    "MAG": ["MONGERAL", "AEGON"],
+    "SULAMERICA": ["SUL AMERICA"],
+    "METLIFE": ["METROPOLITAN"],
+    "YELUM": ["LIBERTY"],
     "CNU": ["UNIMED CNU", "CENTRAL NACIONAL UNIMED", "02812468"],
 }
 # seguradoras que o sistema lê: sempre aparecem como opção em "Crédito de quem?"
@@ -334,9 +339,18 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
                 e.recebido_valor, e.recebido_em, e.transacao_id = e.liquido, t.data, t.id
             t.conciliada = True
             conciliados += 1
+        elif (feito := _iss_aprendido(db, entidade_id, seg, t, cands)):
+            por_seg[seg] = [e for e in por_seg[seg] if e is not feito]
+            conciliados += 1
         elif cands or por_seg.get(seg):
-            opcoes = [{"id": f"ext:{e.id}", "rotulo": f"{e.codigo} — líquido R$ {e.liquido} ({e.data:%d/%m})"}
-                      for e in sorted(por_seg.get(seg, []), key=lambda e: abs(e.liquido - t.valor))[:6] if e.recebido_valor is None]
+            iss_opc = []
+            for e in _sem_iss(cands, t):
+                dif = e.liquido - t.valor
+                iss_opc += [{"id": f"iss:{e.id}", "rotulo": f"{e.codigo} — a diferença de R$ {dif} ({dif / e.bruto:.2%} da bruta) é o ISS "
+                                                             "(o sistema confere sozinho nas próximas)"},
+                            {"id": f"issv:{e.id}", "rotulo": f"{e.codigo} — o ISS é outro valor (informar)", "campos": ["iss"]}]
+            opcoes = iss_opc + [{"id": f"ext:{e.id}", "rotulo": f"{e.codigo} — líquido R$ {e.liquido} ({e.data:%d/%m})"}
+                                for e in sorted(por_seg.get(seg, []), key=lambda e: abs(e.liquido - t.valor))[:6] if e.recebido_valor is None]
             opcoes += [{"id": "nao_extrato", "rotulo": "Não é de extrato (outro recebimento)"},
                        {"id": "aguardar", "rotulo": "Ainda não importei o extrato (perguntar de novo depois)"}]
             perguntar(db, entidade_id, "credito_sem_extrato", f"tr:{t.id}", f"Crédito de R$ {t.valor} da {seg} sem extrato que bata",
@@ -373,12 +387,72 @@ def _resp_pagador(db, p, opcao, valores, sempre, uid):
     return r
 
 
+ISS_MAX = Decimal("0.10")  # diferença de até 10% da bruta pode ser ISS retido fora do extrato
+ISS_TOL = Decimal("0.002")  # alíquota aprendida confere com folga de 0,2 ponto (arredondamento)
+
+
+def _sem_iss(cands: list[ExtratoComissao], t: Transacao) -> list[ExtratoComissao]:
+    """Extratos sem ISS em que o crédito veio menor numa proporção que pode ser o ISS (ex.: MAG: ISS em outro relatório)."""
+    return [e for e in cands if not e.iss and e.bruto > 0 and Decimal("0") < e.liquido - t.valor <= e.bruto * ISS_MAX]
+
+
+def aplicar_iss(db, e: ExtratoComissao, t: Transacao, iss: Decimal) -> None:
+    """ISS retido informado fora do extrato: rateia nas linhas (proporcional à bruta) e concilia com o crédito."""
+    iss = Decimal(iss).quantize(Decimal("0.01"))
+    linhas = db.scalars(select(Comissao).where(Comissao.extrato_id == e.id).order_by(Comissao.bruta)).all()
+    pos = [c for c in linhas if c.bruta > 0]
+    total = sum((c.bruta for c in pos), Decimal("0")) or Decimal("1")
+    resto = iss
+    for i, c in enumerate(pos):
+        parte = resto if i == len(pos) - 1 else (iss * c.bruta / total).quantize(Decimal("0.01"))
+        resto -= parte
+        c.imposto, c.liquida = parte, c.bruta - parte
+    e.liquido, e.iss = e.liquido - (iss - (e.iss or Decimal("0"))), iss
+    e.recebido_valor, e.recebido_em, e.transacao_id = t.valor, t.data, t.id
+    t.conciliada = True
+
+
+def _iss_aprendido(db, entidade_id: int, seg: str, t: Transacao, cands) -> ExtratoComissao | None:
+    """Seguradora que manda o ISS fora do extrato (aprendido): se a diferença bate com a alíquota de sempre, aplica sozinho."""
+    r = db.scalar(select(RegraAprendida).where(RegraAprendida.entidade_id == entidade_id, RegraAprendida.tipo == "iss_fora",
+                                               RegraAprendida.chave == seg, RegraAprendida.ativa.is_(True)))
+    if not r:
+        return None
+    pct = Decimal(r.acao["pct"])
+    for e in _sem_iss(cands, t):
+        dif = e.liquido - t.valor
+        if abs(dif / e.bruto - pct) <= ISS_TOL or abs(dif - e.bruto * pct) <= Decimal("0.05"):
+            aplicar_iss(db, e, t, dif)
+            r.vezes_aplicada += 1
+            r.ultima_aplicacao = datetime.now(UTC)
+            return e
+    return None
+
+
 def _resp_credito(db, p, opcao, valores, sempre, uid):
     t = db.get(Transacao, p.contexto["ids"][0])
     if opcao == "aguardar":
         raise _Manter()
     if opcao == "nao_extrato":
         t.conciliada = True
+        return None
+    if opcao.startswith(("iss:", "issv:")):
+        e = db.get(ExtratoComissao, int(opcao.split(":")[1]))
+        if opcao.startswith("issv:"):
+            txt = str(valores.get("iss") or "").replace("R$", "").strip()
+            try:
+                iss = Decimal(txt.replace(".", "").replace(",", ".") if "," in txt else txt)
+            except Exception as x:  # noqa: BLE001
+                raise HTTPException(422, "Informe o valor do ISS (ex.: 12,34)") from x
+            if iss <= 0 or iss >= e.bruto:
+                raise HTTPException(422, "ISS fora do esperado")
+        else:
+            iss = e.liquido - t.valor
+        aplicar_iss(db, e, t, iss)
+        if sempre and e.bruto:
+            seg = p.contexto.get("seguradora") or e.seguradora
+            return aprender(db, p.entidade_id, "iss_fora", seg, f"{seg}: ISS fora do extrato, {iss / e.bruto:.2%} da bruta (confere a cada crédito)",
+                            {"pct": str((iss / e.bruto).quantize(Decimal("0.000001")))}, uid)
         return None
     e = db.get(ExtratoComissao, int(opcao.split(":")[1]))
     e.recebido_valor, e.recebido_em, e.transacao_id = t.valor, t.data, t.id
