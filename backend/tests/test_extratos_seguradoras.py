@@ -439,3 +439,45 @@ def test_unity_reimportacao_corrige_apolice(client, corretora):
     db.expire_all()
     c = db.scalar(select(Comissao).where(Comissao.cliente == "FULANO DE TAL"))
     assert c.apolice == "000001-1" and c.produtor == "FABIANA"
+
+
+TOKIO_PDF_TXT = """Extrato do Corretor
+Extrato nº 778
+Data de Crédito: 30/11/2026 Total da Comissão Bruta: R$ 172,83
+Tipo de Crédito: DOC I.S.S: -R$ 6,98
+Banco: 000756 I.R: R$ 0,00
+Agência: 1 I.N.S.S: R$ 0,00
+Conta Corrente: 2 Outros Ajustes sem Impostos: R$ 0,00
+Total Comissão Líquida R$ 165,85
+Segurado Negócio Ramo Apolice / Bilhete Endosso Tipo Parc Prêmio(R$) Comissão (%) Comissão (R$)
+FULANO DE TAL 115980564 RESIDENCIAL 3706436 0 COMISSAO 35/36 R$ 53,61 35,00% R$ 18,77
+BELTRANO SOUZA 182229066 AUTO 6593812 0 COMISSAO ANTECIPADA 1/12 R$ 154,06 20,00% R$ 144,32
+BELTRANO SOUZA 182229066 AUTO 6593812 0 GANHO EXTRA 1/12 R$ 0,00 0,00% R$ 9,74
+"""
+
+
+def test_tokio_ganho_extra_e_reimportacao_refaz(client, corretora):
+    from decimal import Decimal
+
+    from sqlalchemy import select
+
+    from app.db import get_db
+    from app.main import app
+    from app.models import Comissao, Pendencia
+    from app.services import comissoes, extratos_seguradoras as es
+
+    (e,) = es.ler_tokio(TOKIO_PDF_TXT, "TOKIO_EXTRATO_30-11-2026.pdf")
+    assert not e.divergencias and e.bruto == Decimal("172.83")
+    assert {g.cliente: g.bruta for g in e.grupos}["BELTRANO SOUZA"] == Decimal("154.06")
+    db = next(app.dependency_overrides[get_db]())
+    eid = corretora["id"]
+    # como a leitura antiga gravou: sem o GANHO EXTRA (e com pergunta de diferença aberta)
+    (velho,) = es.ler_tokio(TOKIO_PDF_TXT.replace("GANHO EXTRA", "123 456"), "TOKIO_EXTRATO_30-11-2026.pdf")
+    assert velho.divergencias
+    comissoes.gravar(db, eid, [velho], "TOKIO_EXTRATO_30-11-2026.pdf")
+    assert db.scalar(select(Pendencia).where(Pendencia.tipo == "divergencia", Pendencia.status == "aberta"))
+    r = comissoes.gravar(db, eid, [e], "TOKIO_EXTRATO_30-11-2026.pdf")[0]
+    assert any("refeito" in a for a in r.avisos)
+    soma = sum(c.bruta for c in db.scalars(select(Comissao).where(Comissao.entidade_id == eid, Comissao.seguradora == "TOKIO")))
+    assert soma == Decimal("172.83")
+    assert not db.scalar(select(Pendencia).where(Pendencia.tipo == "divergencia", Pendencia.status == "aberta"))

@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import Comissao, ExtratoComissao, PropostaFechamento
+from app.models import Comissao, ExtratoComissao, Pendencia, PropostaFechamento
 from app.services import decisoes
 from app.services.fechamento import norm_seguradora
 from app.services.extratos_seguradoras import Extrato, parcela_texto
@@ -358,6 +358,13 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str)
         # leitura que mudou o jeito de separar as linhas (Odontoprev: de contrato para segurado), com o mesmo total
         linhas_mudaram = (ext is not None and e.seguradora == "ODONTOPREV" and not valor_mudou and n_ja
                           and n_ja < len([g for g in e.grupos if g.bruta]))
+        if ext is not None and not valor_mudou and n_ja and not linhas_mudaram and not e.divergencias \
+                and db.scalar(select(Pendencia.id).where(Pendencia.entidade_id == entidade_id, Pendencia.tipo == "divergencia",
+                                                         Pendencia.chave == ext.codigo).limit(1)):
+            # a leitura anterior deu diferença (perdeu linhas, ex.: Tokio "GANHO EXTRA") e a nova bate: refaz
+            soma_ja = db.scalar(select(func.coalesce(func.sum(Comissao.bruta), 0)).where(Comissao.extrato_id == ext.id)) or 0
+            soma_nova = sum((g.bruta for g in e.grupos if not g.debito), Decimal("0"))
+            linhas_mudaram = abs(Decimal(soma_ja) - soma_nova) > Decimal("0.05")
         if ext is not None and e.seguradora == "UNITY" and not valor_mudou and n_ja:
             # 1ª leitura da Unity usava o código do contrato como apólice; agora é o código do beneficiário (como na planilha)
             antes = set(db.scalars(select(Comissao.apolice).where(Comissao.extrato_id == ext.id)))
@@ -372,8 +379,10 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str)
                 db.delete(c)
             db.flush()
             r.avisos.append(f"Extrato {e.codigo} refeito: a leitura anterior tinha R$ {ext.bruto:,.2f}, o arquivo tem R$ {e.bruto:,.2f}."
-                            if valor_mudou else f"Extrato {e.codigo} refeito: agora uma linha por segurado, como na planilha ({n_ja} → "
+                            if valor_mudou else f"Extrato {e.codigo} refeito: leitura corrigida, agora com todas as linhas ({n_ja} → "
                             f"{len([g for g in e.grupos if g.bruta])} linhas, mesmo total).")
+        if ext and not e.divergencias:  # a leitura agora bate: a pergunta de diferença aberta sai da Central
+            decisoes.fechar_pergunta(db, entidade_id, "divergencia", ext.codigo)
         if ext and db.scalar(select(Comissao.id).where(Comissao.extrato_id == ext.id).limit(1)):
             r.ja_importado = True
             _completar_codigos(db, ext.id, e)  # reimportar preenche o código do ramo de quem veio antes dele existir

@@ -240,6 +240,14 @@ def seguradora_do_credito(db: Session, entidade_id: int, t: Transacao, segs: set
     return seguradora_no_texto(f"{t.contraparte_nome or ''} {t.descricao} {t.complemento or ''}", segs)
 
 
+def fechar_pergunta(db: Session, entidade_id: int, tipo: str, chave: str, motivo: str = "resolvido sozinho") -> bool:
+    p = db.scalar(select(Pendencia).where(Pendencia.entidade_id == entidade_id, Pendencia.tipo == tipo,
+                                          Pendencia.chave == chave[:255], Pendencia.status == "aberta"))
+    if p:
+        p.status, p.resolvida_em, p.resposta = "resolvida", datetime.now(UTC), {"automatico": motivo}
+    return p is not None
+
+
 def _fechar_pergunta_pagador(db: Session, entidade_id: int, chave: str, seg: str) -> None:
     """O pagador agora é reconhecido sozinho (ex.: o extrato da seguradora chegou): a pergunta aberta sai da Central."""
     p = db.scalar(select(Pendencia).where(Pendencia.entidade_id == entidade_id, Pendencia.tipo == "pagador",

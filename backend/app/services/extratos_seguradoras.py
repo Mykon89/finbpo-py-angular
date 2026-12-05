@@ -661,7 +661,7 @@ def ler_tokio(texto: str, arquivo: str = "") -> list[Extrato]:
                           ("liquido", r"Total Comiss.o L.quida:?\s*(-?R\$\s*-?[\d.,]+)")):
             if g1(rx):
                 tot[chave] = _mon_livre(g1(rx))
-        re_l = re.compile(r"^(.+?) (\d{3,}) (.*?) (\d{4,}) (\d+) (COMISSAO(?: [A-Z]+)?|ESTORNO[A-Z ]*|CANCELAMENTO[A-Z ]*) (\d+/\d+|-/-) R\$ ?[\d.,]+ -?[\d.,]+ ?% (-?R\$ ?-?[\d.,]+)$")
+        re_l = re.compile(r"^(.+?) (\d{3,}) (.*?) (\d{4,}) (\d+) ([A-Z][A-Z ]*?) (\d+/\d+|-/-) R\$ ?[\d.,]+ -?[\d.,]+ ?% (-?R\$ ?-?[\d.,]+)$")
         re_a = re.compile(r"^(ACERTO .+?) \d+ (AJUSTE IMPOSTOS(?: SIMPLES)?) .*?(-?R\$ ?-?[\d.,]+)$")
         for l in linhas:
             m, a = re_l.match(l), re_a.match(l)
