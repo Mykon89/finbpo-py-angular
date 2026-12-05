@@ -203,4 +203,7 @@ def conciliar_entidade(db: Session, entidade_id: int, tolerancia: int | None = N
 
     rc = decisoes.conciliar_receber(db, entidade_id)  # créditos de seguradora x extratos de comissão (corretora)
     res.conciliadas += rc["conciliados"] + ja
+    from app.services.revalidar import revalidar
+
+    revalidar(db, entidade_id)  # perguntas que a conciliação acabou de resolver saem da Central
     return res

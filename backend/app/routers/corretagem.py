@@ -107,6 +107,11 @@ async def importar_extratos(arquivos: list[UploadFile], entidade: EntidadeDep, d
         saida += [ExtratoImportado(**asdict(r)) for r in comissoes.gravar(db, entidade.id, lidos, nome)]
     previsao.classificar_novos(db, entidade.id)
     ramos.detalhar(db, entidade.id)
+    from app.services import decisoes
+    from app.services.revalidar import revalidar
+
+    decisoes.conciliar_receber(db, entidade.id)  # o extrato novo já casa com o crédito que estava no banco
+    revalidar(db, entidade.id)
     return saida
 
 

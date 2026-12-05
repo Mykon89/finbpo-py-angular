@@ -163,9 +163,12 @@ def verificar(entidade: EntidadeDep, db: DB):
 
     ram = ramos.detalhar(db, entidade.id) if entidade.segmento == Segmento.CORRETORA else {}  # atualiza opções e fecha resolvidas
     vinc = decisoes.revisar_vinculos(db, entidade.id) if entidade.segmento == Segmento.CORRETORA else 0
+    from app.services.revalidar import revalidar
+
+    revalidadas = revalidar(db, entidade.id)  # por último: fecha o que ficou sem sentido depois de tudo acima
     depois = abertas()
     return {**rec, "grupos_sem_categoria": grupos, "ramos": ram, "vinculos_pelo_email": vinc,
-            "arquivos_antigos": velhos, "abertas_antes": antes, "abertas_depois": depois}
+            "arquivos_antigos": velhos, "revalidadas": revalidadas, "abertas_antes": antes, "abertas_depois": depois}
 
 
 # --- o que o sistema aprendeu

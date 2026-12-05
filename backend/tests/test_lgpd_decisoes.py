@@ -281,3 +281,37 @@ def test_pergunta_pagador_antiga_de_seguradora_conhecida_sai_da_central(client, 
     decisoes.conciliar_receber(db, eid)  # versão antiga criou a pergunta; agora a MAPFRE é reconhecida pelo nome
     db.refresh(p)
     assert p.status == "resolvida"
+
+
+def test_revalidar_fecha_perguntas_sem_sentido(client, corretora):
+    import hashlib
+    from datetime import date
+    from decimal import Decimal
+
+    from app.models import Comissao, ContaFinanceira, OrigemTransacao, TipoConta, Transacao
+    from app.services import decisoes
+    from app.services.revalidar import revalidar
+
+    eid = corretora["id"]
+    db = _db()
+    conta = ContaFinanceira(entidade_id=eid, tipo=TipoConta.CORRENTE, nome="Banco")
+    db.add(conta)
+    db.flush()
+    t = Transacao(conta_id=conta.id, data=date(2026, 11, 24), valor=Decimal("10"), origem=OrigemTransacao.OFX,
+                  descricao="CREDITO X", conciliada=True, hash=hashlib.sha256(b"rv1").hexdigest())
+    c = Comissao(entidade_id=eid, data=date(2026, 11, 24), seguradora="TOKIO", ramo="?", cliente="FULANO TESTE",
+                 bruta=Decimal("1"), liquida=Decimal("1"), hash=hashlib.sha256(b"rv2").hexdigest())
+    db.add_all([t, c])
+    db.flush()
+    p1 = decisoes.perguntar(db, eid, "credito_sem_extrato", f"tr:{t.id}", "x", "", {"ids": [t.id]}, [])
+    p2 = decisoes.perguntar(db, eid, "ramo", "k-ramo", "x", "", {"ids": [c.id]}, [])
+    p3 = decisoes.perguntar(db, eid, "vinculo", "k-vinc", "x", "", {"ids": [999999]}, [])
+    p4 = decisoes.perguntar(db, eid, "ramo", "k-ramo2", "x", "", {"ids": [c.id]}, [])
+    decisoes.aprender(db, eid, "ramo", "k-ramo2", "teste", {"ramo": "AUTO"}, None)
+    db.commit()
+    assert revalidar(db, eid) == 3
+    for p in (p1, p2, p3, p4):
+        db.refresh(p)
+    assert (p1.status, p2.status, p3.status, p4.status) == ("resolvida", "aberta", "resolvida", "resolvida")
+    db.refresh(c)
+    assert c.ramo == "AUTO"
