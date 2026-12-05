@@ -198,7 +198,7 @@ def _resp_categoria(db, p: Pendencia, opcao: str, valores: dict, sempre: bool, u
 
 
 # ----------------------------------------------------------------- 2) créditos x extratos de comissão
-_PALAVRAS_SEGURADORA = re.compile(r"SEGUR|SAUDE|PREVID|CAPITALIZ|ODONTO|ASSIST|VIDA\b|CONSORCIO")
+_PALAVRAS_SEGURADORA = re.compile(r"SEGUR|SAUDE|UNIMED|PREVID|CAPITALIZ|ODONTO|ASSIST|VIDA\b|CONSORCIO")
 
 
 def _pagador(t: Transacao) -> tuple[str, str]:
@@ -209,8 +209,25 @@ def _pagador(t: Transacao) -> tuple[str, str]:
     return (f"doc:{doc}" if len(doc) == 14 else f"nome:{nome[:60]}"), (t.contraparte_nome or t.descricao)
 
 
-# como a seguradora aparece no extrato do banco quando o nome é outro
-NOMES_NO_BANCO: dict[str, list[str]] = {"YOUSE": ["CAIXA"]}
+# como a seguradora aparece no extrato do banco quando o nome é outro (nomes ou CNPJ-raiz, só dígitos)
+NOMES_NO_BANCO: dict[str, list[str]] = {
+    "YOUSE": ["CAIXA"],
+    "CNU": ["UNIMED CNU", "CENTRAL NACIONAL UNIMED", "02812468"],
+}
+# seguradoras que o sistema lê: sempre aparecem como opção em "Crédito de quem?"
+SEGURADORAS_CONHECIDAS = ["AKAD", "ALLIANZ", "AMIL", "AZOS", "BRADESCO", "CNU", "EZZE", "HDI", "MAG", "MAPFRE", "METLIFE",
+                          "ODONTOPREV", "PETLOVE", "PIER", "PORTO", "SULAMERICA", "SUHAI", "SURA", "TOKIO", "UNITY", "YELUM",
+                          "YOUSE", "ZURICH"]
+
+
+def seguradora_no_texto(texto_banco: str, segs) -> str | None:
+    """Seguradora citada no texto do banco: apelidos e CNPJ primeiro (mais específicos), depois o nome."""
+    texto, digitos = _norm(texto_banco), re.sub(r"\D", "", texto_banco or "")
+    for s in sorted(segs):
+        for n in NOMES_NO_BANCO.get(s.split()[0], []):
+            if (n.isdigit() and n in digitos) or (not n.isdigit() and re.search(rf"\b{re.escape(n)}\b", texto)):
+                return s
+    return next((s for s in sorted(segs) if re.search(rf"\b{re.escape(s.split()[0])}\b", texto)), None)
 
 
 def seguradora_do_credito(db: Session, entidade_id: int, t: Transacao, segs: set[str]) -> str | None:
@@ -220,9 +237,15 @@ def seguradora_do_credito(db: Session, entidade_id: int, t: Transacao, segs: set
                                                RegraAprendida.chave == chave[:255], RegraAprendida.ativa.is_(True)))
     if r and r.acao.get("seguradora"):
         return r.acao["seguradora"]
-    texto = _norm(f"{t.contraparte_nome or ''} {t.descricao} {t.complemento or ''}")
-    return next((s for s in sorted(segs)
-                 if any(re.search(rf"\b{re.escape(n)}\b", texto) for n in [s.split()[0], *NOMES_NO_BANCO.get(s.split()[0], [])])), None)
+    return seguradora_no_texto(f"{t.contraparte_nome or ''} {t.descricao} {t.complemento or ''}", segs)
+
+
+def _fechar_pergunta_pagador(db: Session, entidade_id: int, chave: str, seg: str) -> None:
+    """O pagador agora é reconhecido sozinho (ex.: o extrato da seguradora chegou): a pergunta aberta sai da Central."""
+    p = db.scalar(select(Pendencia).where(Pendencia.entidade_id == entidade_id, Pendencia.tipo == "pagador",
+                                          Pendencia.chave == chave[:255], Pendencia.status == "aberta"))
+    if p:
+        p.status, p.resolvida_em, p.resposta = "resolvida", datetime.now(UTC), {"automatico": f"seg:{seg}"}
 
 
 def conciliar_receber(db: Session, entidade_id: int) -> dict:
@@ -257,15 +280,21 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
                 continue
             seg = r.acao.get("seguradora")
         else:
-            texto = _norm(f"{t.contraparte_nome or ''} {t.descricao} {t.complemento or ''}")
-            seg = next((s for s in por_seg if re.search(rf"\b{re.escape(s.split()[0])}\b", texto)), None)
+            bruto = f"{t.contraparte_nome or ''} {t.descricao} {t.complemento or ''}"
+            texto = _norm(bruto)
+            seg = seguradora_no_texto(bruto, por_seg)
+            if seg is not None:
+                _fechar_pergunta_pagador(db, entidade_id, chave, seg)
             if seg is None:
                 if chave.startswith("doc:") or _PALAVRAS_SEGURADORA.search(texto):
-                    opcoes = [{"id": f"seg:{s}", "rotulo": f"É da {s}"} for s in sorted(por_seg)]
+                    todas = set(por_seg) | set(SEGURADORAS_CONHECIDAS) | {norm_seguradora(x) for x in db.scalars(
+                        select(ExtratoComissao.seguradora).where(ExtratoComissao.entidade_id == entidade_id).distinct())}
+                    provavel = seguradora_no_texto(bruto, todas)
+                    opcoes = [{"id": f"seg:{s}", "rotulo": f"É da {s}"} for s in sorted(todas)]
                     opcoes.append({"id": "nao", "rotulo": "Não é seguradora (não perguntar mais deste pagador)"})
                     perguntar(db, entidade_id, "pagador", chave, f"De quem é o crédito de {nome[:80]}?",
                               f"R$ {t.valor} em {t.data:%d/%m/%Y}. Respondendo, os próximos créditos dele são reconhecidos sozinhos.",
-                              {"ids": [t.id], "nome": nome[:80]}, opcoes)
+                              {"ids": [t.id], "nome": nome[:80]}, opcoes, f"seg:{provavel}" if provavel else None)
                     perguntas += 1
                 continue
         cands = [e for e in por_seg.get(seg, []) if e.recebido_valor is None and e.data - timedelta(days=3) <= t.data <= e.data + timedelta(days=20)]

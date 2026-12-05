@@ -221,3 +221,38 @@ def test_credito_de_seguradora_lista_extratos_e_aprende(client, corretora):
     assert ok.status_code == 200
     db2 = _db()
     assert db2.get(ExtratoComissao, e1.id).recebido_valor == Decimal("145.75") and db2.get(Transacao, t.id).conciliada
+
+
+def test_credito_cnu_pelo_cnpj_e_opcoes_com_todas_as_seguradoras(client, corretora):
+    import hashlib
+    from datetime import date
+    from decimal import Decimal
+
+    from sqlalchemy import select
+
+    from app.models import ContaFinanceira, ExtratoComissao, OrigemTransacao, Pendencia, TipoConta, Transacao
+    from app.services import decisoes
+
+    eid = corretora["id"]
+    db = _db()
+    conta = ContaFinanceira(entidade_id=eid, tipo=TipoConta.CORRENTE, nome="Sicoob")
+    db.add(conta)
+    db.flush()
+    db.add(ExtratoComissao(entidade_id=eid, codigo="TOKIO-1", seguradora="TOKIO", data=date(2026, 11, 20), bruto=Decimal("9"),
+                           iss=Decimal("0"), liquido=Decimal("9")))
+    t = Transacao(conta_id=conta.id, data=date(2026, 11, 27), valor=Decimal("820.01"), origem=OrigemTransacao.OFX,
+                  descricao="UNIMED CNU COOPERATIVA CENTR 02. CRÉD.TED-STR",
+                  complemento="CRÉD.TED-STR UNIMED CNU COOPERATIVA CENTR 02.812.468 0001-06 CODIGO TED: T1110361302",
+                  contraparte_nome="UNIMED CNU COOPERATIVA CENTR", contraparte_documento="02812468000106",
+                  hash=hashlib.sha256(b"cnu").hexdigest())
+    db.add(t)
+    db.commit()
+    decisoes.conciliar_receber(db, eid)  # extrato da CNU ainda não importado: pergunta, já sugerindo CNU
+    p = db.scalar(select(Pendencia).where(Pendencia.entidade_id == eid, Pendencia.tipo == "pagador"))
+    assert "seg:CNU" in [o["id"] for o in p.opcoes] and p.sugestao == "seg:CNU"
+    db.add(ExtratoComissao(entidade_id=eid, codigo="CNU-27112026", seguradora="CNU", data=date(2026, 11, 27), bruto=Decimal("820.01"),
+                           iss=Decimal("0"), liquido=Decimal("820.01")))
+    db.commit()
+    r = decisoes.conciliar_receber(db, eid)  # extrato chegou: concilia pelo CNPJ e a pergunta sai da Central
+    db.refresh(p)
+    assert r["conciliados"] == 1 and p.status == "resolvida"
