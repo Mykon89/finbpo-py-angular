@@ -6,6 +6,7 @@ Reconhecidos: Porto (Gerais, Saúde, Vida — .do/HTML), Bradesco (TXT por fatur
 
 import html
 import re
+from collections import defaultdict
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
@@ -535,12 +536,20 @@ def ler_azos(texto: str, arquivo: str = "") -> list[Extrato]:
             g.obs = "ESTORNO"
     if not qtd:
         raise ValueError("Nenhuma linha da Azos reconhecida")
-    e = Extrato(f"AZOS-{ultima:%d%m%Y}", "AZOS", ultima, "EXTRATO AZOS", soma, Z, soma,
-                grupos=sorted(grupos.values(), key=lambda g: g.data), linhas=qtd)
-    e.avisos.append("Azos: arquivo sem ISS.")
+    # o relatório do mês traz vários pagamentos: um extrato por data de "Pagamento Comissão" (cada um é um crédito no banco)
+    por_data: dict[date, list[Grupo]] = defaultdict(list)
+    for g in grupos.values():
+        por_data[g.data].append(g)
+    saida = []
+    for d in sorted(por_data):
+        gs = por_data[d]
+        v = sum((g.bruta for g in gs), Z)
+        e = Extrato(f"AZOS-{d:%d%m%Y}", "AZOS", d, "EXTRATO AZOS", v, Z, v, grupos=gs, linhas=len(gs))
+        e.avisos.append("Azos: arquivo sem ISS.")
+        saida.append(e)
     if tot is not None and tot != soma:
-        e.divergencias.append(f"Soma das linhas {_brl(soma)} x Total Comissão Bruta {_brl(tot)}")
-    return [e]
+        saida[-1].divergencias.append(f"Soma das linhas {_brl(soma)} x Total Comissão Bruta {_brl(tot)}")
+    return saida
 
 
 # ---------------------------------------------------------------- MAG (CSV ;)

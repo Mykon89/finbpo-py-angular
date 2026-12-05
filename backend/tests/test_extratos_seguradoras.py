@@ -528,3 +528,42 @@ def test_leitor_corrigido_reler_sozinho_e_reimportar_atualiza_liquido(client, co
     r = comissoes.gravar(db, eid, [e], "TOKIO_EXTRATO_30-11-2026.pdf")[0]
     db.refresh(ext)
     assert ext.liquido == Decimal("160.00") and any("atualizado" in a for a in r.avisos)
+
+
+def test_azos_um_extrato_por_pagamento_e_reimportacao_separa(client, corretora):
+    import io
+    from decimal import Decimal
+
+    from openpyxl import Workbook
+    from sqlalchemy import select
+
+    from app.db import get_db
+    from app.main import app
+    from app.models import Comissao, ExtratoComissao
+    from app.services import comissoes
+    from app.services.extratos_seguradoras import Extrato, ler
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Azos"])
+    ws.append(["Nome do Segurado", "CPF do Segurado", "ID", "Nº da Apólice", "Coberturas", "Mês", "Parcela",
+               "Pagamento Segurado", "Pagamento Comissão", "Valor da Fatura", "Comissão Bruta"])
+    ws.append(["Fulano Teste", "1", "x", "0569 0001", "Vida", "11/2026", 5, "27/10/2026", "03/11/2026", 175.98, 43.83])
+    ws.append(["Beltrano Teste", "2", "y", "0569 0002", "Vida", "11/2026", 7, "20/11/2026", "27/11/2026", 1255.68, 312.73])
+    ws.append(["Total Comissão Bruta no Período", None, None, None, None, None, None, None, None, None, 356.56])
+    buf = io.BytesIO()
+    wb.save(buf)
+    novos = ler(buf.getvalue(), "AZOS_EXTRATO_NOVEMBRO.xlsx")
+    assert [(x.codigo, x.bruto) for x in novos] == [("AZOS-03112026", Decimal("43.83")), ("AZOS-27112026", Decimal("312.73"))]
+    assert not any(x.divergencias for x in novos)
+    # leitura antiga: tudo num extrato só com a última data
+    velho = Extrato("AZOS-27112026", "AZOS", novos[1].data, "EXTRATO AZOS", Decimal("356.56"), Decimal("0"), Decimal("356.56"),
+                    grupos=[g for x in novos for g in x.grupos], linhas=2)
+    db = next(app.dependency_overrides[get_db]())
+    eid = corretora["id"]
+    comissoes.gravar(db, eid, [velho], "AZOS_EXTRATO_NOVEMBRO.xlsx")
+    comissoes.gravar(db, eid, novos, "AZOS_EXTRATO_NOVEMBRO.xlsx")
+    exts = {x.codigo: x.bruto for x in db.scalars(select(ExtratoComissao).where(ExtratoComissao.seguradora == "AZOS"))}
+    assert exts == {"AZOS-03112026": Decimal("43.83"), "AZOS-27112026": Decimal("312.73")}
+    linhas = db.scalars(select(Comissao).where(Comissao.seguradora == "AZOS")).all()
+    assert sorted(c.bruta for c in linhas) == [Decimal("43.83"), Decimal("312.73")]

@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import Comissao, ExtratoComissao, Pendencia, PropostaFechamento
+from app.models import Comissao, ExtratoComissao, Pendencia, PropostaFechamento, Transacao
 from app.services import decisoes
 from app.services.fechamento import norm_seguradora
 from app.services.extratos_seguradoras import Extrato, parcela_texto
@@ -376,7 +376,11 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str,
     saida = []
     novas: list = []
     pendentes_div: list = []
-    for e in extratos:
+    # o que já existe vem primeiro: se a leitura antiga juntou pagamentos num extrato só (ex.: Azos do mês), ele é refeito
+    # antes de gravar os novos, senão as linhas antigas seriam tomadas como "já no sistema"
+    existentes = set(db.scalars(select(ExtratoComissao.codigo).where(ExtratoComissao.entidade_id == entidade_id,
+                                                                     ExtratoComissao.codigo.in_([e.codigo for e in extratos]))))
+    for e in sorted(extratos, key=lambda x: x.codigo not in existentes):
         r = ResultadoExtrato(arquivo, e.codigo, e.seguradora, e.data.isoformat(), e.bruto, e.iss, e.liquido, e.linhas,
                              divergencias=list(e.divergencias), avisos=list(e.avisos))
         saida.append(r)
@@ -399,8 +403,18 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str,
             # 1ª leitura da Unity usava o código do contrato como apólice; agora é o código do beneficiário (como na planilha)
             antes = set(db.scalars(select(Comissao.apolice).where(Comissao.extrato_id == ext.id)))
             linhas_mudaram = antes != {g.apolice for g in e.grupos if g.bruta}
+        conciliado_errado = (valor_mudou and ext.recebido_valor is not None
+                             and abs(ext.recebido_valor - e.liquido) > Decimal("0.05"))
         if (ext and ext.arquivo not in (None, "planilha") and n_ja
-                and ((valor_mudou and ext.recebido_valor is None) or linhas_mudaram)):
+                and ((valor_mudou and (ext.recebido_valor is None or conciliado_errado)) or linhas_mudaram)):
+            if conciliado_errado:
+                # a leitura antiga juntou pagamentos (ex.: Azos do mês num extrato só) e foi conciliada com o valor
+                # errado: desfaz a conciliação para casar de novo com o crédito certo
+                t = db.get(Transacao, ext.transacao_id) if ext.transacao_id else None
+                if t:
+                    t.conciliada = False
+                ext.recebido_valor = ext.recebido_em = ext.transacao_id = None
+                r.avisos.append(f"Conciliação do extrato {e.codigo} desfeita: o valor lido mudou; será conciliado de novo.")
             # extrato gravado por uma leitura antiga e errada (ex.: arquivo do mês lido como um dia só): refaz,
             # guardando o vínculo e o ramo que já estavam preenchidos
             for c in db.scalars(select(Comissao).where(Comissao.extrato_id == ext.id)):
