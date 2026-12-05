@@ -21,7 +21,7 @@ from app.services.comissoes import _sem_acento
 from app.services.fechamento import norm_seguradora
 
 log = logging.getLogger("finbpo.email")
-REVALIDAR_DIAS = 30  # nada encontrado: tenta de novo depois disso
+REVALIDAR_DIAS = 7  # consulta guardada vale 7 dias; depois busca de novo (chegam e-mails novos)
 
 # assunto da proposta → ramo (mesmos nomes do ramo detalhado)
 _RAMO_ASSUNTO = [
@@ -32,6 +32,14 @@ _RAMO_ASSUNTO = [
     (r"ODONTO", "Odonto"), (r"\bPME\b|ADESAO|SAUDE|\bPF\b", "Saúde"), (r"\bVIDA\b", "Vida"), (r"CONSORCIO", "Consórcio"),
     (r"VIAGEM", "Viagem"),
 ]
+
+
+def nome_para_busca(cliente: str) -> str:
+    """Tira prefixos do extrato ("(017) CA - ALEXANDRE ...") e números: só o nome do cliente vai para a busca."""
+    t = " ".join(_sem_acento(cliente or "").upper().split())
+    t = re.sub(r"^\(\d+\)\s*[A-Z]{1,3}\s*-\s*", "", t)
+    t = re.sub(r"[^A-Z ]", " ", t)
+    return " ".join(t.split())
 
 
 def produtor_do_remetente(remetente: str) -> str | None:
@@ -68,6 +76,27 @@ def vinculo(achados: list[dict], origens: dict[tuple, str], origem_fechamento: s
                 continue
         vistos.setdefault(v, a)
     return next(iter(vistos.items())) if len(vistos) == 1 else None
+
+
+def motivo(achados: list[dict], origens: dict[tuple, str], origem_fechamento: str | None = None) -> str:
+    """Por que o e-mail não resolveu sozinho (vai no texto da pergunta)."""
+    if not configurado():
+        return "Busca no e-mail não configurada."
+    if not achados:
+        return "Nenhum e-mail com o nome do cliente."
+    props = [a for a in achados if a.get("proposta")]
+    if not props:
+        return "Há e-mails com o nome, mas nenhum com PROPOSTA ou APÓLICE no assunto."
+    com_prod = [a for a in props if a.get("produtor")]
+    if not com_prod:
+        rem = sorted({a.get("remetente") or "?" for a in props})
+        return ("Proposta no e-mail, mas o remetente não está em EMAIL_PRODUTORES: " + ", ".join(rem[:3])
+                + ". Inclua no .env (endereço:PRODUTORA) para resolver sozinho.")
+    sem_org = sorted({a["parceiro"] for a in com_prod if a.get("parceiro") and not a.get("indicacao_propria")
+                      and not origens.get((a["produtor"], a["parceiro"].upper()))})
+    if sem_org and len(sem_org) == len({a.get("parceiro") for a in com_prod}):
+        return f"Parceiro {', '.join(sem_org)} citado no e-mail ainda não tem origem conhecida na BASE."
+    return "As propostas do e-mail indicam vínculos diferentes; escolha o certo."
 
 
 def configurado() -> bool:
@@ -133,7 +162,9 @@ def _buscar_imap(nome: str) -> list[dict]:
             except Exception:  # noqa: BLE001
                 data = None
             de = parseaddr(_txt(msg.get("From")))[1].lower()
-            saida.append({"assunto": assunto[:200], "data": data, "produtor": produtor_do_remetente(de), **extrair(assunto, _corpo(msg)),
+            prod = produtor_do_remetente(de)
+            saida.append({"assunto": assunto[:200], "data": data, "produtor": prod, "remetente": None if prod else de,
+                          **extrair(assunto, _corpo(msg)),
                           "seguradora": None, "_texto": _sem_acento(assunto + " " + _corpo(msg)).upper()})
     return saida
 
@@ -142,11 +173,13 @@ def consultar(db: Session, entidade_id: int, cliente: str, seguradora: str) -> l
     """Propostas/apólices do cliente no e-mail (do cache, se consultado há pouco)."""
     if not configurado() or not cliente:
         return []
-    nome = " ".join(_sem_acento(cliente).upper().split())
+    nome = nome_para_busca(cliente)
+    if not nome:
+        return []
     chave = f"{norm_seguradora(seguradora)}|{nome}"[:255]
     c = db.scalar(select(ConsultaEmail).where(ConsultaEmail.entidade_id == entidade_id, ConsultaEmail.chave == chave))
     agora = datetime.now(UTC)
-    if c and (c.resultado or (agora - c.consultado_em.replace(tzinfo=c.consultado_em.tzinfo or UTC)).days < REVALIDAR_DIAS):
+    if c and (agora - c.consultado_em.replace(tzinfo=c.consultado_em.tzinfo or UTC)).days < REVALIDAR_DIAS:
         return c.resultado or []
     try:
         achados = _buscar_imap(nome)

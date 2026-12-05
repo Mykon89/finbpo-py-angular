@@ -211,3 +211,41 @@ def test_lista_com_periodo_recebida_e_exportacao(client, corretora):
     assert client.get(f"{base}?data_de=2026-11-01").json() == []
     r = client.post(f"{base}/exportar", json={"ids": [l["id"] for l in linhas]})
     assert r.status_code == 200 and r.content[:2] == b"PK"
+
+
+def test_vinculo_solto_resolvido_pelo_email_e_motivo(client, corretora, monkeypatch):
+    import hashlib
+    from datetime import date
+    from decimal import Decimal
+
+    from sqlalchemy import select
+
+    from app.config import settings
+    from app.db import get_db
+    from app.main import app
+    from app.models import Comissao, Pendencia
+    from app.services import decisoes, email_busca
+
+    assert email_busca.nome_para_busca("(017) CA - FULANO DE TAL 2") == "FULANO DE TAL"
+    monkeypatch.setattr(settings, "email_busca_usuario", "x@exemplo.com")
+    monkeypatch.setattr(settings, "email_busca_senha", "x")
+    monkeypatch.setattr(settings, "email_origem_padrao", "KETTE")
+    respostas = {
+        "FULANO DE TAL": [{"assunto": "PROPOSTA AUTO", "data": "2026-11-01", "produtor": "GIOVANNA", "remetente": None,
+                           "ramo": "Automóvel", "parceiro": None, "indicacao_propria": False, "proposta": True, "_texto": "TOKIO"}],
+        "BELTRANO SOUZA": [{"assunto": "PROPOSTA AUTO", "data": "2026-11-01", "produtor": None, "remetente": "outra@exemplo.com",
+                            "ramo": "Automóvel", "parceiro": None, "indicacao_propria": False, "proposta": True, "_texto": "TOKIO"}],
+    }
+    monkeypatch.setattr(email_busca, "_buscar_imap", lambda nome: [dict(a) for a in respostas.get(nome, [])])
+    db = next(app.dependency_overrides[get_db]())
+    eid = corretora["id"]
+    hoje = date.today()
+    for nome in ("FULANO DE TAL", "BELTRANO SOUZA"):
+        db.add(Comissao(entidade_id=eid, data=hoje, seguradora="TOKIO", ramo="AUTO", cliente=nome, bruta=Decimal("100"),
+                        liquida=Decimal("91"), hash=hashlib.sha256(nome.encode()).hexdigest()))
+    db.commit()
+    assert decisoes.revisar_vinculos(db, eid) == 1
+    f = db.scalar(select(Comissao).where(Comissao.cliente == "FULANO DE TAL"))
+    assert (f.origem, f.produtor, f.parceiro) == ("KETTE", "GIOVANNA", None)
+    p = db.scalar(select(Pendencia).where(Pendencia.tipo == "vinculo", Pendencia.status == "aberta"))
+    assert "outra@exemplo.com" in p.descricao and "EMAIL_PRODUTORES" in p.descricao

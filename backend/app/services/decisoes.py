@@ -393,8 +393,39 @@ def revisar_vinculos(db: Session, entidade_id: int) -> int:
             p.status, p.resolvida_em = "resolvida", datetime.now(UTC)
             p.resposta = {"opcao": "email", "valores": {}, "sempre": True}
             fechadas += 1
+    fechadas += _vinculos_soltos(db, entidade_id)
     db.commit()
     return fechadas
+
+
+def _vinculos_soltos(db: Session, entidade_id: int, meses: int = 4) -> int:
+    """Comissões recentes sem origem/produtor/parceiro e sem pergunta aberta (pergunta descartada, extrato refeito,
+    linha da planilha): tenta pelo e-mail; o que não resolver vira pergunta."""
+    from app.services.comissoes import chave_vinculo
+
+    abertas = set(db.scalars(select(Pendencia.chave).where(Pendencia.entidade_id == entidade_id, Pendencia.tipo == "vinculo",
+                                                           Pendencia.status == "aberta")))
+    desde = date.today().replace(day=1) - timedelta(days=31 * (meses - 1))
+    grupos: dict[str, list[Comissao]] = defaultdict(list)
+    for c in db.scalars(select(Comissao).where(Comissao.entidade_id == entidade_id, Comissao.data >= desde, Comissao.bruta > 0,
+                                               Comissao.origem.is_(None), Comissao.produtor.is_(None), Comissao.parceiro.is_(None))):
+        k = chave_vinculo(c.seguradora, c.cliente or "", c.ramo)
+        if k not in abertas:
+            grupos[k].append(c)
+    resolvidas = 0
+    combos = combos_vinculo(db, entidade_id) if grupos else []
+    # os mais recentes primeiro; no máximo 30 por vez (cada um é uma busca no e-mail)
+    for k, cs in sorted(grupos.items(), key=lambda x: max(c.data for c in x[1]), reverse=True)[:30]:
+        r = regra(db, entidade_id, "vinculo", k)
+        if r:  # já respondido antes: aplica
+            for c in cs:
+                c.origem, c.produtor, c.parceiro = r.acao.get("origem"), r.acao.get("produtor"), r.acao.get("parceiro")
+            resolvidas += 1
+            continue
+        perguntar_vinculo(db, entidade_id, k, cs[0].cliente or "", cs[0].seguradora, [c.id for c in cs], combos)
+        db.flush()
+        resolvidas += all(c.origem for c in cs)
+    return resolvidas
 
 
 def _origem_no_fechamento(db, entidade_id: int, cliente: str) -> str | None:
@@ -445,8 +476,10 @@ def perguntar_vinculo(db, entidade_id: int, chave: str, cliente: str, seguradora
             par = _norm(next(iter(parceiros)))
             cand = [o["id"] for o, c in zip(opcoes, combos) if _norm(c[2] or "") == par]
             sugestao = cand[0] if len(cand) == 1 else None
+    por_que = email_busca.motivo(achados, origens, _origem_no_fechamento(db, entidade_id, cliente))
     perguntar(db, entidade_id, "vinculo", chave, f"Quem vendeu {cliente[:90]} ({seguradora})?",
-              f"Cliente não encontrado na BASE nem no FECHAMENTO.{nota} Responda uma vez e marque 'sempre' para os próximos extratos.",
+              f"Cliente não encontrado na BASE nem no FECHAMENTO.{nota} E-mail: {por_que} "
+              "Responda uma vez e marque 'sempre' para os próximos extratos.",
               {"ids": ids, "cliente": cliente, "seguradora": seguradora}, opcoes, sugestao)
 
 
