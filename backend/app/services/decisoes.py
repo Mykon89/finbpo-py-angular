@@ -611,11 +611,22 @@ def _resp_ramo(db, p, opcao, valores, sempre, uid):
     ramo = (valores.get("ramo") or "").strip().upper() if opcao == "OUTRO" else opcao
     if not ramo:
         raise HTTPException(422, "Informe o ramo")
-    for c in db.scalars(select(Comissao).where(Comissao.id.in_(p.contexto.get("ids", [])))):
+    from app.services.comissoes import _nome_chave, chave_ramo, nomes_batem
+    from app.services.fechamento import norm_seguradora
+
+    seg, cli = p.contexto.get("seguradora") or "", p.contexto.get("cliente") or ""
+    ids = set(p.contexto.get("ids", []))
+    # as outras linhas do mesmo cliente nessa seguradora ainda sem ramo (outra apólice, sem apólice, planilha) também
+    mesmas = [c for c in db.scalars(select(Comissao).where(Comissao.entidade_id == p.entidade_id, Comissao.ramo.in_(["?", ""])))
+              if norm_seguradora(c.seguradora) == norm_seguradora(seg) and nomes_batem(_nome_chave(c.cliente or ""), _nome_chave(cli))]
+    for c in [*db.scalars(select(Comissao).where(Comissao.id.in_(ids))), *(c for c in mesmas if c.id not in ids)]:
         c.ramo = ramo
         c.observacao = _sem_obs(c.observacao, "VERIFICAR RAMO")
     if sempre:
-        return aprender(db, p.entidade_id, "ramo", p.chave, f"{p.contexto.get('cliente')} ({p.contexto.get('seguradora')}) → {ramo}", {"ramo": ramo}, uid)
+        k_nome = chave_ramo(seg, None, cli)
+        if k_nome != p.chave:
+            aprender(db, p.entidade_id, "ramo", k_nome, f"{cli} ({seg}) → {ramo}", {"ramo": ramo}, uid)
+        return aprender(db, p.entidade_id, "ramo", p.chave, f"{cli} ({seg}) → {ramo}", {"ramo": ramo}, uid)
     return None
 
 
@@ -630,9 +641,14 @@ def _resp_ramo_detalhe(db, p, opcao, valores, sempre, uid):
         if auto:
             c.ramo = "AUTO"  # o extrato tinha vindo como RE, mas é automóvel
     # sempre aprende: a chave é a apólice, então as próximas parcelas dela saem com o mesmo ramo
-    r = aprender(db, p.entidade_id, "ramo_detalhe", p.chave,
-                 f"{p.contexto.get('cliente')} ({p.contexto.get('seguradora')}) → {det}", {"ramo_detalhe": det}, uid)
+    from app.services.comissoes import _nome_chave
+    from app.services.fechamento import norm_seguradora
+
     cod = p.contexto.get("ramo_codigo")
+    ck = f"{norm_seguradora(p.contexto.get('seguradora') or '')}|{_nome_chave(p.contexto.get('cliente') or '')}"
+    r = aprender(db, p.entidade_id, "ramo_detalhe", p.chave,
+                 f"{p.contexto.get('cliente')} ({p.contexto.get('seguradora')}) → {det}",
+                 {"ramo_detalhe": det, "cliente_chave": ck, "ramo_codigo": cod}, uid)
     if cod and valores.get("por_codigo"):
         # vale para todo esse código de ramo da seguradora (ex.: Porto 114 = Residencial)
         aprender(db, p.entidade_id, "ramo_codigo", f"{p.contexto.get('seguradora')}|{cod}",
@@ -641,6 +657,11 @@ def _resp_ramo_detalhe(db, p, opcao, valores, sempre, uid):
         from app.services import ramos
 
         ramos.detalhar(db, p.entidade_id, perguntar=False)  # aplica aos outros e fecha as perguntas do mesmo código
+    else:
+        db.flush()
+        from app.services import ramos
+
+        ramos.detalhar(db, p.entidade_id, perguntar=False)  # as outras linhas do mesmo cliente saem na hora
     return r
 
 

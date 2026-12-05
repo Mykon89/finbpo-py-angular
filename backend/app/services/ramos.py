@@ -73,9 +73,14 @@ def detalhar(db: Session, entidade_id: int, perguntar: bool = True) -> dict:
         n = nomear(p.ramo)
         if n:
             fech[p.seguradora].append(((p.ano, p.mes, p.linha), _nome_chave(p.cliente), _FAMILIA[n], n))
-    regras = {r.chave: r.acao.get("ramo_detalhe") for r in db.scalars(select(decisoes.RegraAprendida).where(
+    regras_lst = db.scalars(select(decisoes.RegraAprendida).where(
         decisoes.RegraAprendida.entidade_id == entidade_id, decisoes.RegraAprendida.tipo == "ramo_detalhe",
-        decisoes.RegraAprendida.ativa.is_(True)))}
+        decisoes.RegraAprendida.ativa.is_(True))).all()
+    regras = {r.chave: r.acao.get("ramo_detalhe") for r in regras_lst}
+    # a mesma resposta vale para as outras linhas do cliente nessa seguradora (umas vêm com apólice, outras sem —
+    # planilha x extrato), desde que o código do ramo não seja outro
+    por_cliente = {(r.acao.get("cliente_chave"), r.acao.get("ramo_codigo")): r.acao.get("ramo_detalhe")
+                   for r in regras_lst if r.acao.get("cliente_chave")}
     por_codigo = {r.chave: r.acao.get("ramo_detalhe") for r in db.scalars(select(decisoes.RegraAprendida).where(
         decisoes.RegraAprendida.entidade_id == entidade_id, decisoes.RegraAprendida.tipo == "ramo_codigo",
         decisoes.RegraAprendida.ativa.is_(True)))}
@@ -88,6 +93,12 @@ def detalhar(db: Session, entidade_id: int, perguntar: bool = True) -> dict:
         det = None
         if chave in regras:
             det, origem = regras[chave], "aprendido"
+        elif por_cliente and fam == "RE":
+            ck = f"{norm_seguradora(c.seguradora)}|{_nome_chave(c.cliente)}"
+            det = por_cliente.get((ck, c.ramo_codigo)) or por_cliente.get((ck, None))
+            if not det and not c.ramo_codigo:
+                det = next((v for (k, _), v in por_cliente.items() if k == ck), None)
+            origem = "aprendido"
         if not det and fam in ("RE", "AUTO"):
             seg, nome = norm_seguradora(c.seguradora), _nome_chave(c.cliente)
             k = (seg, nome, fam)

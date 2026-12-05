@@ -68,6 +68,12 @@ def test_detalha_pelo_fechamento_e_pergunta_o_resto(client, corretora):
     assert ramos.detalhar(db2, eid)["perguntas"] == 0
     db2.refresh(g)
     assert g.ramo_detalhe == "Empresarial"
+    # a mesma resposta vale para as linhas do cliente com outra apólice ou sem apólice (planilha x extrato)
+    h2 = _com(db2, eid, "EMPRESA SEM FECHAMENTO", "RE", "OUTRA-APOLICE", bruta="80")
+    db2.commit()
+    assert ramos.detalhar(db2, eid)["perguntas"] == 0
+    db2.refresh(h2)
+    assert h2.ramo_detalhe == "Empresarial"
 
     # o cliente entrou no FECHAMENTO depois da pergunta: ela se fecha sozinha
     db3 = _db()

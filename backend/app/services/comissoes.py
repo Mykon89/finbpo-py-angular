@@ -499,7 +499,8 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str,
                 if n - 1 in em_par:
                     parceiro = PARCEIRO_COCORRETAGEM
             if g.ramo == "?":
-                ra = decisoes.regra(db, entidade_id, "ramo", chave_ramo(e.seguradora, g.apolice, g.cliente))
+                ra = (decisoes.regra(db, entidade_id, "ramo", chave_ramo(e.seguradora, g.apolice, g.cliente))
+                      or decisoes.regra(db, entidade_id, "ramo", chave_ramo(e.seguradora, None, g.cliente)))  # mesmo cliente, outra apólice
                 if ra:
                     g.ramo = ra.acao["ramo"]
             if g.ramo == "?" and g.ramo_padrao:
