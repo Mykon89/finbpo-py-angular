@@ -78,8 +78,32 @@ def _motivo(db: Session, p: Pendencia, vinculadas: set[int]) -> str | None:
     return None
 
 
+def reler(db: Session, entidade_id: int) -> int:
+    """Extratos com diferença em aberto são relidos do arquivo guardado com o leitor atual: se um leitor foi
+    corrigido depois da importação, o extrato se refaz sozinho e a pergunta sai da Central. Devolve quantos refez."""
+    from app.cripto import decifrar_bytes
+    from app.services import comissoes, extratos_seguradoras
+
+    codigos = set(db.scalars(select(Pendencia.chave).where(Pendencia.entidade_id == entidade_id, Pendencia.tipo == "divergencia",
+                                                           Pendencia.status == "aberta")))
+    feitos = 0
+    for ext in db.scalars(select(ExtratoComissao).where(ExtratoComissao.entidade_id == entidade_id,
+                                                        ExtratoComissao.codigo.in_(codigos),
+                                                        ExtratoComissao.conteudo.is_not(None))).all() if codigos else []:
+        try:
+            lidos = [e for e in extratos_seguradoras.ler(decifrar_bytes(ext.conteudo), ext.arquivo or "") if e.codigo == ext.codigo]
+        except Exception:  # noqa: BLE001 - arquivo que o leitor atual não abre continua como estava
+            continue
+        if lidos and not lidos[0].divergencias:
+            comissoes.gravar(db, entidade_id, lidos, ext.arquivo or "")
+            feitos += 1
+    db.commit()
+    return feitos
+
+
 def revalidar(db: Session, entidade_id: int) -> int:
     """Fecha as perguntas abertas que já não fazem sentido. Devolve quantas fechou."""
+    reler(db, entidade_id)
     vinculadas = set(db.scalars(select(ExtratoComissao.transacao_id).where(ExtratoComissao.transacao_id.is_not(None))))
     fechadas = 0
     for p in db.scalars(select(Pendencia).where(Pendencia.entidade_id == entidade_id, Pendencia.status == "aberta")).all():

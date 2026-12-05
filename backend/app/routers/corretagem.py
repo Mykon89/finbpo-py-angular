@@ -94,8 +94,9 @@ async def importar_extratos(arquivos: list[UploadFile], entidade: EntidadeDep, d
     saida: list[ExtratoImportado] = []
     for arq in arquivos:
         nome = arq.filename or "arquivo"
+        dados = await arq.read()
         try:
-            lidos = extratos_seguradoras.ler(await arq.read(), nome)
+            lidos = extratos_seguradoras.ler(dados, nome)
         except Exception as e:  # noqa: BLE001 - arquivo corrompido/desconhecido não pode derrubar os outros
             if not isinstance(e, ValueError):
                 e = ValueError(f"{nome}: não consegui abrir o arquivo — {extratos_seguradoras.dica_formato(nome)}")
@@ -104,7 +105,7 @@ async def importar_extratos(arquivos: list[UploadFile], entidade: EntidadeDep, d
             saida.append(ExtratoImportado(arquivo=nome, erro=("ignorado por regra aprendida" if ignorado else
                                                              f"{e} · virou pergunta na Central de decisões")))
             continue
-        saida += [ExtratoImportado(**asdict(r)) for r in comissoes.gravar(db, entidade.id, lidos, nome)]
+        saida += [ExtratoImportado(**asdict(r)) for r in comissoes.gravar(db, entidade.id, lidos, nome, dados)]
     previsao.classificar_novos(db, entidade.id)
     ramos.detalhar(db, entidade.id)
     from app.services import decisoes

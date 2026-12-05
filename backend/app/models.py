@@ -3,6 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    LargeBinary,
     event,
     JSON,
     Date,
@@ -354,6 +355,7 @@ class ExtratoComissao(Base):
     liquido: Mapped[Decimal] = mapped_column(Dinheiro, default=Decimal("0"))
     debitos: Mapped[Decimal] = mapped_column(Dinheiro, default=Decimal("0"))
     arquivo: Mapped[str | None] = mapped_column(String(255))
+    conteudo: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)  # arquivo original cifrado (para reler)
     importado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     recebido_valor: Mapped[Decimal | None] = mapped_column(Dinheiro)
     recebido_em: Mapped[date | None] = mapped_column(Date)

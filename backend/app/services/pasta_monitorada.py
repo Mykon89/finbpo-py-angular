@@ -88,7 +88,7 @@ def varrer(db: Session, pasta: str | None = None) -> list[ArquivoMonitorado]:
         except Exception as e:  # noqa: BLE001 - arquivo corrompido não pode parar a varredura
             reg.situacao, reg.mensagem = "erro", f"{type(e).__name__}: {e}"
         else:
-            res = comissoes.gravar(db, eid, lidos, arq.name)
+            res = comissoes.gravar(db, eid, lidos, arq.name, conteudo)
             reg.extratos = ", ".join(r.codigo for r in res)[:255]
             if all(r.ja_importado for r in res):
                 reg.situacao = "ja_importado"

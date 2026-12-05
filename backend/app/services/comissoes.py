@@ -362,7 +362,10 @@ def _completar_extrato(db: Session, entidade_id: int, ext, e, r) -> None:
         r.avisos.append(f"{n_sem} linha(s) do arquivo não estão no sistema (R$ {sem:,.2f}): confira a planilha.")
 
 
-def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str) -> list[ResultadoExtrato]:
+def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str, conteudo: bytes | None = None) -> list[ResultadoExtrato]:
+    from app.cripto import cifrar_bytes
+
+    guardado = cifrar_bytes(conteudo) if conteudo else None
     vinc = Vinculos(db, entidade_id)
     fech = Fechamento(db, entidade_id)
     saida = []
@@ -405,8 +408,14 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str)
                             f"{len([g for g in e.grupos if g.bruta])} linhas, mesmo total).")
         if ext and not e.divergencias:  # a leitura agora bate: a pergunta de diferença aberta sai da Central
             decisoes.fechar_pergunta(db, entidade_id, "divergencia", ext.codigo)
+        if ext and guardado and ext.arquivo != "planilha":
+            ext.conteudo = guardado  # guarda o arquivo para reler sozinho quando um leitor for corrigido
         if ext and db.scalar(select(Comissao.id).where(Comissao.extrato_id == ext.id).limit(1)):
             r.ja_importado = True
+            if ext.recebido_valor is None and not e.divergencias and (ext.bruto, ext.iss, ext.liquido) != (e.bruto, e.iss, e.liquido):
+                # leitor corrigido (ex.: Mapfre líquida - ISS): o cabeçalho do extrato acompanha
+                r.avisos.append(f"Extrato {e.codigo} atualizado: líquido R$ {ext.liquido:,.2f} → R$ {e.liquido:,.2f}.")
+                ext.bruto, ext.iss, ext.liquido, ext.debitos = e.bruto, e.iss, e.liquido, e.debitos
             _completar_codigos(db, ext.id, e)  # reimportar preenche o código do ramo de quem veio antes dele existir
             if e.documento:
                 ext.documento = e.documento[:160]
@@ -431,6 +440,8 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str)
             db.add(ext)
         ext.documento, ext.bruto, ext.iss, ext.liquido, ext.debitos = e.documento or None, e.bruto, e.iss, e.liquido, e.debitos
         ext.arquivo = arquivo[:255]
+        if guardado:
+            ext.conteudo = guardado
         db.flush()
         grupos = consolidar(e.grupos)
         # negativo e positivo da mesma apólice/parcela no mesmo extrato = cocorretagem (regra do script)

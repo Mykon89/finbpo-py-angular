@@ -494,3 +494,35 @@ def test_mapfre_debitos_dentro_da_bruta_e_iss_descontado():
     e = ler_mapfre(t)[0]
     assert e.divergencias == [] and e.liquido == Decimal("145.00")  # banco recebe bruta - ISS
     assert not any("DÉBITOS" in a for a in e.avisos)
+
+
+def test_leitor_corrigido_reler_sozinho_e_reimportar_atualiza_liquido(client, corretora, monkeypatch):
+    from decimal import Decimal
+
+    from sqlalchemy import select
+
+    from app.db import get_db
+    from app.main import app
+    from app.models import Comissao, ExtratoComissao, Pendencia
+    from app.services import comissoes, extratos_seguradoras as es
+    from app.services.revalidar import revalidar
+
+    db = next(app.dependency_overrides[get_db]())
+    eid = corretora["id"]
+    (e,) = es.ler_tokio(TOKIO_PDF_TXT, "TOKIO_EXTRATO_30-11-2026.pdf")
+    (velho,) = es.ler_tokio(TOKIO_PDF_TXT.replace("GANHO EXTRA", "123 456"), "TOKIO_EXTRATO_30-11-2026.pdf")
+    # importado com o leitor antigo (com diferença), guardando o arquivo
+    comissoes.gravar(db, eid, [velho], "TOKIO_EXTRATO_30-11-2026.pdf", b"%PDF arquivo de teste")
+    ext = db.scalar(select(ExtratoComissao).where(ExtratoComissao.codigo == e.codigo))
+    assert ext.conteudo and b"arquivo de teste" not in ext.conteudo  # guardado cifrado
+    # leitor corrigido: o "Verificar agora" relê o arquivo guardado, sem o usuário reimportar
+    monkeypatch.setattr(es, "ler", lambda dados, nome: [e] if dados == b"%PDF arquivo de teste" else [])
+    revalidar(db, eid)
+    soma = sum(c.bruta for c in db.scalars(select(Comissao).where(Comissao.extrato_id == ext.id)))
+    assert soma == Decimal("172.83")
+    assert not db.scalar(select(Pendencia).where(Pendencia.tipo == "divergencia", Pendencia.status == "aberta"))
+    # reimportar com o leitor corrigido também atualiza o líquido do extrato (ex.: Mapfre - ISS)
+    e.liquido = Decimal("160.00")
+    r = comissoes.gravar(db, eid, [e], "TOKIO_EXTRATO_30-11-2026.pdf")[0]
+    db.refresh(ext)
+    assert ext.liquido == Decimal("160.00") and any("atualizado" in a for a in r.avisos)
