@@ -7,6 +7,7 @@ A chave vem de DADOS_CHAVE (base64, 64 bytes) ou é derivada do SECRET_KEY — n
 
 import base64
 import os
+import zlib
 from functools import lru_cache
 
 from cryptography.hazmat.primitives import hashes
@@ -69,14 +70,13 @@ def mascarar_cpf(v: str | None) -> str | None:
     return f"***.{v[3:6]}.{v[6:9]}-**"
 
 
-def cifrar_bytes(dado: bytes) -> bytes:
-    """Arquivo original (extrato) guardado cifrado: tem nome e CPF de clientes."""
+def cifrar_texto(texto: str) -> bytes:
+    """Texto do extrato guardado compactado e cifrado (tem nome e CPF de clientes)."""
     nonce = os.urandom(16)
-    return b"c1" + nonce + _c().encrypt(dado, [nonce])
+    return b"z1" + nonce + _c().encrypt(zlib.compress(texto.encode(), 9), [nonce])
 
 
-def decifrar_bytes(dado: bytes | None) -> bytes | None:
-    if not dado or not dado.startswith(b"c1"):
-        return dado
-    nonce = dado[2:18]
-    return _c().decrypt(dado[18:], [nonce])
+def decifrar_texto(dado: bytes | None) -> str | None:
+    if not dado or not dado.startswith(b"z1"):
+        return None
+    return zlib.decompress(_c().decrypt(dado[18:], [dado[2:18]])).decode()

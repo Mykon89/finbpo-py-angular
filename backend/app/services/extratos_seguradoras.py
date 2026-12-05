@@ -1703,13 +1703,36 @@ def dica_formato(nome_arquivo: str) -> str:
     return f"{f['seguradora']}: o esperado é {esperado} (ex.: {f['exemplos'][0]}); o conteúdo não bateu com o modelo conhecido"
 
 
-def ler(conteudo: bytes, nome_arquivo: str = "") -> list[Extrato]:
+def texto_do_arquivo(conteudo: bytes) -> str:
+    """Texto que os leitores usam (PDF/planilha/CSV/TXT viram texto)."""
     if conteudo[:4] == b"%PDF":
-        texto = texto_de_pdf(conteudo)
-    elif conteudo[:2] == b"PK":
-        texto = texto_de_planilha(conteudo)
-    else:
-        texto = decodificar(conteudo)
+        return texto_de_pdf(conteudo)
+    if conteudo[:2] == b"PK":
+        return texto_de_planilha(conteudo)
+    return decodificar(conteudo)
+
+
+MD_INICIO, MD_FIM = "<!-- texto lido do arquivo -->\n````text\n", "\n````\n"
+
+
+def para_md(texto: str, nome_arquivo: str, extratos: list[Extrato]) -> str:
+    """Cópia leve e legível do extrato (o que o sistema leu), para reler e consultar depois."""
+    linhas = [f"# {nome_arquivo}", ""]
+    for e in extratos:
+        linhas.append(f"- **{e.codigo}** · {e.seguradora} · {e.data:%d/%m/%Y} · bruto {_brl(e.bruto)} · "
+                      f"ISS {_brl(e.iss)} · líquido {_brl(e.liquido)} · {e.linhas} linha(s)")
+    return "\n".join(linhas) + "\n\n" + MD_INICIO + texto + MD_FIM
+
+
+def texto_do_md(md: str) -> str:
+    return md.split(MD_INICIO, 1)[1].rsplit(MD_FIM, 1)[0]
+
+
+def ler(conteudo: bytes, nome_arquivo: str = "") -> list[Extrato]:
+    return ler_texto(texto_do_arquivo(conteudo), nome_arquivo)
+
+
+def ler_texto(texto: str, nome_arquivo: str = "") -> list[Extrato]:
     inicio = texto.lstrip("\ufeff \t\r\n")[:300]
     if re.match(r"Data Pagamento;Fatura;", inicio, re.I):
         return ler_bradesco(texto)

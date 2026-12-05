@@ -170,6 +170,16 @@ const iso = (d: Date) => d.toISOString().slice(0, 10);
           (ngModelChange)="busca.set($event)"
       /></label>
       <button type="button" class="botao" (click)="exportar()">Exportar .xlsx</button>
+      @if (ext()) {
+        <button
+          type="button"
+          class="botao"
+          (click)="baixarMd()"
+          title="Texto que o sistema leu do arquivo"
+        >
+          Ver arquivo {{ ext() }} (.md)
+        </button>
+      }
     </div>
 
     <section class="grade-kpi">
@@ -575,6 +585,26 @@ export class Extratos {
         a.click();
         URL.revokeObjectURL(url);
       });
+  }
+
+  baixarMd() {
+    const eid = this.ent.id();
+    const codigo = this.ext();
+    if (!eid || !codigo) return;
+    this.api.extratoMd(eid, codigo).subscribe({
+      next: (b) => {
+        const url = URL.createObjectURL(b);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${codigo}.md`;
+        a.click();
+        URL.revokeObjectURL(url);
+      },
+      error: () =>
+        alert(
+          'Arquivo deste extrato não guardado (importado antes desta versão: reimporte para guardar).',
+        ),
+    });
   }
 
   importarExtratos(ev: Event) {

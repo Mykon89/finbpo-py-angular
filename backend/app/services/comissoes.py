@@ -362,10 +362,15 @@ def _completar_extrato(db: Session, entidade_id: int, ext, e, r) -> None:
         r.avisos.append(f"{n_sem} linha(s) do arquivo não estão no sistema (R$ {sem:,.2f}): confira a planilha.")
 
 
-def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str, conteudo: bytes | None = None) -> list[ResultadoExtrato]:
-    from app.cripto import cifrar_bytes
+def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str, conteudo: bytes | str | None = None) -> list[ResultadoExtrato]:
+    """`conteudo`: o arquivo (ou o texto já lido) — guardado como .md leve e cifrado, para reler e consultar depois."""
+    from app.cripto import cifrar_texto
+    from app.services.extratos_seguradoras import para_md, texto_do_arquivo
 
-    guardado = cifrar_bytes(conteudo) if conteudo else None
+    guardado = None
+    if conteudo:
+        texto = conteudo if isinstance(conteudo, str) else texto_do_arquivo(conteudo)
+        guardado = cifrar_texto(para_md(texto, arquivo, extratos))
     vinc = Vinculos(db, entidade_id)
     fech = Fechamento(db, entidade_id)
     saida = []

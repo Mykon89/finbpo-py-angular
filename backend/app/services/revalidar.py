@@ -81,7 +81,7 @@ def _motivo(db: Session, p: Pendencia, vinculadas: set[int]) -> str | None:
 def reler(db: Session, entidade_id: int) -> int:
     """Extratos com diferença em aberto são relidos do arquivo guardado com o leitor atual: se um leitor foi
     corrigido depois da importação, o extrato se refaz sozinho e a pergunta sai da Central. Devolve quantos refez."""
-    from app.cripto import decifrar_bytes
+    from app.cripto import decifrar_texto
     from app.services import comissoes, extratos_seguradoras
 
     codigos = set(db.scalars(select(Pendencia.chave).where(Pendencia.entidade_id == entidade_id, Pendencia.tipo == "divergencia",
@@ -91,11 +91,12 @@ def reler(db: Session, entidade_id: int) -> int:
                                                         ExtratoComissao.codigo.in_(codigos),
                                                         ExtratoComissao.conteudo.is_not(None))).all() if codigos else []:
         try:
-            lidos = [e for e in extratos_seguradoras.ler(decifrar_bytes(ext.conteudo), ext.arquivo or "") if e.codigo == ext.codigo]
+            texto = extratos_seguradoras.texto_do_md(decifrar_texto(ext.conteudo))
+            lidos = [e for e in extratos_seguradoras.ler_texto(texto, ext.arquivo or "") if e.codigo == ext.codigo]
         except Exception:  # noqa: BLE001 - arquivo que o leitor atual não abre continua como estava
             continue
         if lidos and not lidos[0].divergencias:
-            comissoes.gravar(db, entidade_id, lidos, ext.arquivo or "")
+            comissoes.gravar(db, entidade_id, lidos, ext.arquivo or "", texto)
             feitos += 1
     db.commit()
     return feitos

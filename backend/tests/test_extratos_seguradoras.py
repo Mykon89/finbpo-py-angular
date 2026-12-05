@@ -512,11 +512,13 @@ def test_leitor_corrigido_reler_sozinho_e_reimportar_atualiza_liquido(client, co
     (e,) = es.ler_tokio(TOKIO_PDF_TXT, "TOKIO_EXTRATO_30-11-2026.pdf")
     (velho,) = es.ler_tokio(TOKIO_PDF_TXT.replace("GANHO EXTRA", "123 456"), "TOKIO_EXTRATO_30-11-2026.pdf")
     # importado com o leitor antigo (com diferença), guardando o arquivo
-    comissoes.gravar(db, eid, [velho], "TOKIO_EXTRATO_30-11-2026.pdf", b"%PDF arquivo de teste")
+    comissoes.gravar(db, eid, [velho], "TOKIO_EXTRATO_30-11-2026.pdf", TOKIO_PDF_TXT)
     ext = db.scalar(select(ExtratoComissao).where(ExtratoComissao.codigo == e.codigo))
-    assert ext.conteudo and b"arquivo de teste" not in ext.conteudo  # guardado cifrado
-    # leitor corrigido: o "Verificar agora" relê o arquivo guardado, sem o usuário reimportar
-    monkeypatch.setattr(es, "ler", lambda dados, nome: [e] if dados == b"%PDF arquivo de teste" else [])
+    assert ext.conteudo and b"BELTRANO" not in ext.conteudo and len(ext.conteudo) < len(TOKIO_PDF_TXT)  # leve e cifrado
+    md = client.get(f"/api/entidades/{eid}/extratos-comissao/md", params={"codigo": e.codigo})
+    assert md.status_code == 200 and md.text.startswith("# TOKIO_EXTRATO_30-11-2026.pdf") and "BELTRANO SOUZA" in md.text
+    # leitor corrigido: o "Verificar agora" relê o texto guardado, sem o usuário reimportar
+    monkeypatch.setattr(es, "ler_texto", lambda texto, nome: [e] if "BELTRANO" in texto else [])
     revalidar(db, eid)
     soma = sum(c.bruta for c in db.scalars(select(Comissao).where(Comissao.extrato_id == ext.id)))
     assert soma == Decimal("172.83")

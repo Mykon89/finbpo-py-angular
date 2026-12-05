@@ -370,6 +370,21 @@ def comparativo(entidade: EntidadeDep, db: DB, mes: str):
     )
 
 
+@router.get("/extratos-comissao/md")
+def extrato_md(codigo: str, entidade: EntidadeDep, db: DB):
+    """Cópia .md do extrato (o texto que o sistema leu do arquivo), para consulta."""
+    from fastapi.responses import Response
+
+    from app.cripto import decifrar_texto
+
+    ext = db.scalar(select(ExtratoComissao).where(ExtratoComissao.entidade_id == entidade.id, ExtratoComissao.codigo == codigo))
+    md = decifrar_texto(ext.conteudo) if ext else None
+    if not md:
+        raise HTTPException(404, "Arquivo deste extrato não guardado (importado antes desta versão: reimporte para guardar).")
+    return Response(md, media_type="text/markdown; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{codigo}.md"'})
+
+
 @router.get("/extratos-comissao", response_model=list[ExtratoComissaoLer])
 def listar_extratos(entidade: EntidadeDep, db: DB, mes: str | None = None, situacao: str | None = None,
                     seguradora: str | None = None, data_de: date | None = None, data_ate: date | None = None):

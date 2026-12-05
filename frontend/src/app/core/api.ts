@@ -314,6 +314,12 @@ export class Api {
       { responseType: 'blob' },
     );
   }
+  extratoMd(eid: number, codigo: string) {
+    return this.http.get(`${this.e(eid)}/extratos-comissao/md`, {
+      params: { codigo },
+      responseType: 'blob',
+    });
+  }
   formatosExtratos(eid: number) {
     return this.http.get<FormatoExtrato[]>(`${this.e(eid)}/extratos-comissao/formatos`);
   }
