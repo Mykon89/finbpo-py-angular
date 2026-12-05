@@ -291,6 +291,8 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
             bruto = f"{t.contraparte_nome or ''} {t.descricao} {t.complemento or ''}"
             texto = _norm(bruto)
             seg = seguradora_no_texto(bruto, por_seg)
+            if seg is None and _PALAVRAS_SEGURADORA.search(texto):  # "MAPFRE SEGUROS…" sem extrato importado ainda
+                seg = seguradora_no_texto(bruto, SEGURADORAS_CONHECIDAS)
             if seg is not None:
                 _fechar_pergunta_pagador(db, entidade_id, chave, seg)
             if seg is None:
