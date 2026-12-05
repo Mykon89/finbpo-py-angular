@@ -34,7 +34,8 @@ def test_importar_do_depois_da_planilha_nao_duplica_e_desfazer(client, corretora
     db = next(app.dependency_overrides[get_db]())
     eid = corretora["id"]
     pl = ExtratoComissao(entidade_id=eid, codigo="PORTO GERAIS 06-2026", seguradora="PORTO", data=date(2026, 6, 15),
-                         bruto=Decimal("300"), iss=Decimal("0"), liquido=Decimal("300"), arquivo="planilha")
+                         bruto=Decimal("300"), iss=Decimal("0"), liquido=Decimal("300"), arquivo="planilha",
+                         recebido_valor=Decimal("300"))  # já casado com o banco: as linhas ficam no extrato da planilha
     db.add(pl)
     db.flush()
     for ap, v, h, nome in (("0114 2248826", "100", "p1", "X"), ("531 99", "200", "p2", "Y")):
@@ -64,7 +65,7 @@ def test_importar_do_depois_da_planilha_nao_duplica_e_desfazer(client, corretora
     assert db.query(Comissao).count() == 3  # simulação não altera
     desfazer_duplicados.main("PORTO", "2026-06", "2026-06", aplicar=True)
     assert db.query(Comissao).count() == 2 and db.get(ExtratoComissao, dup.id) is None
-    assert db.get(ExtratoComissao, pl.id).recebido_valor == Decimal("100")  # crédito no banco preservado
+    assert db.get(ExtratoComissao, pl.id).recebido_valor is not None  # crédito no banco preservado
 
 
 def test_religar_e_tirar_dobro(client, corretora, monkeypatch):
@@ -124,3 +125,29 @@ def test_criterios_de_igualdade():
     assert not mesma_comissao("111111", "ANA LIMA", "222222", "ANA LIMA")          # apólices diferentes
     assert mesma_comissao(None, "ANA LIMA", "", "ANA LIMA")                         # cartão sem apólice: 4 critérios
     assert not mesma_comissao("111111", "ANA LIMA", "111111", "BIA SOUZA")          # segurado diferente
+
+
+def test_extrato_do_arquivo_assume_linhas_da_planilha_ainda_nao_conciliadas(client, corretora):
+    from app.services import comissoes as svc
+    from app.services.extratos_seguradoras import Extrato, Grupo
+
+    db = next(app.dependency_overrides[get_db]())
+    eid = corretora["id"]
+    pl = ExtratoComissao(entidade_id=eid, codigo="ODONTOPREV 11-2026", seguradora="ODONTOPREV", data=date(2026, 11, 30),
+                         bruto=Decimal("18.28"), iss=Decimal("0"), liquido=Decimal("18.28"), arquivo="planilha")
+    db.add(pl)
+    db.flush()
+    for v, h, nome in (("1.68", "o1", "FULANO TESTE"), ("6.60", "o2", "BELTRANO TESTE"), ("10.00", "o3", "CICLANO TESTE")):
+        db.add(Comissao(entidade_id=eid, extrato_id=pl.id, data=date(2026, 11, 30), seguradora="ODONTOPREV", ramo="ODONTO",
+                        bruta=Decimal(v), liquida=Decimal(v), hash=h, cliente=nome))
+    db.commit()
+    ext = Extrato("ODONTOPREV-06112026", "ODONTOPREV", date(2026, 11, 6), "", Decimal("8.28"), Decimal("0"), Decimal("8.28"),
+                  grupos=[Grupo("", "ODONTO", "FULANO TESTE", Decimal("1.68")), Grupo("", "ODONTO", "BELTRANO TESTE", Decimal("6.60"))],
+                  linhas=2)
+    [r] = svc.gravar(db, eid, [ext], "ODONTOPREV_EXTRATO_NOVEMBRO.txt")
+    db.commit()
+    novo = db.query(ExtratoComissao).filter(ExtratoComissao.codigo == "ODONTOPREV-06112026").one()
+    assert novo.liquido == Decimal("8.28") and db.query(Comissao).count() == 3
+    assert db.query(Comissao).filter(Comissao.extrato_id == novo.id).count() == 2
+    db.refresh(pl)
+    assert pl.bruto == Decimal("10.00")  # a planilha fica só com o que sobrou

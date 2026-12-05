@@ -314,7 +314,7 @@ def gemeas(db: Session, entidade_id: int, seguradora: str, data, itens: list[tup
         *([Comissao.extrato_id.is_distinct_from(excluir_extrato)] if excluir_extrato else []))).all()
         if norm_seguradora(c.seguradora) == seg]
     livres: dict[Decimal, list] = defaultdict(list)
-    for c in cand:
+    for c in sorted(cand, key=lambda c: abs((c.data - data).days)):  # a mais próxima da data do extrato primeiro
         livres[c.bruta].append(c)
 
     saida = []
@@ -452,6 +452,31 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str,
                         if g.ramo == "AUTO" and c.ramo in ("RE", "?"):
                             c.ramo = "AUTO"
                 r.ja_importado = True
+                velhos = [db.get(ExtratoComissao, i) for i in {c.extrato_id for c in pares if c and c.extrato_id}]
+                if all(x.arquivo == "planilha" and x.recebido_valor is None for x in velhos):
+                    # a planilha juntou essas linhas num lançamento dela (ou deixou soltas) e ainda não casou com o banco:
+                    # o extrato do arquivo passa a existir de verdade, para conciliar com o crédito do dia
+                    ext = ExtratoComissao(entidade_id=entidade_id, codigo=e.codigo, seguradora=e.seguradora, data=e.data,
+                                          documento=e.documento or None, bruto=e.bruto, iss=e.iss, liquido=e.liquido,
+                                          debitos=e.debitos, arquivo=arquivo[:255], conteudo=guardado)
+                    db.add(ext)
+                    db.flush()
+                    for c in pares:
+                        if c is not None:
+                            c.extrato_id = ext.id
+                    db.flush()
+                    for x in velhos:
+                        resto = db.scalars(select(Comissao).where(Comissao.extrato_id == x.id)).all()
+                        if not resto:
+                            db.delete(x)
+                        else:
+                            x.bruto = sum((c.bruta for c in resto), Decimal("0"))
+                            x.iss = sum((c.imposto or Decimal("0") for c in resto), Decimal("0"))
+                            x.liquido = sum((c.liquida for c in resto), Decimal("0"))
+                    _completar_extrato(db, entidade_id, ext, e, r)
+                    r.avisos.append("Linhas que já estavam na planilha ligadas a este extrato (para conciliar com o banco).")
+                    r.resumo = f"já estava na planilha: {sum(1 for x in pares if x)} linha(s) ligadas ao extrato {e.codigo}"
+                    continue
                 r.avisos.append("Extrato já estava no sistema (planilha): só completei o código do ramo.")
                 r.resumo = f"já estava na planilha: código do ramo completado em {sum(1 for x in pares if x)} linha(s)"
                 continue
