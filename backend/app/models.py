@@ -3,6 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    event,
     JSON,
     Date,
     DateTime,
@@ -646,3 +647,12 @@ class ConsultaEmail(Base):
     chave: Mapped[str] = mapped_column(String(255))  # SEGURADORA|NOME
     resultado: Mapped[list] = mapped_column(JSON, default=list)
     consultado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+@event.listens_for(Comissao, "before_insert")
+@event.listens_for(Comissao, "before_update")
+def _vinculo_valido(_mapper, _conn, c: "Comissao") -> None:
+    """Toda gravação de comissão segue as regras de origem/produtor/parceiro."""
+    from app.services.comissoes import normalizar_vinculo
+
+    c.origem, c.produtor, c.parceiro = normalizar_vinculo(c.origem, c.produtor, c.parceiro)

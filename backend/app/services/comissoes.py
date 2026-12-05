@@ -92,6 +92,35 @@ def produtor_valido(p: str | None) -> str | None:
     return p.upper() if PRODUTORES_VALIDOS.match(p) else None
 
 
+ORIGENS = ("KETTE", "ISADORA", "ATUALPREV")
+
+
+def normalizar_vinculo(origem: str | None, produtor: str | None, parceiro: str | None) -> tuple:
+    """Regras do vínculo da comissão: origem só KETTE, ISADORA ou ATUALPREV.
+
+    ISADORA → nunca tem produtor nem parceiro. Produtor/parceiro → origem KETTE. Produtor "KETTE" = sem produtor.
+    Origem com nome de produtora (indicação dela) → KETTE, com ela em produtor e parceiro. ATUALPREV segue a base.
+    """
+    o = _sem_acento((origem or "").strip()).upper() or None
+    pr = (produtor or "").strip().upper() or None
+    pa = (parceiro or "").strip().upper() or None
+    if o and re.fullmatch(r"ATUAL\s*PREV", o):
+        o = "ATUALPREV"
+    pr = None if pr in ORIGENS else pr
+    pa = None if pa in ORIGENS else pa
+    if o == "ISADORA":
+        return o, None, None
+    if o == "ATUALPREV":
+        return o, pr, pa
+    if o and o != "KETTE":
+        if produtor_valido(o):
+            pr, pa = pr or produtor_valido(o), pa or produtor_valido(o)
+        o = "KETTE"
+    if not o and (pr or pa):
+        o = "KETTE"
+    return o, pr, pa
+
+
 @dataclass
 class _Hist:
     data: object
@@ -163,14 +192,7 @@ class Fechamento:
     def __init__(self, db: Session, entidade_id: int):
         self.por_seg: dict[str, list[_Fech]] = {}
         for p in db.scalars(select(PropostaFechamento).where(PropostaFechamento.entidade_id == entidade_id)):
-            orig, prod, parc = p.origem, p.produtor, p.parceiro
-            if orig and not re.fullmatch(r"KETTE|ISADORA|ATUAL\s*PREV", orig):
-                # origem fora de Kette/Isadora/AtualPrev = Kette; se for produtora e não há parceiro, ela indicou
-                if not parc and produtor_valido(orig):
-                    parc = produtor_valido(orig)
-                orig = "KETTE"
-            if orig and re.fullmatch(r"ATUAL\s*PREV", orig):
-                orig = "ATUALPREV"
+            orig, prod, parc = normalizar_vinculo(p.origem, p.produtor, p.parceiro)
             self.por_seg.setdefault(p.seguradora, []).append(
                 _Fech((p.ano, p.mes, p.linha), _nome_chave(p.cliente), cat_ramo(p.ramo), _sem_acento(p.tipo or "").upper(),
                       (orig, prod, parc), f"FECHAMENTO {p.aba} linha {p.linha}")

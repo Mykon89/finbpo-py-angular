@@ -372,7 +372,9 @@ class _Manter(Exception):
 def combos_vinculo(db, entidade_id: int) -> list[tuple]:
     linhas = db.execute(select(Comissao.origem, Comissao.produtor, Comissao.parceiro).where(
         Comissao.entidade_id == entidade_id, Comissao.origem.is_not(None))).all()
-    return [c for c, _ in Counter(tuple(l) for l in linhas).most_common(5)]
+    from app.services.comissoes import normalizar_vinculo
+
+    return [c for c, _ in Counter(normalizar_vinculo(*l) for l in linhas).most_common(5)]
 
 
 def revisar_vinculos(db: Session, entidade_id: int) -> int:
@@ -419,7 +421,7 @@ def _vinculos_soltos(db: Session, entidade_id: int, meses: int = 4) -> int:
         r = regra(db, entidade_id, "vinculo", k)
         if r:  # já respondido antes: aplica
             for c in cs:
-                c.origem, c.produtor, c.parceiro = r.acao.get("origem"), r.acao.get("produtor"), r.acao.get("parceiro")
+                c.origem, c.produtor, c.parceiro = r.acao.get("origem"), r.acao.get("produtor"), r.acao.get("parceiro")  # normalizado ao gravar
             resolvidas += 1
             continue
         perguntar_vinculo(db, entidade_id, k, cs[0].cliente or "", cs[0].seguradora, [c.id for c in cs], combos)
@@ -488,8 +490,13 @@ def _resp_vinculo(db, p, opcao, valores, sempre, uid):
         o, pr, pa = (x or None for x in opcao[2:].split("|"))
     else:
         o, pr, pa = ((valores.get(k) or "").strip().upper() or None for k in ("origem", "produtor", "parceiro"))
+    from app.services.comissoes import ORIGENS, normalizar_vinculo
+
     if not o:
         raise HTTPException(422, "Informe pelo menos a origem")
+    o, pr, pa = normalizar_vinculo(o, pr, pa)
+    if o not in ORIGENS:
+        raise HTTPException(422, "Origem só pode ser KETTE, ISADORA ou ATUALPREV")
     for c in db.scalars(select(Comissao).where(Comissao.id.in_(p.contexto.get("ids", [])))):
         c.origem, c.produtor, c.parceiro = o, pr, pa
         c.observacao = _sem_obs(c.observacao, "VERIFICAR: SEM VÍNCULO")

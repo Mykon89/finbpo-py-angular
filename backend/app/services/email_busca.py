@@ -42,38 +42,52 @@ def nome_para_busca(cliente: str) -> str:
     return " ".join(t.split())
 
 
+def _da_lista(lista: str, remetente: str | None) -> str | None:
+    for par in lista.split(","):
+        end, _, nome = par.partition(":")
+        if end.strip().lower() and end.strip().lower() == (remetente or "").lower() and nome.strip():
+            return nome.strip().upper()
+    return None
+
+
 def produtor_do_remetente(remetente: str) -> str | None:
     """EMAIL_PRODUTORES: e-mail que mandou a proposta → produtora (só o endereço vai para o .env, não para o código)."""
-    for par in settings.email_produtores.split(","):
-        end, _, prod = par.partition(":")
-        if end.strip().lower() and end.strip().lower() == (remetente or "").lower() and prod.strip():
-            return prod.strip().upper()
-    return None
+    return _da_lista(settings.email_produtores, remetente)
+
+
+def parceiro_do_remetente(remetente: str | None) -> str | None:
+    """EMAIL_PARCEIROS: e-mail mandado pelo próprio parceiro → parceiro (sem produtor)."""
+    return _da_lista(settings.email_parceiros, remetente)
 
 
 def vinculo(achados: list[dict], origens: dict[tuple, str], origem_fechamento: str | None = None) -> tuple[tuple, dict] | None:
     """(origem, produtor, parceiro) que as propostas do e-mail indicam, se for um só; senão None.
 
-    INDICAÇÃO MINHA → tudo é da produtora. PARCEIRO - X → parceiro X e a origem mais usada com essa produtora e esse
-    parceiro. Sem parceiro no e-mail → origem do FECHAMENTO (se o cliente estiver lá), senão EMAIL_ORIGEM_PADRAO (KETTE).
+    Origem é sempre KETTE. E-mail do parceiro (EMAIL_PARCEIROS) → só parceiro, sem produtor. E-mail da produtora:
+    INDICAÇÃO MINHA → ela em produtor e parceiro; PARCEIRO - X → parceiro X; sem parceiro → parceiro em branco.
+    Cliente ISADORA no FECHAMENTO → só ISADORA; ATUALPREV no FECHAMENTO → origem ATUALPREV.
     """
+    base = (origem_fechamento or "").strip().upper().replace(" ", "")
     vistos = {}
     for a in achados:
-        prod = a.get("produtor")
-        if not prod or not a.get("proposta"):
+        if not a.get("proposta"):
             continue
-        if a.get("indicacao_propria"):
-            v = (prod, prod, prod)
+        par_rem = parceiro_do_remetente(a.get("remetente"))
+        prod = a.get("produtor")
+        if par_rem:
+            v = ("KETTE", None, par_rem)
+        elif not prod:
+            continue
+        elif a.get("indicacao_propria"):
+            v = ("KETTE", prod, prod)
         elif a.get("parceiro"):
-            par = a["parceiro"].upper()
-            org = origens.get((prod, par))
-            if not org:
-                continue
-            v = (org, prod, par)
+            v = ("KETTE", prod, a["parceiro"].upper())
         else:
-            v = ((origem_fechamento or settings.email_origem_padrao or "").upper() or None, prod, None)
-            if not v[0]:
-                continue
+            v = ("KETTE", prod, None)
+        if base == "ISADORA":
+            v = ("ISADORA", None, None)
+        elif base == "ATUALPREV":
+            v = ("ATUALPREV", *v[1:])
         vistos.setdefault(v, a)
     return next(iter(vistos.items())) if len(vistos) == 1 else None
 
@@ -87,15 +101,12 @@ def motivo(achados: list[dict], origens: dict[tuple, str], origem_fechamento: st
     props = [a for a in achados if a.get("proposta")]
     if not props:
         return "Há e-mails com o nome, mas nenhum com PROPOSTA ou APÓLICE no assunto."
-    com_prod = [a for a in props if a.get("produtor")]
-    if not com_prod:
+    conhecidos = [a for a in props if a.get("produtor") or parceiro_do_remetente(a.get("remetente"))]
+    if not conhecidos:
         rem = sorted({a.get("remetente") or "?" for a in props})
-        return ("Proposta no e-mail, mas o remetente não está em EMAIL_PRODUTORES: " + ", ".join(rem[:3])
-                + ". Inclua no .env (endereço:PRODUTORA) para resolver sozinho.")
-    sem_org = sorted({a["parceiro"] for a in com_prod if a.get("parceiro") and not a.get("indicacao_propria")
-                      and not origens.get((a["produtor"], a["parceiro"].upper()))})
-    if sem_org and len(sem_org) == len({a.get("parceiro") for a in com_prod}):
-        return f"Parceiro {', '.join(sem_org)} citado no e-mail ainda não tem origem conhecida na BASE."
+        return ("Proposta no e-mail, mas o remetente não está em EMAIL_PRODUTORES nem em EMAIL_PARCEIROS: "
+                + ", ".join(rem[:3]) + ". Inclua no .env (endereço:NOME) — funcionária em EMAIL_PRODUTORES, "
+                "parceiro em EMAIL_PARCEIROS — para resolver sozinho.")
     return "As propostas do e-mail indicam vínculos diferentes; escolha o certo."
 
 

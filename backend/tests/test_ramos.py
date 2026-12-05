@@ -159,12 +159,12 @@ def test_vinculo_pelo_email(client, corretora, monkeypatch):
     db.commit()
     db.refresh(a)
     db.refresh(b)
-    assert (a.origem, a.produtor, a.parceiro) == ("FABIANA", "FABIANA", "FABIANA")  # indicação minha: tudo dela
+    assert (a.origem, a.produtor, a.parceiro) == ("KETTE", "FABIANA", "FABIANA")  # indicação minha: origem Kette, ela em produtor e parceiro
     assert (b.origem, b.produtor, b.parceiro) == ("KETTE", "GIOVANNA", "TRUST")
 
     # e-mail sem parceiro: origem do FECHAMENTO; sem FECHAMENTO, KETTE
     assert email_busca.vinculo([{"produtor": "GIOVANNA", "proposta": True, "parceiro": None, "indicacao_propria": False}],
-                               {}, "ISADORA")[0] == ("ISADORA", "GIOVANNA", None)
+                               {}, "ISADORA")[0] == ("ISADORA", None, None)  # Isadora: nunca produtor nem parceiro
     assert email_busca.vinculo([{"produtor": "FABIANA", "proposta": True, "parceiro": None, "indicacao_propria": False}],
                                {}, None)[0] == ("KETTE", "FABIANA", None)
     assert db.scalar(select(Pendencia).where(Pendencia.tipo == "vinculo")) is None
@@ -249,3 +249,30 @@ def test_vinculo_solto_resolvido_pelo_email_e_motivo(client, corretora, monkeypa
     assert (f.origem, f.produtor, f.parceiro) == ("KETTE", "GIOVANNA", None)
     p = db.scalar(select(Pendencia).where(Pendencia.tipo == "vinculo", Pendencia.status == "aberta"))
     assert "outra@exemplo.com" in p.descricao and "EMAIL_PRODUTORES" in p.descricao
+
+
+def test_regras_de_vinculo():
+    from app.services.comissoes import normalizar_vinculo as n
+
+    assert n("ISADORA", "GIOVANNA", "FULANO") == ("ISADORA", None, None)
+    assert n("Kette", "KETTE", "FULANO") == ("KETTE", None, "FULANO")
+    assert n(None, "GIOVANNA", None) == ("KETTE", "GIOVANNA", None)
+    assert n("FABIANA", None, None) == ("KETTE", "FABIANA", "FABIANA")
+    assert n("Atual Prev", "GIOVANNA", None) == ("ATUALPREV", "GIOVANNA", None)
+    assert n(None, None, None) == (None, None, None)
+
+
+def test_email_do_parceiro_sem_produtor(monkeypatch):
+    from app.config import settings
+    from app.services import email_busca
+
+    monkeypatch.setattr(settings, "email_parceiros", "parc@exemplo.com:PARCEIRO TESTE")
+    monkeypatch.setattr(settings, "email_busca_usuario", "x@exemplo.com")
+    monkeypatch.setattr(settings, "email_busca_senha", "x")
+    a = {"proposta": True, "produtor": None, "remetente": "parc@exemplo.com", "indicacao_propria": True, "parceiro": None}
+    assert email_busca.vinculo([a], {})[0] == ("KETTE", None, "PARCEIRO TESTE")
+    b = {"proposta": True, "produtor": "GIOVANNA", "remetente": None, "indicacao_propria": True, "parceiro": None}
+    assert email_busca.vinculo([b], {})[0] == ("KETTE", "GIOVANNA", "GIOVANNA")
+    assert email_busca.vinculo([b], {}, "ISADORA")[0] == ("ISADORA", None, None)
+    c = {"proposta": True, "produtor": None, "remetente": "x@exemplo.com"}
+    assert "EMAIL_PARCEIROS" in email_busca.motivo([c], {})

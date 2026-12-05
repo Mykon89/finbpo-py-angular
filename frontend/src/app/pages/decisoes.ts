@@ -384,7 +384,7 @@ export class Decisoes {
   rotuloCampo(c: string) {
     return (
       {
-        origem: 'Origem (ex.: KETTE)',
+        origem: 'Origem (KETTE, ISADORA ou ATUALPREV)',
         produtor: 'Produtora',
         parceiro: 'Parceiro',
         ramo: 'Ramo',

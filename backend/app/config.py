@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     email_busca_meses: int = 18
     # quem mandou a proposta = produtora (ex.: "vendas@corretora.com.br:FABIANA,auto@corretora.com.br:GIOVANNA")
     email_produtores: str = ""
+    email_parceiros: str = ""  # endereço:PARCEIRO — e-mails mandados pelo próprio parceiro (sem produtor)
     email_origem_padrao: str = "KETTE"  # origem quando o e-mail não cita parceiro e o cliente não está no FECHAMENTO
     smtp_remetente: str = ""
     alertas_destinatarios: str = ""  # e-mails separados por vírgula
