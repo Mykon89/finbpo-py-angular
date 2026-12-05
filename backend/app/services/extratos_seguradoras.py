@@ -1468,6 +1468,167 @@ def texto_de_pdf(conteudo: bytes) -> str:
         return "\n".join((p.extract_text() or "") for p in leitor.pages)
 
 
+# ---------------------------------------------------------------- Youse (CSV ,) — no banco aparece como CAIXA
+def ler_youse(texto: str, arquivo: str = "") -> list[Extrato]:
+    """Uma linha por parcela (comissão antecipada de todas as parcelas). Débito = estorno.
+    A data do pagamento vem do nome do arquivo (YOUSE_EXTRATO_18-11-2026.csv)."""
+    import csv
+    import io
+
+    linhas = list(csv.reader(io.StringIO(texto.lstrip("\ufeff").replace("\r", ""))))
+    hd = [_sem_acento(x).upper().strip() for x in linhas[0]]
+
+    def col(*nomes):
+        for n in nomes:
+            for i, h in enumerate(hd):
+                if h.startswith(n):
+                    return i
+        raise ValueError(f"Youse: coluna {nomes[0]} não encontrada")
+
+    c_ap, c_seg, c_par, c_dt = col("NUMERO DA APOLICE"), col("NOME DO SEGURADO"), col("NUMERO DA PARCELA"), col("DATA DE PAGAMENTO")
+    c_op, c_val, c_iss = col("OPERACAO"), col("VALOR DA COMISSAO"), col("ALIQUOTA ISS")
+    grupos: dict[tuple, Grupo] = {}
+    soma = iss = Z
+    qtd, datas = 0, []
+    for r in linhas[1:]:
+        if len(r) <= c_val or not r[c_ap].strip():
+            continue
+        v = _ponto(r[c_val])
+        debito = "DEBITO" in _sem_acento(r[c_op]).upper()
+        if debito and v > 0:
+            v = -v
+        g = grupos.setdefault((r[c_ap].strip(), debito), Grupo(r[c_ap].strip(), "?", " ".join(r[c_seg].split()).upper(), ramo_padrao="AUTO"))
+        g.bruta += v
+        p = _int(r[c_par])
+        if p:
+            g.parcelas.append(p)
+        if debito:
+            g.obs = "ESTORNO (débito Youse)"
+        soma += v
+        iss += v * _ponto(r[c_iss] or "0") / 100
+        qtd += 1
+        try:
+            datas.append(_dmy(r[c_dt].strip()))
+        except (ValueError, IndexError):
+            pass
+    for g in grupos.values():
+        g.parcela_fixa = _parcela_intervalo(g)
+    md = re.search(r"(\d{2})[-_.](\d{2})[-_.](\d{4})", arquivo)
+    avisos = []
+    if md:
+        dt = _dmy("/".join(md.groups()))
+    elif datas:
+        dt = max(datas)
+        avisos.append("Youse: data do pagamento não está no nome do arquivo; usei a última data de parcela")
+    else:
+        raise ValueError("Youse: não achei a data no nome do arquivo (ex.: YOUSE_EXTRATO_18-11-2026.csv)")
+    iss = iss.quantize(Decimal("0.01"))
+    lote = min(k[0] for k in grupos)[-6:] if grupos else "0"  # dois arquivos no mesmo dia: códigos diferentes
+    e = Extrato(f"YOUSE-{dt:%d%m%Y}-{lote}", "YOUSE", dt, f"{len({k[0] for k in grupos})} apólice(s)", soma, iss, soma - iss,
+                grupos=list(grupos.values()), avisos=avisos, linhas=qtd)
+    if not qtd:
+        e.divergencias.append("Youse: nenhuma linha de comissão no arquivo")
+    return [e]
+
+
+# ---------------------------------------------------------------- Unity Saúde (CSV ; do FacPlan) — uma linha por beneficiário
+def _sem_documento(t: str) -> str:
+    """Tira CPF/CNPJ do nome do contrato (LGPD: não guardar documento em observação)."""
+    return " ".join(re.sub(r"[\d./-]{6,}", " ", t or "").split())
+
+
+def ler_unity(texto: str, arquivo: str = "") -> list[Extrato]:
+    """Relatório de Comissões Geradas exportado em CSV. Data do pagamento no nome do arquivo (UNITY_EXTRATO_19-11-2026.csv)."""
+    linhas = [l.split(";") for l in texto.lstrip("\ufeff").replace("\r", "").split("\n") if l.strip()]
+    hd = [_sem_acento(x).upper().strip() for x in linhas[0]]
+
+    def col(n):
+        if n not in hd:
+            raise ValueError(f"Unity: coluna {n} não encontrada")
+        return hd.index(n)
+
+    c_emp, c_nome_emp, c_ben, c_par = col("CODIGO DA EMPRESA"), col("NOME DA EMPRESA"), col("BENEFICIARIO"), col("PARC.")
+    c_tipo, c_val, c_pg = col("TIPO"), col("VALOR"), col("DT. PAGTO")
+    grupos: list[Grupo] = []
+    soma, datas = Z, []
+    for r in linhas[1:]:
+        if len(r) <= c_val or not r[c_ben].strip():
+            continue
+        v = _br(r[c_val])
+        estorno = _sem_acento(r[c_tipo]).upper().startswith("EST")
+        if estorno and v > 0:
+            v = -v
+        ben = re.sub(r"^\s*[\d-]+\s+", "", r[c_ben]).strip()
+        parc = (re.match(r"\s*(\d+)", r[c_par]) or [None, ""])[1]
+        g = Grupo(r[c_emp].strip(), "SAUDE", " ".join(ben.split()).upper(), bruta=v, parcela_fixa=parc or None,
+                  obs=("ESTORNO · " if estorno else "") + _sem_documento(r[c_nome_emp])[:80])
+        grupos.append(g)
+        soma += v
+        try:
+            datas.append(_dmy(r[c_pg].strip()))
+        except (ValueError, IndexError):
+            pass
+    md = re.search(r"(\d{2})[-_.](\d{2})[-_.](\d{4})", arquivo)
+    avisos = []
+    if md:
+        dt = _dmy("/".join(md.groups()))
+    elif datas:
+        dt = max(datas)
+        avisos.append("Unity: data do pagamento não está no nome do arquivo; usei a última data de pagamento dos boletos")
+    else:
+        raise ValueError("Unity: não achei a data no nome do arquivo (ex.: UNITY_EXTRATO_19-11-2026.csv)")
+    mes = (re.search(r"(\d{4})/(\d{2})", linhas[1][hd.index("MES")]) if "MES" in hd and len(linhas) > 1 else None)
+    doc = f"Comissões geradas {mes.group(2)}/{mes.group(1)}" if mes else ""
+    e = Extrato(f"UNITY-{dt:%d%m%Y}", "UNITY", dt, doc, soma, Z, soma, grupos=grupos, avisos=avisos, linhas=len(grupos))
+    if not grupos:
+        e.divergencias.append("Unity: nenhuma linha de comissão no arquivo")
+    return [e]
+
+
+# ---------------------------------------------------------------- CNU (XLSX) — comissão vitalícia por contrato e competência
+def ler_cnu(texto: str, arquivo: str = "") -> list[Extrato]:
+    """Colunas Contrato, Rubrica, Competência, Tipo de comissão, Quantidade, Valor. Titular e dependentes do mesmo
+    contrato e competência viram uma linha. Data do pagamento no nome do arquivo (CNU_EXTRATO_27-11-2026.xlsx)."""
+    linhas = [l.split("\t") for l in texto.replace("\r", "").split("\n") if l.strip()]
+    hd = [_sem_acento(x).upper().strip() for x in linhas[0]]
+
+    def col(n):
+        i = next((i for i, h in enumerate(hd) if h.startswith(n)), None)
+        if i is None:
+            raise ValueError(f"CNU: coluna {n} não encontrada")
+        return i
+
+    c_con, c_rub, c_comp, c_tipo, c_val = col("CONTRATO"), col("RUBRICA"), col("COMPETENCIA"), col("TIPO DE COMISSAO"), col("VALOR")
+    grupos: dict[tuple, Grupo] = {}
+    soma, qtd = Z, 0
+    for r in linhas[1:]:
+        if len(r) <= c_val or not r[c_con].strip():
+            continue
+        v = _ponto(r[c_val]) if re.fullmatch(r"-?\d+(\.\d+)?", r[c_val].strip()) else _br(r[c_val])
+        nome = " ".join(r[c_con].split()).upper()
+        comp = r[c_comp].strip()
+        chave = (nome, comp)
+        g = grupos.get(chave)
+        if not g:
+            g = grupos[chave] = Grupo("", "SAUDE", nome, parcela_fixa=f"venc. {comp}"[:40], obs=r[c_tipo].strip().title())
+            g._quem = set()
+        g.bruta += v
+        g._quem.add("dependente(s)" if "DEPEND" in _sem_acento(r[c_rub]).upper() else "titular")
+        soma += v
+        qtd += 1
+    md = re.search(r"(\d{2})[-_.](\d{2})[-_.](\d{4})", arquivo)
+    if not md:
+        raise ValueError("CNU: não achei a data no nome do arquivo (ex.: CNU_EXTRATO_27-11-2026.xlsx)")
+    dt = _dmy("/".join(md.groups()))
+    for g in grupos.values():
+        g.obs = f"{g.obs} · {' + '.join(sorted(g._quem, reverse=True))}"[:120]
+    e = Extrato(f"CNU-{dt:%d%m%Y}", "CNU", dt, f"{len({k[0] for k in grupos})} contrato(s)", soma, Z, soma,
+                grupos=sorted(grupos.values(), key=lambda g: (g.cliente, g.parcela_fixa or "")), linhas=qtd)
+    if not qtd:
+        e.divergencias.append("CNU: nenhuma linha de comissão no arquivo")
+    return [e]
+
+
 # Formatos aceitos (mostrados na tela de importação e nas mensagens de erro).
 # nomes: como reconhecer a seguradora pelo nome do arquivo; exemplos: nomes que já funcionam.
 FORMATOS: list[dict] = [
@@ -1496,6 +1657,13 @@ FORMATOS: list[dict] = [
      "obs": "Planilha do mês: um extrato por data de pagamento"},
     {"seguradora": "Yelum", "nomes": ["YELUM", "YELLUM", "LIBERTY", "ALIRO"], "arquivos": ["CSV"],
      "exemplos": ["YELUM_EXTRATO_09-11-2026.csv"], "obs": ""},
+    {"seguradora": "Youse", "nomes": ["YOUSE"], "arquivos": ["CSV"],
+     "exemplos": ["YOUSE_EXTRATO_18-11-2026.csv", "YOUSE_EXTRATO_18-11-2026_2.csv"],
+     "obs": "Data do pagamento no nome do arquivo; pode haver mais de um arquivo no dia. No banco aparece como CAIXA"},
+    {"seguradora": "Unity Saúde", "nomes": ["UNITY"], "arquivos": ["CSV"], "exemplos": ["UNITY_EXTRATO_19-11-2026.csv"],
+     "obs": "Use o CSV (não o PDF) do Relatório de Comissões Geradas; data do pagamento no nome do arquivo"},
+    {"seguradora": "CNU", "nomes": ["CNU"], "arquivos": ["XLSX"], "exemplos": ["CNU_EXTRATO_27-11-2026.xlsx"],
+     "obs": "Comissão vitalícia por contrato e competência; data do pagamento no nome do arquivo"},
     {"seguradora": "MAG", "nomes": ["MAG"], "arquivos": ["CSV"], "exemplos": ["MAG_EXTRATO_30-10-2026.csv"], "obs": ""},
     {"seguradora": "Allianz", "nomes": ["ALLIANZ"], "arquivos": ["PDF"], "exemplos": ["ALLIANZ_EXTRATO_03-11-2026.pdf"], "obs": ""},
     {"seguradora": "AKAD", "nomes": ["AKAD"], "arquivos": ["PDF"], "exemplos": ["AKAD_EXTRATO_04-11-2026.pdf"],
@@ -1545,6 +1713,12 @@ def ler(conteudo: bytes, nome_arquivo: str = "") -> list[Extrato]:
         return ler_bradesco(texto)
     if inicio.startswith("NCO_CPF_CGC;") and "NSE_TOT_COMISSAO" in texto:
         return ler_odontoprev(texto)
+    if re.match(r"N.mero da ap.lice,Nome da Corretora,Nome do segurado,", inicio, re.I) and re.search(r"Valor da comiss", inicio, re.I):
+        return ler_youse(texto, nome_arquivo)
+    if re.match(r"Contrato\tRubrica\tCompet.ncia\tTipo de comiss", inicio, re.I):
+        return ler_cnu(texto, nome_arquivo)
+    if re.match(r"Vendedor;Supervisor;CPF/CNPJ;", inicio, re.I) and re.search(r"Benefici.rio;M.s;", inicio, re.I):
+        return ler_unity(texto, nome_arquivo)
     if re.match(r"CPF/CNPJ do Produtor;C.digo do produtor;Tipo de cliente;", inicio, re.I):
         return ler_mag(texto, nome_arquivo)
     if re.search(r"^Nome do Segurado\tCPF do Segurado\t", texto, re.M) and re.search(r"Comiss.o Bruta", texto, re.I):

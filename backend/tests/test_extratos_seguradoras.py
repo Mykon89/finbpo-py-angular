@@ -352,3 +352,65 @@ def test_verificar_descarta_arquivo_com_mensagem_antiga(client, corretora):
     db.commit()
     r = client.post(f"/api/entidades/{corretora['id']}/pendencias/verificar").json()
     assert r["arquivos_antigos"] == 1 and r["abertas_antes"] - r["abertas_depois"] >= 1
+
+
+def test_youse_csv():
+    from datetime import date
+    from decimal import Decimal
+
+    from app.services import extratos_seguradoras as es
+
+    cab = ("Numero da apólice,Nome da Corretora,Nome do segurado,Numero da parcela,Data de pagamento da parcela,Operação,"
+           "Premio Liquido mensal,Valor da comissão,Aliquota ISS,CNPJ do Tomador\n")
+    linhas = [f"5000000000001,CORRETORA X,FULANO DE TAL,{p:04d},21/10/2026,Crédito,100.00,20.00,4.11,00.000.000/0001-00"
+              for p in range(1, 25)]
+    linhas += ["5000000000002,CORRETORA X,BELTRANA SOUZA,0001,21/10/2026,Débito,50.00,-10.00,4.11,00.000.000/0001-00"]
+    (e,) = es.ler((cab + "\n".join(linhas) + "\n").encode(), "YOUSE_EXTRATO_18-11-2026_1.csv")
+    assert e.codigo == "YOUSE-18112026-000001" and e.data == date(2026, 11, 18) and e.seguradora == "YOUSE"
+    assert e.bruto == Decimal("470.00") and e.iss == Decimal("19.32") and e.liquido == Decimal("450.68")
+    g = {x.cliente: x for x in e.grupos}
+    assert g["FULANO DE TAL"].parcela_txt == "1 a 24" and g["BELTRANA SOUZA"].bruta == Decimal("-10.00")
+    assert es.formato_do_nome("YOUSE_EXTRATO_18-11-2026_2.csv")["seguradora"] == "Youse"
+
+
+def test_unity_csv():
+    from decimal import Decimal
+
+    from app.services import extratos_seguradoras as es
+
+    cab = ("Vendedor;Supervisor;CPF/CNPJ;Cid. Atual;Nome p/ Depósito;Banco;Ag.;Conta;Código da Empresa;Nome da Empresa;"
+           "Cod. Alternat.;Beneficiário;Mês;A;Parc.;Dt. Incl.;Dt. Canc.;Dt. Venc.;Dt. Pagto;Bol;Tipo;Vlr. Bol;Valor;Val. Pg;Devedor;Comissão\r\n")
+    l1 = ("(1) CORRETORA X;(1) CORRETORA X;00.000.000/0001-00;;;001 Banco;1;2;211;FULANO DE TAL 12345678901; FULANO;"
+          "000001-1 FULANO DE TAL;2026/10-1;;28 / P;15/07/2024;;15/10/2026;09/10/2026;1;Prov.;471,4;11,79;0;11,79;Comissão(%): 2,50\r\n")
+    l2 = l1.replace("000001-1 FULANO DE TAL", "000002-2 CICLANA DE TAL").replace("Prov.", "Est.")
+    (e,) = es.ler((cab + l1 + l2).encode(), "UNITY_EXTRATO_19-11-2026.csv")
+    assert e.codigo == "UNITY-19112026" and e.seguradora == "UNITY" and e.bruto == Decimal("0.00") and e.linhas == 2
+    g = {x.cliente: x for x in e.grupos}
+    assert g["FULANO DE TAL"].bruta == Decimal("11.79") and g["FULANO DE TAL"].parcela_txt == "28"
+    assert g["CICLANA DE TAL"].bruta == Decimal("-11.79") and "12345678901" not in g["FULANO DE TAL"].obs
+    assert "envie o arquivo .CSV" in es.dica_formato("UNITY_EXTRATO_19-11-2026.pdf")
+
+
+def test_cnu_xlsx_e_gravacao(client, corretora):
+    import io
+    from decimal import Decimal
+
+    import openpyxl
+
+    from app.services import extratos_seguradoras as es
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Contrato", "Rubrica", "Competência", "Tipo de comissão", "Quantidade de Comissoes", "Valor"])
+    ws.append(["EMPRESA X", "Mensalidade Titular Fx Etaria", "06/10/2026", "VITALICIO", 1, 17.48])
+    ws.append(["EMPRESA X", "Mensalidade Dependente Fx Etaria", "06/10/2026", "VITALICIO", 1, 11.43])
+    ws.append(["FULANO DE TAL", "Mensalidade Titular Fx Etaria", "04/09/2026", "VITALICIO", 2, 130.66])
+    buf = io.BytesIO()
+    wb.save(buf)
+    (e,) = es.ler(buf.getvalue(), "CNU_EXTRATO_27-11-2026.xlsx")
+    assert e.codigo == "CNU-27112026" and e.bruto == Decimal("159.57") and len(e.grupos) == 2
+    g = {x.cliente: x for x in e.grupos}
+    assert g["EMPRESA X"].bruta == Decimal("28.91") and "titular + dependente(s)" in g["EMPRESA X"].obs
+    r = client.post(f"/api/entidades/{corretora['id']}/extratos-comissao/importar",
+                    files=[("arquivos", ("CNU_EXTRATO_27-11-2026.xlsx", buf.getvalue(), "application/octet-stream"))]).json()
+    assert r[0].get("gravadas") == 2, r
