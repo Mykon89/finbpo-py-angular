@@ -443,7 +443,17 @@ const iso = (d: Date) => d.toISOString().slice(0, 10);
       max-width: 220px;
     }
     .obs {
-      max-width: 160px;
+      max-width: 120px;
+    }
+    .tabela tbody td {
+      max-width: 120px;
+    }
+    .tabela tbody td.cliente {
+      max-width: 180px;
+    }
+    .tabela tbody td:last-child {
+      max-width: none;
+      overflow: visible;
     }
     .pos {
       color: #15803d;

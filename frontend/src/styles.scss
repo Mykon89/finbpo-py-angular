@@ -157,6 +157,18 @@ th {
   color: var(--texto-sutil);
   background: var(--fundo-sutil);
 }
+/* tabelas de dados em linha única: o texto que não cabe é cortado com "…" e aparece inteiro no tooltip (app.ts) */
+tbody td:not([colspan]):not(:has(input, select, textarea)) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 260px;
+}
+tbody td:not([colspan]) > div,
+tbody td:not([colspan]) > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 td.num,
 th.num {
   text-align: right;
