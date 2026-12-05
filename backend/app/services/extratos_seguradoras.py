@@ -1662,7 +1662,7 @@ FORMATOS: list[dict] = [
     {"seguradora": "Tokio Marine", "nomes": ["TOKIO"], "arquivos": ["XLSX", "PDF"],
      "exemplos": ["TOKIO_EXTRATO_16-11-2026.xlsx"], "obs": "No XLSX a data vem do nome do arquivo (DD-MM-AAAA)"},
     {"seguradora": "Suhai", "nomes": ["SUHAI"], "arquivos": ["XLSX", "PDF"], "exemplos": ["SUHAI_EXTRATO_03-11-2026.xlsx"], "obs": ""},
-    {"seguradora": "Azos", "nomes": ["AZOS"], "arquivos": ["XLSX"], "exemplos": ["AZOS_EXTRATO_03-11-2026.xlsx"], "obs": ""},
+    {"seguradora": "Azos", "nomes": ["AZOS"], "arquivos": ["XLSX"], "exemplos": ["AZOS_EXTRATO_03-11-2026.xlsx", "AZOS_EXTRATO_NOVEMBRO.xlsx"], "obs": "Pode ser o mês inteiro: um extrato por data de pagamento da comissão"},
     {"seguradora": "Petlove", "nomes": ["PETLOVE"], "arquivos": ["XLSX"], "exemplos": ["PETLOVE_EXTRATO_15-10-2026.xlsx"], "obs": ""},
     {"seguradora": "Zurich", "nomes": ["ZURICH"], "arquivos": ["XLSX"], "exemplos": ["ZURICH_EXTRATO_09-2026.xlsx"],
      "obs": "Planilha do mês: um extrato por data de pagamento"},

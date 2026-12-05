@@ -84,7 +84,12 @@ async def importar_planilha(arquivo: UploadFile, entidade: EntidadeDep, db: DB):
 @router.get("/extratos-comissao/formatos")
 def formatos_extratos(entidade: EntidadeDep):
     """Formatos de arquivo aceitos por seguradora (tela de importação)."""
-    return [{k: f[k] for k in ("seguradora", "arquivos", "exemplos", "obs")} for f in extratos_seguradoras.FORMATOS]
+    import unicodedata
+
+    def chave(f):  # ordem alfabética sem acento (SulAmérica junto de Suhai/Sura)
+        return unicodedata.normalize("NFD", f["seguradora"]).encode("ascii", "ignore").decode().lower()
+
+    return [{k: f[k] for k in ("seguradora", "arquivos", "exemplos", "obs")} for f in sorted(extratos_seguradoras.FORMATOS, key=chave)]
 
 
 @router.post("/extratos-comissao/importar", response_model=list[ExtratoImportado])
