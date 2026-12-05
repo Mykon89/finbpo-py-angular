@@ -255,3 +255,29 @@ def test_credito_cnu_pelo_cnpj_sem_perguntar_pagador(client, corretora):
     r = decisoes.conciliar_receber(db, eid)  # extrato chegou: concilia pelo CNPJ
     assert r["conciliados"] == 1
 
+
+
+def test_pergunta_pagador_antiga_de_seguradora_conhecida_sai_da_central(client, corretora):
+    import hashlib
+    from datetime import date
+    from decimal import Decimal
+
+    from app.models import ContaFinanceira, OrigemTransacao, Pendencia, TipoConta, Transacao
+    from app.services import decisoes
+
+    eid = corretora["id"]
+    db = _db()
+    conta = ContaFinanceira(entidade_id=eid, tipo=TipoConta.CORRENTE, nome="Banco")
+    db.add(conta)
+    db.flush()
+    t = Transacao(conta_id=conta.id, data=date(2026, 11, 24), valor=Decimal("194.83"), origem=OrigemTransacao.OFX,
+                  descricao="PIX RECEBIDO - OUTRA IF", contraparte_nome="Mapfre Seguros Gerais S a",
+                  hash=hashlib.sha256(b"mapfre").hexdigest())
+    db.add(t)
+    db.flush()
+    p = decisoes.perguntar(db, eid, "pagador", "nome:MAPFRE SEGUROS GERAIS S A", "De quem?", "", {"ids": [t.id]},
+                           [{"id": "nao", "rotulo": "Não"}])
+    db.commit()
+    decisoes.conciliar_receber(db, eid)  # versão antiga criou a pergunta; agora a MAPFRE é reconhecida pelo nome
+    db.refresh(p)
+    assert p.status == "resolvida"

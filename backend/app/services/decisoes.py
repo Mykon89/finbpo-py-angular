@@ -256,15 +256,35 @@ def _fechar_pergunta_pagador(db: Session, entidade_id: int, chave: str, seg: str
         p.status, p.resolvida_em, p.resposta = "resolvida", datetime.now(UTC), {"automatico": f"seg:{seg}"}
 
 
+def _limpar_perguntas_pagador(db: Session, entidade_id: int) -> None:
+    """Perguntas "Crédito de quem?" que já não fazem sentido saem da Central: o crédito já foi conciliado
+    ou o nome do pagador é de uma seguradora conhecida (ex.: MAPFRE SEGUROS GERAIS)."""
+    vinculados = set(db.scalars(select(ExtratoComissao.transacao_id).where(ExtratoComissao.transacao_id.is_not(None))))
+    for p in db.scalars(select(Pendencia).where(Pendencia.entidade_id == entidade_id, Pendencia.tipo == "pagador",
+                                                Pendencia.status == "aberta")).all():
+        ts = [t for t in (db.get(Transacao, i) for i in (p.contexto or {}).get("ids", [])) if t]
+        if not ts:
+            continue
+        if all(t.conciliada or t.id in vinculados for t in ts):
+            p.status, p.resolvida_em, p.resposta = "resolvida", datetime.now(UTC), {"automatico": "conciliado"}
+            continue
+        bruto = f"{ts[0].contraparte_nome or ''} {ts[0].descricao} {ts[0].complemento or ''}"
+        seg = seguradora_no_texto(bruto, SEGURADORAS_CONHECIDAS) if _PALAVRAS_SEGURADORA.search(_norm(bruto)) else None
+        if seg:
+            p.status, p.resolvida_em, p.resposta = "resolvida", datetime.now(UTC), {"automatico": f"seg:{seg}"}
+
+
 def conciliar_receber(db: Session, entidade_id: int) -> dict:
     """Casa créditos do banco com extratos de comissão (1 crédito = 1 extrato, ou soma de até 4 extratos),
     com tolerância de R$ 0,05. Pagador desconhecido ou crédito sem extrato vira pergunta."""
     from app.services.fechamento import norm_seguradora
 
+    _limpar_perguntas_pagador(db, entidade_id)
     ent = db.get(Entidade, entidade_id)
     abertos = db.scalars(select(ExtratoComissao).where(ExtratoComissao.entidade_id == entidade_id,
                                                        ExtratoComissao.recebido_valor.is_(None))).all()
     if not abertos or ent.segmento != Segmento.CORRETORA:
+        db.commit()
         return {"conciliados": 0, "perguntas": 0}
     inicio = min(e.data for e in abertos) - timedelta(days=5)
     vinculados = set(db.scalars(select(ExtratoComissao.transacao_id).where(ExtratoComissao.transacao_id.is_not(None))))
