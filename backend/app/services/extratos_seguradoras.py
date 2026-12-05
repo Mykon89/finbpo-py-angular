@@ -813,7 +813,7 @@ def ler_mapfre(texto: str, arquivo: str = "") -> list[Extrato]:
     if liq is not None and liq not in (base - isv - outros, base):
         e.divergencias.append(f"Bruta - débitos - impostos difere da líquida {_brl(liq)}")
     if liq is not None and isv + outros and liq == base:
-        e.avisos.append(f"ISS/IR retido de {_brl(isv + outros)} informado, mas a Mapfre não descontou da líquida.")
+        e.liquido = base - isv - outros  # a "líquida" do PDF vem sem o ISS, mas o banco recebe já descontado
     if dv and not dentro:
         e.avisos.append(f"Extrato com DÉBITOS de {_brl(dv)}; confira se há estornos não lidos.")
     return [e]
