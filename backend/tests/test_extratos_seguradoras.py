@@ -387,7 +387,8 @@ def test_unity_csv():
     assert e.codigo == "UNITY-19112026" and e.seguradora == "UNITY" and e.bruto == Decimal("0.00") and e.linhas == 2
     g = {x.cliente: x for x in e.grupos}
     assert g["FULANO DE TAL"].bruta == Decimal("11.79") and g["FULANO DE TAL"].parcela_txt == "28"
-    assert g["CICLANA DE TAL"].bruta == Decimal("-11.79") and "12345678901" not in g["FULANO DE TAL"].obs
+    assert g["CICLANA DE TAL"].bruta == Decimal("-11.79") and g["FULANO DE TAL"].apolice == "000001-1"
+    assert g["FULANO DE TAL"].obs is None
     assert "envie o arquivo .CSV" in es.dica_formato("UNITY_EXTRATO_19-11-2026.pdf")
 
 
@@ -414,3 +415,27 @@ def test_cnu_xlsx_e_gravacao(client, corretora):
     r = client.post(f"/api/entidades/{corretora['id']}/extratos-comissao/importar",
                     files=[("arquivos", ("CNU_EXTRATO_27-11-2026.xlsx", buf.getvalue(), "application/octet-stream"))]).json()
     assert r[0].get("gravadas") == 2, r
+
+
+def test_unity_reimportacao_corrige_apolice(client, corretora):
+    from sqlalchemy import select
+
+    from app.db import get_db
+    from app.main import app
+    from app.models import Comissao
+
+    cab = ("Vendedor;Supervisor;CPF/CNPJ;Cid. Atual;Nome p/ Depósito;Banco;Ag.;Conta;Código da Empresa;Nome da Empresa;"
+           "Cod. Alternat.;Beneficiário;Mês;A;Parc.;Dt. Incl.;Dt. Canc.;Dt. Venc.;Dt. Pagto;Bol;Tipo;Vlr. Bol;Valor;Val. Pg;Devedor;Comissão\n")
+    l1 = ("(1) X;(1) X;0;;;0;1;2;211;EMPRESA;EMP;000001-1 FULANO DE TAL;2026/10-1;;28 / P;;;;09/10/2026;1;Prov.;1;11,79;0;11,79;c\n")
+    url = f"/api/entidades/{corretora['id']}/extratos-comissao/importar"
+    arq = lambda: [("arquivos", ("UNITY_EXTRATO_19-11-2026.csv", (cab + l1).encode(), "text/csv"))]
+    assert client.post(url, files=arq()).json()[0]["gravadas"] == 1
+    db = next(app.dependency_overrides[get_db]())
+    c = db.scalar(select(Comissao).where(Comissao.cliente == "FULANO DE TAL"))
+    c.apolice, c.produtor = "211", "FABIANA"  # como a leitura anterior gravou, já com vínculo
+    db.commit()
+    r = client.post(url, files=arq()).json()[0]
+    assert r["gravadas"] == 1 and any("refeito" in a for a in r["avisos"])
+    db.expire_all()
+    c = db.scalar(select(Comissao).where(Comissao.cliente == "FULANO DE TAL"))
+    assert c.apolice == "000001-1" and c.produtor == "FABIANA"

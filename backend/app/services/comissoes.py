@@ -358,16 +358,21 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str)
         # leitura que mudou o jeito de separar as linhas (Odontoprev: de contrato para segurado), com o mesmo total
         linhas_mudaram = (ext is not None and e.seguradora == "ODONTOPREV" and not valor_mudou and n_ja
                           and n_ja < len([g for g in e.grupos if g.bruta]))
+        if ext is not None and e.seguradora == "UNITY" and not valor_mudou and n_ja:
+            # 1ª leitura da Unity usava o código do contrato como apólice; agora é o código do beneficiário (como na planilha)
+            antes = set(db.scalars(select(Comissao.apolice).where(Comissao.extrato_id == ext.id)))
+            linhas_mudaram = antes != {g.apolice for g in e.grupos if g.bruta}
         if (ext and ext.arquivo not in (None, "planilha") and n_ja
                 and ((valor_mudou and ext.recebido_valor is None) or linhas_mudaram)):
             # extrato gravado por uma leitura antiga e errada (ex.: arquivo do mês lido como um dia só): refaz,
             # guardando o vínculo e o ramo que já estavam preenchidos
             for c in db.scalars(select(Comissao).where(Comissao.extrato_id == ext.id)):
                 refeito[(_apol(c.apolice), _nome_chave(c.cliente or ""))] = (c.origem, c.produtor, c.parceiro, c.ramo_detalhe)
+                refeito.setdefault(("", _nome_chave(c.cliente or "")), (c.origem, c.produtor, c.parceiro, c.ramo_detalhe))
                 db.delete(c)
             db.flush()
             r.avisos.append(f"Extrato {e.codigo} refeito: a leitura anterior tinha R$ {ext.bruto:,.2f}, o arquivo tem R$ {e.bruto:,.2f}."
-                            if valor_mudou else f"Extrato {e.codigo} refeito: agora uma linha por segurado ({n_ja} → "
+                            if valor_mudou else f"Extrato {e.codigo} refeito: agora uma linha por segurado, como na planilha ({n_ja} → "
                             f"{len([g for g in e.grupos if g.bruta])} linhas, mesmo total).")
         if ext and db.scalar(select(Comissao.id).where(Comissao.extrato_id == ext.id).limit(1)):
             r.ja_importado = True
@@ -479,7 +484,8 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str)
                     parcela_texto=ptxt or None,
                     hash=chave_comissao(e.codigo, g.apolice, g.cliente, g.bruta, n),
                 )
-            antigo = refeito.get((_apol(nova.apolice), _nome_chave(nova.cliente or "")))
+            antigo = refeito.get((_apol(nova.apolice), _nome_chave(nova.cliente or ""))) \
+                or refeito.get(("", _nome_chave(nova.cliente or "")))
             if antigo:
                 nova.origem, nova.produtor, nova.parceiro = antigo[0] or nova.origem, antigo[1] or nova.produtor, antigo[2] or nova.parceiro
                 nova.ramo_detalhe = antigo[3]

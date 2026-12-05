@@ -1532,11 +1532,6 @@ def ler_youse(texto: str, arquivo: str = "") -> list[Extrato]:
 
 
 # ---------------------------------------------------------------- Unity Saúde (CSV ; do FacPlan) — uma linha por beneficiário
-def _sem_documento(t: str) -> str:
-    """Tira CPF/CNPJ do nome do contrato (LGPD: não guardar documento em observação)."""
-    return " ".join(re.sub(r"[\d./-]{6,}", " ", t or "").split())
-
-
 def ler_unity(texto: str, arquivo: str = "") -> list[Extrato]:
     """Relatório de Comissões Geradas exportado em CSV. Data do pagamento no nome do arquivo (UNITY_EXTRATO_19-11-2026.csv)."""
     linhas = [l.split(";") for l in texto.lstrip("\ufeff").replace("\r", "").split("\n") if l.strip()]
@@ -1547,7 +1542,7 @@ def ler_unity(texto: str, arquivo: str = "") -> list[Extrato]:
             raise ValueError(f"Unity: coluna {n} não encontrada")
         return hd.index(n)
 
-    c_emp, c_nome_emp, c_ben, c_par = col("CODIGO DA EMPRESA"), col("NOME DA EMPRESA"), col("BENEFICIARIO"), col("PARC.")
+    c_emp, c_ben, c_par = col("CODIGO DA EMPRESA"), col("BENEFICIARIO"), col("PARC.")
     c_tipo, c_val, c_pg = col("TIPO"), col("VALOR"), col("DT. PAGTO")
     grupos: list[Grupo] = []
     soma, datas = Z, []
@@ -1558,10 +1553,12 @@ def ler_unity(texto: str, arquivo: str = "") -> list[Extrato]:
         estorno = _sem_acento(r[c_tipo]).upper().startswith("EST")
         if estorno and v > 0:
             v = -v
-        ben = re.sub(r"^\s*[\d-]+\s+", "", r[c_ben]).strip()
+        mb = re.match(r"\s*([\d][\d-]*)\s+(.*)$", r[c_ben])
+        codigo, ben = (mb.group(1), mb.group(2)) if mb else (r[c_emp].strip(), r[c_ben])
         parc = (re.match(r"\s*(\d+)", r[c_par]) or [None, ""])[1]
-        g = Grupo(r[c_emp].strip(), "SAUDE", " ".join(ben.split()).upper(), bruta=v, parcela_fixa=parc or None,
-                  obs=("ESTORNO · " if estorno else "") + _sem_documento(r[c_nome_emp])[:80])
+        # como na planilha: apólice = código do beneficiário, uma linha por segurado
+        g = Grupo(codigo, "SAUDE", " ".join(ben.split()).upper(), bruta=v, parcela_fixa=parc or None,
+                  obs="ESTORNO" if estorno else None)
         grupos.append(g)
         soma += v
         try:
