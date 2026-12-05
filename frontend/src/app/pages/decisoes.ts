@@ -19,9 +19,27 @@ import { Perfil } from '../core/perfil';
           <option value="resolvida">Resolvidas</option>
           <option value="descartada">Descartadas</option>
         </select>
-        <button type="button" class="primario" (click)="verificar()">Verificar agora</button>
+        <button
+          type="button"
+          class="primario verificar"
+          [disabled]="verificando()"
+          [attr.aria-busy]="verificando()"
+          (click)="verificar()"
+        >
+          @if (verificando()) {
+            <span class="giro" aria-hidden="true"></span> Verificando…
+          } @else {
+            Verificar agora
+          }
+        </button>
       </div>
     </header>
+    @if (resultado(); as r) {
+      <p class="resultado" [class.falha]="r.falha" role="status">
+        {{ r.texto }}
+        <button type="button" class="link" (click)="resultado.set(null)">fechar</button>
+      </p>
+    }
     <p class="sutil">
       O que o sistema não soube resolver sozinho. Responda e deixe
       <strong>"Sempre fazer assim"</strong>
@@ -140,6 +158,37 @@ import { Perfil } from '../core/perfil';
     }
   `,
   styles: `
+    .verificar {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .verificar[disabled] {
+      opacity: 0.75;
+      cursor: progress;
+    }
+    .giro {
+      width: 14px;
+      height: 14px;
+      border: 2px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      animation: giro 0.8s linear infinite;
+    }
+    @keyframes giro {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+    .resultado {
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: rgba(22, 163, 74, 0.14);
+      color: inherit;
+    }
+    .resultado.falha {
+      background: rgba(239, 68, 68, 0.15);
+    }
     .lancamentos {
       margin: 6px 0 10px;
       padding-left: 18px;
@@ -240,6 +289,8 @@ export class Decisoes {
   resumo = signal<ResumoPendencias | null>(null);
   categorias = signal<Categoria[]>([]);
   erro = signal('');
+  verificando = signal(false);
+  resultado = signal<{ texto: string; falha: boolean } | null>(null);
   escolha: Record<number, string> = {};
   sempre: Record<number, boolean> = {};
   valores: Record<number, Record<string, unknown>> = {};
@@ -302,7 +353,32 @@ export class Decisoes {
 
   verificar() {
     const eid = this.ent.id();
-    if (eid) this.api.verificarPendencias(eid).subscribe(() => this.carregar());
+    if (!eid || this.verificando()) return;
+    this.verificando.set(true);
+    this.resultado.set(null);
+    this.api.verificarPendencias(eid).subscribe({
+      next: (r) => {
+        const x = r as Record<string, number>;
+        const resolvidas = Math.max(0, (x['abertas_antes'] ?? 0) - (x['abertas_depois'] ?? 0));
+        const hora = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        const partes = [
+          resolvidas
+            ? `${resolvidas} pergunta(s) resolvida(s) ou removida(s)`
+            : 'nada novo para resolver',
+          `${x['abertas_depois'] ?? 0} aberta(s)`,
+        ];
+        this.resultado.set({
+          texto: `✓ Verificação concluída às ${hora}: ${partes.join(' · ')}.`,
+          falha: false,
+        });
+        this.verificando.set(false);
+        this.carregar();
+      },
+      error: (e) => {
+        this.resultado.set({ texto: `✗ A verificação falhou: ${mensagemErro(e)}`, falha: true });
+        this.verificando.set(false);
+      },
+    });
   }
 
   rotuloCampo(c: string) {

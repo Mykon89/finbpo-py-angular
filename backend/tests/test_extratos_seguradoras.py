@@ -339,3 +339,16 @@ def test_formatos_e_dica_do_nome(client, corretora):
     up = client.post(f"/api/entidades/{corretora['id']}/extratos-comissao/importar",
                      files=[("arquivos", ("ODONTOPREV_EXTRATO_NOVEMBRO.xls", b"\xd0\xcf\x11\xe0lixo", "application/octet-stream"))]).json()
     assert "não o .XLS" in up[0]["erro"]
+
+
+def test_verificar_descarta_arquivo_com_mensagem_antiga(client, corretora):
+    from app.db import get_db
+    from app.main import app
+    from app.models import Pendencia
+
+    db = next(app.dependency_overrides[get_db]())
+    db.add(Pendencia(entidade_id=corretora["id"], tipo="arquivo", chave=".xls:odontoprev", titulo="Arquivo não reconhecido: X.xls",
+                     descricao="X.xls: formato não reconhecido (aceitos hoje: Porto, Bradesco)", contexto={}, opcoes=[]))
+    db.commit()
+    r = client.post(f"/api/entidades/{corretora['id']}/pendencias/verificar").json()
+    assert r["arquivos_antigos"] == 1 and r["abertas_antes"] - r["abertas_depois"] >= 1

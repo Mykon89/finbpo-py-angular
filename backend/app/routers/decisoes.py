@@ -150,6 +150,12 @@ def descartar(pendencia_id: int, entidade: EntidadeDep, db: DB, usuario: Usuario
 @router.post("/pendencias/verificar")
 def verificar(entidade: EntidadeDep, db: DB):
     """Roda agora as verificações (créditos x extratos, lançamentos sem categoria)."""
+    def abertas() -> int:
+        return db.scalar(select(func.count(Pendencia.id)).where(Pendencia.entidade_id == entidade.id,
+                                                              Pendencia.status == "aberta")) or 0
+
+    antes = abertas()
+    velhos = decisoes.descartar_arquivos_mensagem_antiga(db, entidade.id)
     rec = decisoes.conciliar_receber(db, entidade.id)
     grupos = decisoes.gerar_categorias(db, entidade.id)
     from app.models import Segmento
@@ -157,7 +163,9 @@ def verificar(entidade: EntidadeDep, db: DB):
 
     ram = ramos.detalhar(db, entidade.id) if entidade.segmento == Segmento.CORRETORA else {}  # atualiza opções e fecha resolvidas
     vinc = decisoes.revisar_vinculos(db, entidade.id) if entidade.segmento == Segmento.CORRETORA else 0
-    return {**rec, "grupos_sem_categoria": grupos, "ramos": ram, "vinculos_pelo_email": vinc}
+    depois = abertas()
+    return {**rec, "grupos_sem_categoria": grupos, "ramos": ram, "vinculos_pelo_email": vinc,
+            "arquivos_antigos": velhos, "abertas_antes": antes, "abertas_depois": depois}
 
 
 # --- o que o sistema aprendeu

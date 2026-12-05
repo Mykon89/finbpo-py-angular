@@ -547,3 +547,16 @@ def apos_importar_banco(db: Session, entidade_id: int) -> None:
     """Depois de um extrato bancário: conciliar créditos de comissão e perguntar o que ficou sem categoria."""
     conciliar_receber(db, entidade_id)
     gerar_categorias(db, entidade_id)
+
+
+def descartar_arquivos_mensagem_antiga(db: Session, entidade_id: int) -> int:
+    """Perguntas de "arquivo não reconhecido" criadas antes da lista de formatos aceitos (mensagem "aceitos hoje: ...")."""
+    from datetime import UTC, datetime
+
+    velhas = db.scalars(select(Pendencia).where(Pendencia.entidade_id == entidade_id, Pendencia.tipo == "arquivo",
+                                                Pendencia.status == "aberta", Pendencia.descricao.like("%aceitos hoje%"))).all()
+    for p in velhas:
+        p.status, p.resolvida_em = "descartada", datetime.now(UTC)
+    if velhas:
+        db.commit()
+    return len(velhas)
