@@ -209,6 +209,10 @@ def _pagador(t: Transacao) -> tuple[str, str]:
     return (f"doc:{doc}" if len(doc) == 14 else f"nome:{nome[:60]}"), (t.contraparte_nome or t.descricao)
 
 
+# como a seguradora aparece no extrato do banco quando o nome é outro
+NOMES_NO_BANCO: dict[str, list[str]] = {"YOUSE": ["CAIXA"]}
+
+
 def seguradora_do_credito(db: Session, entidade_id: int, t: Transacao, segs: set[str]) -> str | None:
     """Seguradora de um crédito: regra aprendida do pagador, senão o nome da seguradora no texto do banco."""
     chave, _ = _pagador(t)
@@ -217,7 +221,8 @@ def seguradora_do_credito(db: Session, entidade_id: int, t: Transacao, segs: set
     if r and r.acao.get("seguradora"):
         return r.acao["seguradora"]
     texto = _norm(f"{t.contraparte_nome or ''} {t.descricao} {t.complemento or ''}")
-    return next((s for s in sorted(segs) if re.search(rf"\b{re.escape(s.split()[0])}\b", texto)), None)
+    return next((s for s in sorted(segs)
+                 if any(re.search(rf"\b{re.escape(n)}\b", texto) for n in [s.split()[0], *NOMES_NO_BANCO.get(s.split()[0], [])])), None)
 
 
 def conciliar_receber(db: Session, entidade_id: int) -> dict:
