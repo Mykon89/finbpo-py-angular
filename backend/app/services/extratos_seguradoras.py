@@ -807,9 +807,14 @@ def ler_mapfre(texto: str, arquivo: str = "") -> list[Extrato]:
                 liq if liq is not None else bruto - dv - isv - outros, debitos=-dv, grupos=list(grupos.values()), linhas=qtd)
     if tot_bruto is not None and soma != tot_bruto:
         e.divergencias.append(f"Soma das linhas {_brl(soma)} x Total da Comissão Bruta {_brl(tot_bruto)}")
-    if liq is not None and bruto - dv - isv - outros != liq:
+    negativos = -sum((g.bruta for g in grupos.values() if g.bruta < 0), Z)
+    dentro = bool(dv) and abs(negativos - dv) <= Decimal("0.05")  # débitos já são as linhas negativas da bruta
+    base = bruto if dentro else bruto - dv
+    if liq is not None and liq not in (base - isv - outros, base):
         e.divergencias.append(f"Bruta - débitos - impostos difere da líquida {_brl(liq)}")
-    if dv:
+    if liq is not None and isv + outros and liq == base:
+        e.avisos.append(f"ISS/IR retido de {_brl(isv + outros)} informado, mas a Mapfre não descontou da líquida.")
+    if dv and not dentro:
         e.avisos.append(f"Extrato com DÉBITOS de {_brl(dv)}; confira se há estornos não lidos.")
     return [e]
 

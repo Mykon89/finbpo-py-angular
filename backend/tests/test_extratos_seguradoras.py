@@ -481,3 +481,16 @@ def test_tokio_ganho_extra_e_reimportacao_refaz(client, corretora):
     soma = sum(c.bruta for c in db.scalars(select(Comissao).where(Comissao.entidade_id == eid, Comissao.seguradora == "TOKIO")))
     assert soma == Decimal("172.83")
     assert not db.scalar(select(Pendencia).where(Pendencia.tipo == "divergencia", Pendencia.status == "aberta"))
+
+
+def test_mapfre_debitos_dentro_da_bruta_e_iss_nao_descontado():
+    from app.services.extratos_seguradoras import ler_mapfre
+
+    t = """Nº Extrato 12345678 Data Crédito 24/11/2026 Total da Comissão Bruta R$ 150,00 Débitos R$ -50,00
+    ISS Retido R$ -5,00 IRRF Retido R$ 0,00 INSS Retido R$ 0,00 Total da Comissão Líquida R$ 150,00
+    31 231 110000000131 1 FULANO DE TESTE 2 03/11/26 R$ 500,00 20,00% R$ 100,00
+    31 231 110000000131 2 FULANO DE TESTE 1 29/10/26 R$ -500,00 10,00% R$ -50,00
+    78 516 110000000278 0 BELTRANO TESTE 1 23/11/26 R$ 100,00 100,00% R$ 100,00"""
+    e = ler_mapfre(t)[0]
+    assert e.divergencias == [] and e.liquido == Decimal("150.00")
+    assert any("não descontou" in a for a in e.avisos) and not any("DÉBITOS" in a for a in e.avisos)
