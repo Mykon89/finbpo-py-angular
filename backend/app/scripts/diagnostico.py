@@ -2,6 +2,7 @@
 crédito/extrato, o que o sistema enxerga. Para colar na conversa quando algo "não mudou".
 
     docker compose exec backend python -m app.scripts.diagnostico
+    docker compose exec backend python -m app.scripts.diagnostico 2026-11   (totais do mês por seguradora e dia)
 """
 
 from datetime import timedelta
@@ -52,5 +53,30 @@ def main() -> None:
     db.close()
 
 
+def mes(texto: str) -> None:
+    """Comissões do mês (pela data da linha, como na tela) por seguradora e dia: para comparar com a BASE da planilha."""
+    from collections import defaultdict
+    from datetime import date
+
+    ano, m = (int(x) for x in texto.split("-"))
+    ini, fim = date(ano, m, 1), date(ano + m // 12, m % 12 + 1, 1)
+    db = SessionLocal()
+    linhas = db.execute(select(Comissao.seguradora, Comissao.data, Comissao.bruta, ExtratoComissao.codigo)
+                        .outerjoin(ExtratoComissao, ExtratoComissao.id == Comissao.extrato_id)
+                        .where(Comissao.data >= ini, Comissao.data < fim)).all()
+    g: dict = defaultdict(lambda: [0, Decimal(0), set()])
+    for seg, d, v, cod in linhas:
+        x = g[(seg, d)]
+        x[0] += 1
+        x[1] += v or 0
+        x[2].add(cod or "-")
+    print(f"{texto}: {len(linhas)} linhas, bruta {sum(x[1] for x in g.values())}")
+    for (seg, d), (n, v, cods) in sorted(g.items(), key=lambda k: (k[0][0], k[0][1])):
+        print(f"{seg};{d:%d/%m};{n};{v};{','.join(sorted(cods))[:60]}")
+    db.close()
+
+
 if __name__ == "__main__":
-    main()
+    import sys
+
+    mes(sys.argv[1]) if len(sys.argv) > 1 else main()
