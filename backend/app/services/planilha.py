@@ -404,6 +404,11 @@ def _base(db: Session, cad: _Cadastros, linhas: list[dict], cache: dict) -> None
         select(Comissao).where(Comissao.entidade_id == cad.eid, Comissao.parcela_texto.is_(None))
     )}
     from app.services.comissoes import mesma_comissao
+    from app.services.fechamento import norm_seguradora
+
+    def mesma_seg(nome: str) -> str:  # a planilha chama a CNU de "UNIMED" e a Youse de "CAIXA"
+        n = norm_seguradora(nome or "")
+        return {"CNU": "UNIMED", "CAIXA": "YOUSE"}.get(n, n)
 
     vistos: Counter = Counter()
     lidas = []
@@ -417,7 +422,7 @@ def _base(db: Session, cad: _Cadastros, linhas: list[dict], cache: dict) -> None
         apolice, cliente = _txt(_col(ln, "PROPOSTA")), _txt(_col(ln, "CLIENTE"))
         base = chave_comissao(data, apolice, seg.upper(), cliente, bruta)
         vistos[base] += 1
-        lidas.append((ln, data, seg.upper(), bruta, apolice, cliente, chave_comissao(base, vistos[base])))
+        lidas.append((ln, data, mesma_seg(seg), bruta, apolice, cliente, chave_comissao(base, vistos[base])))
     # reimportação: linhas que o sistema já tem por outro caminho (arquivo da seguradora, lançamento no sistema) não
     # entram de novo. Casa linha a linha (seguradora, dia, valor, segurado/apólice) e, se a planilha separa diferente
     # (ex.: Odontoprev por segurado x por contrato), pelo total da seguradora no dia.
@@ -430,8 +435,8 @@ def _base(db: Session, cad: _Cadastros, linhas: list[dict], cache: dict) -> None
         for c in db.scalars(select(Comissao).where(Comissao.entidade_id == cad.eid, Comissao.data.in_(dias))):
             if c.hash in hashes:
                 continue
-            pool.setdefault(((c.seguradora or "").upper(), c.data, c.bruta), []).append(c)
-            sis_dia[((c.seguradora or "").upper(), c.data)] += c.bruta
+            pool.setdefault((mesma_seg(c.seguradora), c.data, c.bruta), []).append(c)
+            sis_dia[(mesma_seg(c.seguradora), c.data)] += c.bruta
     sobra = []
     for x in novas:
         lst = pool.get((x[2], x[1], x[3]), [])
@@ -456,6 +461,7 @@ def _base(db: Session, cad: _Cadastros, linhas: list[dict], cache: dict) -> None
             continue
         if h not in novas_h:
             continue
+        seg = _txt(_col(ln, "SEG")).upper()
         cod_ext = _txt(_col(ln, "EXTRATO"))
         produtor = _txt(_col(ln, "PRODUTOR"))
         db.add(

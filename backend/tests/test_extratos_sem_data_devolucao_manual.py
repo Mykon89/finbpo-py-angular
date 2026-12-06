@@ -107,3 +107,29 @@ def test_credito_sem_extrato_vira_lancamento_manual_e_aprende(client, corretora)
     db.expire_all()
     assert db.get(Transacao, t2.id).conciliada
     assert not db.scalar(select(Pendencia).where(Pendencia.tipo == "credito_sem_extrato", Pendencia.status == "aberta"))
+
+
+def test_extrato_da_planilha_por_contrato_vira_por_segurado_ao_importar_o_arquivo(client, corretora):
+    from app.models import Comissao, ExtratoComissao
+    from app.services import comissoes
+    from app.services.extratos_seguradoras import Extrato, Grupo
+
+    eid = corretora["id"]
+    db = _db()
+    d = date(2026, 11, 24)
+    ext = ExtratoComissao(entidade_id=eid, codigo="ODONTOPREV-24112026", seguradora="ODONTOPREV", data=d, bruto=Decimal("3.00"),
+                          iss=Decimal("0"), liquido=Decimal("3.00"), arquivo="planilha", recebido_valor=Decimal("3.00"), recebido_em=d)
+    db.add(ext)
+    db.flush()
+    for i, (ap, v) in enumerate((("111", "2.00"), ("222", "1.00"))):
+        db.add(Comissao(entidade_id=eid, extrato_id=ext.id, data=d, apolice=ap, seguradora="ODONTOPREV", ramo="ODONTO",
+                        cliente=f"EMPRESA {ap}", bruta=Decimal(v), liquida=Decimal(v), origem="KETTE", hash=f"pl{i}"))
+    db.commit()
+    gs = [Grupo("111", "ODONTO", n, Decimal("1.00"), origem_fixa="KETTE") for n in ("SEGURADO A", "SEGURADO B")]
+    gs.append(Grupo("222", "ODONTO", "SEGURADO C", Decimal("1.00"), origem_fixa="KETTE"))
+    comissoes.gravar(db, eid, [Extrato("ODONTOPREV-24112026", "ODONTOPREV", d, "arq", Decimal("3.00"), Decimal("0"),
+                                       Decimal("3.00"), grupos=gs, linhas=3)], "ODONTOPREV.txt")
+    db.expire_all()
+    cs = db.scalars(select(Comissao).where(Comissao.extrato_id == ext.id)).all()
+    assert sorted(c.cliente for c in cs) == ["SEGURADO A", "SEGURADO B", "SEGURADO C"]
+    assert db.get(ExtratoComissao, ext.id).recebido_valor == Decimal("3.00")

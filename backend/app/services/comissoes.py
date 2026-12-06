@@ -256,6 +256,23 @@ def consolidar(grupos):
     return saida
 
 
+def _qtd_linhas(grupos) -> int:
+    """Quantas linhas o extrato vira depois de consolidar (sem alterar os grupos)."""
+    somados = set()
+    n = 0
+    for g in grupos:
+        if not g.bruta or g.debito:
+            continue
+        nm = _sem_acento(g.cliente).upper()
+        ix = next((i for i, rx in enumerate(CLIENTES_SOMADOS) if rx.search(nm)), None)
+        if ix is None:
+            n += 1
+        elif (ix, g.bruta < 0) not in somados:
+            somados.add((ix, g.bruta < 0))
+            n += 1
+    return n
+
+
 def _imposto(bruta: Decimal) -> Decimal:
     if bruta <= 0:
         return Decimal("0")
@@ -389,9 +406,12 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str,
         refeito: dict = {}
         n_ja = db.scalar(select(func.count(Comissao.id)).where(Comissao.extrato_id == ext.id)) if ext else 0
         valor_mudou = ext is not None and e.bruto and abs((ext.bruto or Decimal("0")) - e.bruto) > Decimal("0.05")
-        # leitura que mudou o jeito de separar as linhas (Odontoprev: de contrato para segurado), com o mesmo total
-        linhas_mudaram = (ext is not None and e.seguradora == "ODONTOPREV" and not valor_mudou and n_ja
-                          and n_ja < len([g for g in e.grupos if g.bruta]))
+        # leitura mais detalhada que a gravada (ex.: Odontoprev por segurado e não por contrato; extrato que veio da
+        # planilha antiga por contrato), com o mesmo total: refaz por segurado
+        linhas_mudaram = False
+        if ext is not None and not valor_mudou and n_ja and n_ja < _qtd_linhas(e.grupos):
+            soma_ja = db.scalar(select(func.coalesce(func.sum(Comissao.bruta), 0)).where(Comissao.extrato_id == ext.id)) or 0
+            linhas_mudaram = abs(Decimal(soma_ja) - sum((g.bruta for g in e.grupos if not g.debito), Decimal("0"))) <= Decimal("0.05")
         if ext is not None and not valor_mudou and n_ja and not linhas_mudaram and not e.divergencias \
                 and db.scalar(select(Pendencia.id).where(Pendencia.entidade_id == entidade_id, Pendencia.tipo == "divergencia",
                                                          Pendencia.chave == ext.codigo).limit(1)):
@@ -410,7 +430,7 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str,
         planilha_errada = ext is not None and ext.arquivo == "planilha" and valor_mudou and ext.transacao_id is None
         if planilha_errada:
             ext.recebido_valor = ext.recebido_em = None
-        if (ext and (ext.arquivo not in (None, "planilha") or planilha_errada) and n_ja
+        if (ext and (ext.arquivo not in (None, "planilha") or planilha_errada or linhas_mudaram) and n_ja
                 and ((valor_mudou and (ext.recebido_valor is None or conciliado_errado)) or linhas_mudaram)):
             if conciliado_errado:
                 # a leitura antiga juntou pagamentos (ex.: Azos do mês num extrato só) e foi conciliada com o valor

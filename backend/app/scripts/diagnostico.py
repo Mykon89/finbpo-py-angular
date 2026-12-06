@@ -3,6 +3,7 @@ crédito/extrato, o que o sistema enxerga. Para colar na conversa quando algo "n
 
     docker compose exec backend python -m app.scripts.diagnostico
     docker compose exec backend python -m app.scripts.diagnostico 2026-11   (totais do mês por seguradora e dia)
+    docker compose exec backend python -m app.scripts.diagnostico seg CNU YOUSE   (extratos e linhas dessas seguradoras)
 """
 
 from datetime import timedelta
@@ -76,7 +77,31 @@ def mes(texto: str) -> None:
     db.close()
 
 
+def seguradoras(nomes: list[str]) -> None:
+    """Extratos (código, data, valores, arquivo) e as datas das linhas de cada seguradora, de qualquer mês."""
+    db = SessionLocal()
+    alvo = {norm_seguradora(n) for n in nomes}
+    exts = [e for e in db.scalars(select(ExtratoComissao).order_by(ExtratoComissao.data)) if norm_seguradora(e.seguradora) in alvo]
+    print(f"{len(exts)} extrato(s) de {', '.join(sorted(alvo))}")
+    for e in exts:
+        n, soma, d1, d2 = db.execute(select(func.count(Comissao.id), func.coalesce(func.sum(Comissao.bruta), 0),
+                                            func.min(Comissao.data), func.max(Comissao.data)).where(Comissao.extrato_id == e.id)).one()
+        print(f"{e.codigo};{e.seguradora};{e.data:%d/%m/%Y};bruto {e.bruto};líq {e.liquido};recebido {e.recebido_valor};"
+              f"arquivo {e.arquivo};{n} linhas {soma};datas {d1} a {d2}")
+    soltas = db.execute(select(Comissao.seguradora, func.count(Comissao.id), func.sum(Comissao.bruta), func.min(Comissao.data),
+                               func.max(Comissao.data)).where(Comissao.extrato_id.is_(None)).group_by(Comissao.seguradora)).all()
+    for seg, n, v, d1, d2 in soltas:
+        if norm_seguradora(seg) in alvo:
+            print(f"sem extrato: {seg};{n} linhas {v};datas {d1} a {d2}")
+    db.close()
+
+
 if __name__ == "__main__":
     import sys
 
-    mes(sys.argv[1]) if len(sys.argv) > 1 else main()
+    if len(sys.argv) > 2 and sys.argv[1] == "seg":
+        seguradoras(sys.argv[2:])
+    elif len(sys.argv) > 1:
+        mes(sys.argv[1])
+    else:
+        main()
