@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -286,12 +286,17 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
 
     _limpar_perguntas_pagador(db, entidade_id)
     ent = db.get(Entidade, entidade_id)
-    abertos = db.scalars(select(ExtratoComissao).where(ExtratoComissao.entidade_id == entidade_id,
-                                                       ExtratoComissao.recebido_valor.is_(None))).all()
+    # livres: ainda não recebidos, ou marcados como recebidos só pela planilha (sem crédito do banco ligado)
+    abertos = db.scalars(select(ExtratoComissao).where(
+        ExtratoComissao.entidade_id == entidade_id, ExtratoComissao.transacao_id.is_(None),
+        or_(ExtratoComissao.recebido_valor.is_(None), ExtratoComissao.arquivo == "planilha"))).all()
+    sem_receber = [e for e in abertos if e.recebido_valor is None]
     if not abertos or ent.segmento != Segmento.CORRETORA:
         db.commit()
         return {"conciliados": 0, "perguntas": 0}
     inicio = min(e.data for e in abertos) - timedelta(days=5)
+    # perguntas só para créditos a partir do extrato em aberto mais antigo (não reabre o histórico da planilha)
+    inicio_perguntas = (min(e.data for e in sem_receber) - timedelta(days=5)) if sem_receber else date.max
     vinculados = set(db.scalars(select(ExtratoComissao.transacao_id).where(ExtratoComissao.transacao_id.is_not(None))))
     creditos = db.scalars(
         select(Transacao).join(ContaFinanceira).where(
@@ -302,6 +307,7 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
     for e in abertos:
         por_seg[norm_seguradora(e.seguradora)].append(e)
     conciliados = perguntas = 0
+    sobra: list = []
     for t in creditos:
         if t.id in vinculados:
             continue
@@ -332,7 +338,7 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
                               {"ids": [t.id], "nome": nome[:80]}, opcoes, f"seg:{provavel}" if provavel else None)
                     perguntas += 1
                 continue
-        cands = [e for e in por_seg.get(seg, []) if e.recebido_valor is None and e.data - timedelta(days=3) <= t.data <= e.data + timedelta(days=20)]
+        cands = [e for e in por_seg.get(seg, []) if e.transacao_id is None and e.data - timedelta(days=3) <= t.data <= e.data + timedelta(days=20)]
         par = _casar(t.valor, cands)
         if par:
             for e in par:
@@ -342,7 +348,15 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
         elif (feito := _iss_aprendido(db, entidade_id, seg, t, cands)):
             por_seg[seg] = [e for e in por_seg[seg] if e is not feito]
             conciliados += 1
-        elif cands or por_seg.get(seg):
+        else:
+            sobra.append((t, seg, nome))
+    # um extrato pago em mais de um crédito (ex.: Bradesco R$ 853,18 = R$ 810,82 + R$ 42,36 no mesmo dia)
+    conciliados += _varios_creditos(sobra, por_seg)
+    for t, seg, nome in sobra:
+        if t.conciliada or t.data < inicio_perguntas:
+            continue
+        cands = [e for e in por_seg.get(seg, []) if e.transacao_id is None and e.data - timedelta(days=3) <= t.data <= e.data + timedelta(days=20)]
+        if cands or por_seg.get(seg):
             iss_opc = []
             for e in _sem_iss(cands, t):
                 dif = e.liquido - t.valor
@@ -350,7 +364,8 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
                                                              "(o sistema confere sozinho nas próximas)"},
                             {"id": f"issv:{e.id}", "rotulo": f"{e.codigo} — o ISS é outro valor (informar)", "campos": ["iss"]}]
             opcoes = iss_opc + [{"id": f"ext:{e.id}", "rotulo": f"{e.codigo} — líquido R$ {e.liquido} ({e.data:%d/%m})"}
-                                for e in sorted(por_seg.get(seg, []), key=lambda e: abs(e.liquido - t.valor))[:6] if e.recebido_valor is None]
+                                for e in sorted(por_seg.get(seg, []), key=lambda e: (abs((e.data - t.data).days) > 25, abs(e.liquido - t.valor)))[:6]
+                                if e.transacao_id is None]
             opcoes += [{"id": "nao_extrato", "rotulo": "Não é de extrato (outro recebimento)"},
                        {"id": "aguardar", "rotulo": "Ainda não importei o extrato (perguntar de novo depois)"}]
             perguntar(db, entidade_id, "credito_sem_extrato", f"tr:{t.id}", f"Crédito de R$ {t.valor} da {seg} sem extrato que bata",
@@ -359,6 +374,29 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
             perguntas += 1
     db.commit()
     return {"conciliados": conciliados, "perguntas": perguntas}
+
+
+def _varios_creditos(sobra: list, por_seg: dict) -> int:
+    """Extrato livre cujo líquido é a soma de 2 a 4 créditos da mesma seguradora em dias próximos."""
+    from itertools import combinations
+
+    feitos = 0
+    tol = Decimal("0.05")
+    for seg in {s for _, s, _ in sobra}:
+        for e in sorted((e for e in por_seg.get(seg, []) if e.transacao_id is None), key=lambda e: e.data):
+            livres = [t for t, s, _ in sobra if s == seg and not t.conciliada
+                      and e.data - timedelta(days=3) <= t.data <= e.data + timedelta(days=20)][:12]
+            for n in (2, 3, 4):
+                comb = next((c for c in combinations(livres, n)
+                             if abs(sum((t.valor for t in c), Decimal(0)) - e.liquido) <= tol), None)
+                if comb:
+                    e.recebido_valor = sum((t.valor for t in comb), Decimal(0))
+                    e.recebido_em, e.transacao_id = max(t.data for t in comb), comb[0].id
+                    for t in comb:
+                        t.conciliada = True
+                    feitos += 1
+                    break
+    return feitos
 
 
 def _casar(valor: Decimal, cands: list[ExtratoComissao]) -> list[ExtratoComissao] | None:

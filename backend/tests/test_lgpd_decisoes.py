@@ -374,3 +374,33 @@ def test_iss_fora_do_extrato_pergunta_aprende_e_confere(client, corretora):
     db.commit()
     decisoes.conciliar_receber(db, eid)
     assert db.scalar(select(Pendencia).where(Pendencia.tipo == "credito_sem_extrato", Pendencia.status == "aberta"))
+
+
+def test_extrato_pago_em_dois_creditos_e_recebido_so_pela_planilha(client, corretora):
+    import hashlib
+    from datetime import date
+    from decimal import Decimal
+
+    from sqlalchemy import select
+
+    from app.models import ContaFinanceira, ExtratoComissao, OrigemTransacao, Pendencia, TipoConta, Transacao
+    from app.services import decisoes
+
+    eid = corretora["id"]
+    db = _db()
+    conta = ContaFinanceira(entidade_id=eid, tipo=TipoConta.CORRENTE, nome="Banco")
+    db.add(conta)
+    db.flush()
+    # a planilha já marcou como recebido, mas sem o crédito do banco ligado
+    e = ExtratoComissao(entidade_id=eid, codigo="BRADESCO-1", seguradora="BRADESCO", data=date(2026, 11, 6), bruto=Decimal("900"),
+                        iss=Decimal("46.82"), liquido=Decimal("853.18"), arquivo="planilha", recebido_valor=Decimal("853.18"))
+    db.add(e)
+    for v, h in (("810.82", b"b1"), ("42.36", b"b2")):
+        db.add(Transacao(conta_id=conta.id, data=date(2026, 11, 6), valor=Decimal(v), origem=OrigemTransacao.OFX, descricao="TED",
+                         contraparte_nome="BRADESCO SEGUROS", hash=hashlib.sha256(h).hexdigest()))
+    db.commit()
+    assert decisoes.conciliar_receber(db, eid)["conciliados"] == 1
+    db.refresh(e)
+    assert e.transacao_id is not None and e.recebido_valor == Decimal("853.18")
+    assert all(t.conciliada for t in db.scalars(select(Transacao)))
+    assert not db.scalar(select(Pendencia).where(Pendencia.tipo == "credito_sem_extrato", Pendencia.status == "aberta"))

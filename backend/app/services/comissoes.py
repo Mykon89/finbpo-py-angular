@@ -405,7 +405,12 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str,
             linhas_mudaram = antes != {g.apolice for g in e.grupos if g.bruta}
         conciliado_errado = (valor_mudou and ext.recebido_valor is not None
                              and abs(ext.recebido_valor - e.liquido) > Decimal("0.05"))
-        if (ext and ext.arquivo not in (None, "planilha") and n_ja
+        # extrato que veio da planilha com outro valor e sem crédito do banco ligado: o arquivo da seguradora manda
+        # (ex.: Odontoprev 06/11 na planilha com o total acumulado R$ 284,52; o arquivo e o banco têm R$ 8,28)
+        planilha_errada = ext is not None and ext.arquivo == "planilha" and valor_mudou and ext.transacao_id is None
+        if planilha_errada:
+            ext.recebido_valor = ext.recebido_em = None
+        if (ext and (ext.arquivo not in (None, "planilha") or planilha_errada) and n_ja
                 and ((valor_mudou and (ext.recebido_valor is None or conciliado_errado)) or linhas_mudaram)):
             if conciliado_errado:
                 # a leitura antiga juntou pagamentos (ex.: Azos do mês num extrato só) e foi conciliada com o valor

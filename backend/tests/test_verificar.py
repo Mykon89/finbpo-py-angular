@@ -151,3 +151,28 @@ def test_extrato_do_arquivo_assume_linhas_da_planilha_ainda_nao_conciliadas(clie
     assert db.query(Comissao).filter(Comissao.extrato_id == novo.id).count() == 2
     db.refresh(pl)
     assert pl.bruto == Decimal("10.00")  # a planilha fica só com o que sobrou
+
+
+def test_planilha_com_valor_errado_e_sem_banco_o_arquivo_manda(client, corretora):
+    from app.services import comissoes as svc
+    from app.services.extratos_seguradoras import Extrato, Grupo
+
+    db = next(app.dependency_overrides[get_db]())
+    eid = corretora["id"]
+    pl = ExtratoComissao(entidade_id=eid, codigo="ODONTOPREV-06112026", seguradora="ODONTOPREV", data=date(2026, 11, 6),
+                         bruto=Decimal("284.52"), iss=Decimal("0"), liquido=Decimal("284.52"), arquivo="planilha",
+                         recebido_valor=Decimal("284.52"))
+    db.add(pl)
+    db.flush()
+    db.add(Comissao(entidade_id=eid, extrato_id=pl.id, data=date(2026, 11, 6), seguradora="ODONTOPREV", ramo="ODONTO",
+                    bruta=Decimal("284.52"), liquida=Decimal("284.52"), hash="x1", cliente="FULANO TESTE", origem="KETTE"))
+    db.commit()
+    ext = Extrato("ODONTOPREV-06112026", "ODONTOPREV", date(2026, 11, 6), "", Decimal("8.28"), Decimal("0"), Decimal("8.28"),
+                  grupos=[Grupo("", "ODONTO", "FULANO TESTE", Decimal("1.68")), Grupo("", "ODONTO", "BELTRANO TESTE", Decimal("6.60"))],
+                  linhas=2)
+    svc.gravar(db, eid, [ext], "ODONTOPREV_EXTRATO_NOVEMBRO.txt")
+    db.commit()
+    db.refresh(pl)
+    assert pl.liquido == Decimal("8.28") and pl.recebido_valor is None and pl.arquivo == "ODONTOPREV_EXTRATO_NOVEMBRO.txt"
+    assert sorted(c.bruta for c in db.query(Comissao).filter(Comissao.extrato_id == pl.id)) == [Decimal("1.68"), Decimal("6.60")]
+    assert db.query(Comissao).filter(Comissao.cliente == "FULANO TESTE").one().origem == "KETTE"  # vínculo preservado
