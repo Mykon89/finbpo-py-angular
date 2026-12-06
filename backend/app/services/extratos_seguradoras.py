@@ -231,15 +231,22 @@ def ler_bradesco(texto: str) -> list[Extrato]:
             if valor == 0:
                 continue
             apol = f[67].strip().lstrip("0")
-            nome = re.sub(r" ?COM\.PG$", "", " ".join(f[70].split()))
+            nome = " ".join(f[70].split())
+            devolucao = bool(re.search(r"\sDV$", nome))  # devolução (cancelamento): a Bradesco recupera a comissão
+            if devolucao:
+                valor = -abs(valor)
+            nome = re.sub(r" ?(COM\.PG|DV)$", "", nome)
             if saude:
                 nome = re.sub(r" ?\d{2}$", "", nome)  # sufixo 00/01 do dependente
-            ramo_l = "RE" if vert2 == "RE" and not saude and f[69].strip() not in ("00120", "00460", "00519") else ramo
+            cod_auto = f[69].strip() in ("00120", "00460", "00519")
+            ramo_l = ramo if saude else "AUTO" if cod_auto else "RE" if vert2 == "RE" else ramo
             qtd += 1
             soma += valor
-            k = f"{apol}|{nome.upper() if saude else ''}|{ramo_l}" + (f"|NEG{qtd}" if valor < 0 else "")
+            k = f"{apol}|{nome.upper() if saude else ''}|{ramo_l}" + ("|DV" if devolucao else f"|NEG{qtd}" if valor < 0 else "")
             g = grupos.setdefault(k, Grupo(apol, ramo_l, nome.upper()))
             g.bruta += valor
+            if devolucao:
+                g.obs = "ESTORNO (devolução)"
             pn = _int(f[71])
             if pn is not None and pn not in g.parcelas:
                 g.parcelas.append(pn)
@@ -254,8 +261,12 @@ def ler_bradesco(texto: str) -> list[Extrato]:
             grupos=list(grupos.values()),
             linhas=qtd,
         )
-        if soma != _br(c[16]) + _br(c[31]) - _br(c[18]) and soma != bruto:
+        # devolução maior que o crédito: a Bradesco recupera o que dá nesta fatura e o resto fica de saldo para as próximas
+        saldo_ant, saldo = (_br(c[57]), _br(c[62])) if len(c) > 62 else (Z, Z)
+        if soma != _br(c[16]) + _br(c[31]) - _br(c[18]) and soma != bruto and soma + saldo - saldo_ant != bruto:
             e.divergencias.append(f"Fatura {fat}: soma das linhas {_brl(soma)} x total do extrato {_brl(bruto)}")
+        if saldo:
+            e.avisos.append(f"Fatura {fat}: saldo a recuperar pela Bradesco nas próximas faturas {_brl(saldo)}.")
         saida.append(e)
     return saida
 
@@ -1120,7 +1131,7 @@ def _cat_ramo(r: str) -> str:
 def ler_sulamerica(texto: str, arquivo: str = "") -> list[Extrato]:
     mny = r"-?[\d.]*\d,\d{2}"
     re_l = re.compile(r"^\s*(\d+)\s+\S+.*?(\d{2}/\d{2}/\d{4})(\d{2}/\d{2}/\d{4})SUL AMERICA.*?\s0((?:\s+" + mny + r"){11})\s+(.*)$")
-    re_d = re.compile(r"^\s*\d+\s+(\d{3})(.*?)\s+(\d{8,9})\s+\d+\s+\S+\s+0\s+0\s*\d*?(\d{2}/\d{2}/\d{4})\s+(\d+)\s+\d+\s+\d+\s+\d+\s+([\d.]*\d,\d{2})\s+\d+\s+\d+\s+(-?[\d.]*\d,\d{2})\s")
+    re_d = re.compile(r"^\s*\d+\s+(\d{3})(.*?)\s+(\d{8,9})\s+\d+\s+\S+\s+0\s+0\s*\d*?(\d{2}/\d{2}/\d{4})?\s+(\d+)\s+\d+\s+\d+\s+\d+\s+([\d.]*\d,\d{2})\s+\d+\s+\d+\s+(-?[\d.]*\d,\d{2})\s")
     re_p = re.compile(r"^\s*(\d+)\s+(\d{2,3})(.*?)\s+(?:\d+\s+)?\d+\s+0\s+\d(\d{2}/\d{2}/\d{4})\s+(\d+)\s+\d+\s+\d+\s+\d+\s+([\d.]*\d,\d{2})\s+\d+\s+\d+\s+(-?[\d.]*\d,\d{2})\s")
     pags: dict[str, dict] = {}
     cont: dict[str, int] = {}

@@ -1,0 +1,109 @@
+"""SulAmérica item sem data (isenção), Bradesco com devolução (DV) e saldo a recuperar, crédito sem extrato lançado manualmente."""
+
+import hashlib
+from datetime import date
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from app.services.extratos_seguradoras import ler
+from tests.test_extratos_seguradoras import CAMPOS_BRADESCO
+from tests.test_lgpd_decisoes import _db
+
+
+def test_sulamerica_item_sem_data_de_vencimento():
+    vals = ["0,00", "8,24", "0,00", "205,19", "0,00", "8,45", "0,00", "200,03", "0,00", "200,03", "191,79"]
+    linha = (" 36800001  29456909512J029886115000107202015671     ATUAL PREV CORRETORA DE SEGUROS EIRELI  "
+             "01/12/202603/12/2026SUL AMERICA COMPANHIA DE SEGURO SAUDE    407BRASILIA - SUCURSAL                 7564041000000000 0"
+             + "".join(f"{v:>15}" for v in vals)
+             + f"   1{'ISENCAO 2  FATURA XX':<40}20104 728PME                      399999160 83578381 12487B3V   0        02447"
+             "             0   0   1   1           0,00     0     0         200,03   4        0 ")
+    [e] = ler(linha.encode("cp1252"), "SULAMERICA EXTRATOS.txt")
+    assert e.codigo == "SULAMERICA-03122026" and not e.divergencias and not e.avisos
+    assert e.bruto == Decimal("200.03") and e.liquido == Decimal("191.79")
+    assert [(g.apolice, g.bruta) for g in e.grupos] == [("399999160", Decimal("200.03"))]
+
+
+def _linha(fatura, vert, a, c, g, iss, liq, saldo_ant, saldo, cod, apol, nome, parcela, valor):
+    f = [""] * CAMPOS_BRADESCO
+    f[0], f[1], f[15], f[16], f[18], f[29], f[30], f[31], f[44] = "03/12/2026", fatura, vert, a, c, g, "AUTO", "0,00", "0,00"
+    f[48], f[52], f[53], f[57], f[62] = "0,00", iss, liq, saldo_ant, saldo
+    f[67], f[69], f[70], f[71], f[74] = apol, cod, nome, parcela, valor
+    return ";".join(f)
+
+
+def _bradesco_dv() -> bytes:
+    txt = "Data Pagamento;Fatura;" + ";".join(["x"] * 93) + "\n"
+    cab = ("900", "RE", "10,00", "10,00", "0,00", "0,00", "0,00", "0,00", "80,00")
+    txt += _linha(*cab, "00927", "0000111", "CLIENTE UM                 COM.PG", "3", "R$ 10,00") + "\n"
+    for p in (2, 3, 4):
+        txt += _linha(*cab, "00120", "0000222", "CLIENTE DOIS                DV", str(p), "R$ 30,00") + "\n"
+    return txt.encode("utf-8")
+
+
+def test_bradesco_devolucao_com_saldo_a_recuperar(client, corretora):
+    [e] = ler(_bradesco_dv(), "BRADESCO EXTRATOS.txt")
+    assert not e.divergencias and "saldo a recuperar" in e.avisos[0]
+    g = {x.cliente: x for x in e.grupos}
+    assert g["CLIENTE DOIS"].bruta == Decimal("-90.00") and g["CLIENTE DOIS"].ramo == "AUTO"
+    assert g["CLIENTE DOIS"].parcela_txt == "2, 3 e 4" and g["CLIENTE DOIS"].obs.startswith("ESTORNO")
+    assert g["CLIENTE UM"].bruta == Decimal("10.00") and g["CLIENTE UM"].ramo == "RE"
+
+    from app.models import ExtratoComissao, Pendencia
+    from app.services import decisoes
+
+    eid = corretora["id"]
+    r = client.post(f"/api/entidades/{eid}/extratos-comissao/importar",
+                    files=[("arquivos", ("BRADESCO EXTRATOS.txt", _bradesco_dv(), "text/plain"))])
+    assert r.status_code == 200, r.text
+    db = _db()
+    ext = db.scalar(select(ExtratoComissao).where(ExtratoComissao.codigo == "BRADESCO-900"))
+    assert ext.liquido == 0 and ext.recebido_valor == 0  # nada a receber: não fica esperando crédito
+    assert not db.scalar(select(Pendencia).where(Pendencia.tipo.in_(("divergencia", "negativo")), Pendencia.status == "aberta"))
+    decisoes.conciliar_receber(db, eid)
+
+
+def test_credito_sem_extrato_vira_lancamento_manual_e_aprende(client, corretora):
+    from app.models import Comissao, ContaFinanceira, ExtratoComissao, OrigemTransacao, Pendencia, TipoConta, Transacao
+    from app.services import decisoes
+
+    eid = corretora["id"]
+    db = _db()
+    conta = ContaFinanceira(entidade_id=eid, tipo=TipoConta.CORRENTE, nome="Banco")
+    db.add(conta)
+    db.flush()
+    ant = ExtratoComissao(entidade_id=eid, codigo="UNIMED-13102026", seguradora="UNIMED", data=date(2026, 10, 13),
+                          bruto=Decimal("29.71"), iss=Decimal("0"), liquido=Decimal("29.71"), arquivo="planilha")
+    db.add(ant)
+    db.flush()
+    db.add(Comissao(entidade_id=eid, extrato_id=ant.id, data=ant.data, seguradora="UNIMED", ramo="SAUDE", cliente="CARTEIRA",
+                    bruta=Decimal("29.71"), liquida=Decimal("29.71"), origem="KETTE", hash="u1"))
+
+    def credito(dt, h):
+        t = Transacao(conta_id=conta.id, data=dt, valor=Decimal("29.71"), origem=OrigemTransacao.OFX, descricao="CRED TED",
+                      contraparte_nome="UNIMED COOPERATIVA", hash=hashlib.sha256(h).hexdigest())
+        db.add(t)
+        return t
+
+    ant.recebido_valor, ant.recebido_em = ant.liquido, ant.data  # recebido só pela planilha
+    db.add(ExtratoComissao(entidade_id=eid, codigo="OUTRA-01112026", seguradora="PORTO", data=date(2026, 11, 1),
+                           bruto=Decimal("50"), iss=Decimal("0"), liquido=Decimal("50")))
+    t1 = credito(date(2026, 11, 10), b"u1")
+    db.commit()
+    decisoes.conciliar_receber(db, eid)
+    p = db.scalar(select(Pendencia).where(Pendencia.tipo == "credito_sem_extrato", Pendencia.status == "aberta"))
+    assert any(o["id"] == "manual" for o in p.opcoes)
+    r = client.post(f"/api/entidades/{eid}/pendencias/{p.id}/responder", json={"opcao": "manual", "sempre": True})
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    ext = db.scalar(select(ExtratoComissao).where(ExtratoComissao.transacao_id == t1.id))
+    [c] = db.scalars(select(Comissao).where(Comissao.extrato_id == ext.id)).all()
+    assert (c.cliente, c.origem, c.produtor, c.parceiro, c.ramo, c.bruta) == ("CARTEIRA", "KETTE", None, None, "SAUDE", Decimal("29.71"))
+    assert db.get(Transacao, t1.id).conciliada
+    # próximo mês: lançado sozinho, sem pergunta
+    t2 = credito(date(2026, 12, 10), b"u2")
+    db.commit()
+    decisoes.conciliar_receber(db, eid)
+    db.expire_all()
+    assert db.get(Transacao, t2.id).conciliada
+    assert not db.scalar(select(Pendencia).where(Pendencia.tipo == "credito_sem_extrato", Pendencia.status == "aberta"))

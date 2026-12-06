@@ -42,6 +42,7 @@ TIPOS = {
     "negativo": "Comissão negativa",
     "novo_negocio": "Cliente novo?",
     "iss_fora": "ISS fora do extrato",
+    "credito_manual": "Comissão sem extrato (lançada pelo crédito)",
 }
 
 
@@ -290,6 +291,11 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
     abertos = db.scalars(select(ExtratoComissao).where(
         ExtratoComissao.entidade_id == entidade_id, ExtratoComissao.transacao_id.is_(None),
         or_(ExtratoComissao.recebido_valor.is_(None), ExtratoComissao.arquivo == "planilha"))).all()
+    for e in abertos:
+        if e.recebido_valor is None and e.liquido <= 0:
+            # nada a receber (ex.: Bradesco com devolução que come o crédito da fatura): não espera crédito no banco
+            e.recebido_valor, e.recebido_em = Decimal("0"), e.data
+    abertos = [e for e in abertos if not (e.recebido_valor == 0 and e.liquido <= 0)]
     sem_receber = [e for e in abertos if e.recebido_valor is None]
     if not abertos or ent.segmento != Segmento.CORRETORA:
         db.commit()
@@ -353,7 +359,13 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
     # um extrato pago em mais de um crédito (ex.: Bradesco R$ 853,18 = R$ 810,82 + R$ 42,36 no mesmo dia)
     conciliados += _varios_creditos(sobra, por_seg)
     for t, seg, nome in sobra:
-        if t.conciliada or t.data < inicio_perguntas:
+        if t.conciliada:
+            continue
+        if regra(db, entidade_id, "credito_manual", seg):  # seguradora que não manda extrato (ex.: Unimed carteira)
+            lancar_manual(db, entidade_id, t, seg)
+            conciliados += 1
+            continue
+        if t.data < inicio_perguntas:
             continue
         cands = [e for e in por_seg.get(seg, []) if e.transacao_id is None and e.data - timedelta(days=3) <= t.data <= e.data + timedelta(days=20)]
         if cands or por_seg.get(seg):
@@ -366,7 +378,9 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
             opcoes = iss_opc + [{"id": f"ext:{e.id}", "rotulo": f"{e.codigo} — líquido R$ {e.liquido} ({e.data:%d/%m})"}
                                 for e in sorted(por_seg.get(seg, []), key=lambda e: (abs((e.data - t.data).days) > 25, abs(e.liquido - t.valor)))[:6]
                                 if e.transacao_id is None]
-            opcoes += [{"id": "nao_extrato", "rotulo": "Não é de extrato (outro recebimento)"},
+            opcoes += [{"id": "manual", "rotulo": "Não tem extrato: lançar como comissão da CARTEIRA, origem KETTE "
+                                                  "(marque 'sempre' para lançar sozinho as próximas)"},
+                       {"id": "nao_extrato", "rotulo": "Não é de extrato (outro recebimento)"},
                        {"id": "aguardar", "rotulo": "Ainda não importei o extrato (perguntar de novo depois)"}]
             perguntar(db, entidade_id, "credito_sem_extrato", f"tr:{t.id}", f"Crédito de R$ {t.valor} da {seg} sem extrato que bata",
                       f"{nome[:80]} em {t.data:%d/%m/%Y}. Escolha o extrato (pode ser pago com diferença) ou diga o que é.",
@@ -474,6 +488,13 @@ def _resp_credito(db, p, opcao, valores, sempre, uid):
     if opcao == "nao_extrato":
         t.conciliada = True
         return None
+    if opcao == "manual":
+        seg = p.contexto.get("seguradora") or "?"
+        lancar_manual(db, p.entidade_id, t, seg)
+        if sempre:
+            return aprender(db, p.entidade_id, "credito_manual", seg,
+                            f"{seg}: sem extrato — cada crédito vira comissão da CARTEIRA, origem KETTE", {"cliente": "CARTEIRA"}, uid)
+        return None
     if opcao.startswith(("iss:", "issv:")):
         e = db.get(ExtratoComissao, int(opcao.split(":")[1]))
         if opcao.startswith("issv:"):
@@ -496,6 +517,30 @@ def _resp_credito(db, p, opcao, valores, sempre, uid):
     e.recebido_valor, e.recebido_em, e.transacao_id = t.valor, t.data, t.id
     t.conciliada = True
     return None
+
+
+def lancar_manual(db: Session, entidade_id: int, t: Transacao, seg: str) -> ExtratoComissao:
+    """Seguradora que paga sem extrato (ex.: Unimed carteira): o crédito do banco vira um extrato com uma linha
+    CARTEIRA, origem KETTE, já conciliado. O ramo segue o que a seguradora costuma ter."""
+    from app.services import comissoes
+    from app.services.extratos_seguradoras import Extrato, Grupo
+
+    codigo = f"{seg}-{t.data:%d%m%Y}-M{t.id}"
+    ext = db.scalar(select(ExtratoComissao).where(ExtratoComissao.entidade_id == entidade_id, ExtratoComissao.codigo == codigo))
+    if ext is None:
+        ramo = db.scalar(select(Comissao.ramo).where(Comissao.entidade_id == entidade_id, Comissao.seguradora == seg,
+                                                     Comissao.ramo.not_in(("?", "BONIFICACAO")))
+                         .group_by(Comissao.ramo).order_by(func.count().desc()).limit(1)) or "?"
+        g = Grupo("", ramo, "CARTEIRA", bruta=t.valor, origem_fixa="KETTE")
+        e = Extrato(codigo, seg, t.data, f"{seg} · crédito de {t.data:%d/%m/%Y} sem extrato (lançamento manual)",
+                    t.valor, Decimal("0"), t.valor, grupos=[g], linhas=1)
+        comissoes.gravar(db, entidade_id, [e], "manual")
+        ext = db.scalar(select(ExtratoComissao).where(ExtratoComissao.entidade_id == entidade_id, ExtratoComissao.codigo == codigo))
+        if ext is None:  # o mesmo valor já estava na planilha: as linhas foram ligadas ao extrato dela
+            return None
+    ext.recebido_valor, ext.recebido_em, ext.transacao_id = t.valor, t.data, t.id
+    t.conciliada = True
+    return ext
 
 
 class _Manter(Exception):
