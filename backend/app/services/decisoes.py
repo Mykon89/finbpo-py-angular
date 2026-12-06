@@ -43,6 +43,7 @@ TIPOS = {
     "novo_negocio": "Cliente novo?",
     "iss_fora": "ISS fora do extrato",
     "credito_manual": "Comissão sem extrato (lançada pelo crédito)",
+    "pagos_juntos": "Vários extratos num crédito só",
 }
 
 
@@ -354,6 +355,10 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
         elif (feito := _iss_aprendido(db, entidade_id, seg, t, cands)):
             por_seg[seg] = [e for e in por_seg[seg] if e is not feito]
             conciliados += 1
+        elif regra(db, entidade_id, "pagos_juntos", seg) and (js := [x for x in _juntos(cands, t) if abs(t.valor - x[1]) <= sum(
+                (e.bruto for e in x[0]), Decimal(0)) * JUNTOS_AUTO]):
+            pagar_juntos(db, js[0][0], t)
+            conciliados += 1
         else:
             sobra.append((t, seg, nome))
     # um extrato pago em mais de um crédito (ex.: Bradesco R$ 853,18 = R$ 810,82 + R$ 42,36 no mesmo dia)
@@ -375,7 +380,11 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
                 iss_opc += [{"id": f"iss:{e.id}", "rotulo": f"{e.codigo} — a diferença de R$ {dif} ({dif / e.bruto:.2%} da bruta) é o ISS "
                                                              "(o sistema confere sozinho nas próximas)"},
                             {"id": f"issv:{e.id}", "rotulo": f"{e.codigo} — o ISS é outro valor (informar)", "campos": ["iss"]}]
-            opcoes = iss_opc + [{"id": f"ext:{e.id}", "rotulo": f"{e.codigo} — líquido R$ {e.liquido} ({e.data:%d/%m})"}
+            juntos = [{"id": "varios:" + ",".join(str(e.id) for e in comb),
+                       "rotulo": " + ".join(e.codigo for e in comb) + f" — pagos juntos: líquido somado R$ {soma} "
+                                 f"(diferença R$ {t.valor - soma}: o ISS é acertado nas linhas)"}
+                      for comb, soma in _juntos(cands, t)]
+            opcoes = juntos + iss_opc + [{"id": f"ext:{e.id}", "rotulo": f"{e.codigo} — líquido R$ {e.liquido} ({e.data:%d/%m})"}
                                 for e in sorted(por_seg.get(seg, []), key=lambda e: (abs((e.data - t.data).days) > 25, abs(e.liquido - t.valor)))[:6]
                                 if e.transacao_id is None]
             opcoes += [{"id": "manual", "rotulo": "Não tem extrato: lançar como comissão da CARTEIRA, origem KETTE "
@@ -384,7 +393,8 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
                        {"id": "aguardar", "rotulo": "Ainda não importei o extrato (perguntar de novo depois)"}]
             perguntar(db, entidade_id, "credito_sem_extrato", f"tr:{t.id}", f"Crédito de R$ {t.valor} da {seg} sem extrato que bata",
                       f"{nome[:80]} em {t.data:%d/%m/%Y}. Escolha o extrato (pode ser pago com diferença) ou diga o que é.",
-                      {"ids": [t.id], "seguradora": seg}, opcoes, opcoes[0]["id"] if opcoes and opcoes[0]["id"].startswith("ext:") else None)
+                      {"ids": [t.id], "seguradora": seg}, opcoes,
+                      opcoes[0]["id"] if opcoes and opcoes[0]["id"].startswith(("ext:", "varios:")) else None)
             perguntas += 1
     db.commit()
     return {"conciliados": conciliados, "perguntas": perguntas}
@@ -448,6 +458,38 @@ def _sem_iss(cands: list[ExtratoComissao], t: Transacao) -> list[ExtratoComissao
     return [e for e in cands if not e.iss and e.bruto > 0 and Decimal("0") < e.liquido - t.valor <= e.bruto * ISS_MAX]
 
 
+JUNTOS_AUTO = Decimal("0.005")  # aprendido: concilia sozinho se a diferença for até 0,5% da bruta somada
+
+
+def _juntos(cands, t: Transacao) -> list[tuple]:
+    """Extratos da mesma seguradora pagos num crédito só, com diferença pequena de ISS (ex.: Youse: 2 extratos no
+    mesmo dia, ISS recalculado pela seguradora). Mais próximos do valor primeiro."""
+    from itertools import combinations
+
+    livres = [e for e in cands if e.transacao_id is None and e.bruto > 0][:10]
+    achados = []
+    for n in (2, 3, 4):
+        for comb in combinations(livres, n):
+            if max(e.data for e in comb) - min(e.data for e in comb) > timedelta(days=5):
+                continue
+            soma = sum((e.liquido for e in comb), Decimal(0))
+            if Decimal("0.05") < abs(t.valor - soma) <= sum((e.bruto for e in comb), Decimal(0)) * ISS_MAX:
+                achados.append((comb, soma))
+    return sorted(achados, key=lambda x: abs(t.valor - x[1]))[:3]
+
+
+def pagar_juntos(db, exts, t: Transacao) -> None:
+    """Concilia os extratos com o crédito e acerta o ISS (bruta - crédito), rateado pela bruta de cada um."""
+    bruta = sum((e.bruto for e in exts), Decimal(0))
+    iss_total = sum((e.liquido + (e.iss or 0) for e in exts), Decimal(0)) - t.valor  # mantém débitos/outros descontos
+    resto = iss_total
+    for i, e in enumerate(exts):
+        parte = resto if i == len(exts) - 1 else (iss_total * e.bruto / bruta).quantize(Decimal("0.01"))
+        resto -= parte
+        aplicar_iss(db, e, t, parte)
+        e.recebido_valor = e.liquido
+
+
 def aplicar_iss(db, e: ExtratoComissao, t: Transacao, iss: Decimal) -> None:
     """ISS retido informado fora do extrato: rateia nas linhas (proporcional à bruta) e concilia com o crédito."""
     iss = Decimal(iss).quantize(Decimal("0.01"))
@@ -494,6 +536,16 @@ def _resp_credito(db, p, opcao, valores, sempre, uid):
         if sempre:
             return aprender(db, p.entidade_id, "credito_manual", seg,
                             f"{seg}: sem extrato — cada crédito vira comissão da CARTEIRA, origem KETTE", {"cliente": "CARTEIRA"}, uid)
+        return None
+    if opcao.startswith("varios:"):
+        exts = [db.get(ExtratoComissao, int(x)) for x in opcao.split(":")[1].split(",")]
+        if any(e is None or e.transacao_id is not None for e in exts):
+            raise HTTPException(409, "Um desses extratos já foi conciliado")
+        pagar_juntos(db, exts, t)
+        if sempre:
+            seg = p.contexto.get("seguradora") or exts[0].seguradora
+            return aprender(db, p.entidade_id, "pagos_juntos", seg,
+                            f"{seg}: vários extratos pagos num crédito só, com ISS recalculado (até 0,5% de diferença)", {}, uid)
         return None
     if opcao.startswith(("iss:", "issv:")):
         e = db.get(ExtratoComissao, int(opcao.split(":")[1]))

@@ -133,3 +133,51 @@ def test_extrato_da_planilha_por_contrato_vira_por_segurado_ao_importar_o_arquiv
     cs = db.scalars(select(Comissao).where(Comissao.extrato_id == ext.id)).all()
     assert sorted(c.cliente for c in cs) == ["SEGURADO A", "SEGURADO B", "SEGURADO C"]
     assert db.get(ExtratoComissao, ext.id).recebido_valor == Decimal("3.00")
+
+
+def test_dois_extratos_pagos_num_credito_com_iss_recalculado(client, corretora):
+    """Youse: 2 extratos no mesmo dia, um crédito só, R$ 2,24 acima do líquido somado (ISS calculado diferente)."""
+    from app.models import Comissao, ContaFinanceira, ExtratoComissao, OrigemTransacao, Pendencia, TipoConta, Transacao
+    from app.services import decisoes
+
+    eid = corretora["id"]
+    db = _db()
+    conta = ContaFinanceira(entidade_id=eid, tipo=TipoConta.CORRENTE, nome="Banco")
+    db.add(conta)
+    db.flush()
+    d = date(2026, 11, 18)
+
+    def extrato(cod, bruto, iss):
+        e = ExtratoComissao(entidade_id=eid, codigo=cod, seguradora="YOUSE", data=d, bruto=Decimal(bruto), iss=Decimal(iss),
+                            liquido=Decimal(bruto) - Decimal(iss))
+        db.add(e)
+        db.flush()
+        db.add(Comissao(entidade_id=eid, extrato_id=e.id, data=d, seguradora="YOUSE", ramo="AUTO", cliente=f"CLIENTE {cod}",
+                        bruta=Decimal(bruto), imposto=Decimal(iss), liquida=Decimal(bruto) - Decimal(iss), origem="KETTE", hash=cod))
+        return e
+
+    def credito(dt, valor, h):
+        db.add(Transacao(conta_id=conta.id, data=dt, valor=Decimal(valor), origem=OrigemTransacao.OFX, descricao="TED",
+                         contraparte_nome="Caixa Seguradora S a", hash=hashlib.sha256(h).hexdigest()))
+
+    a, b = extrato("YOUSE-A", "1060.29", "43.58"), extrato("YOUSE-B", "2153.71", "88.52")
+    credito(d, "3084.14", b"y1")
+    db.commit()
+    decisoes.conciliar_receber(db, eid)
+    p = db.scalar(select(Pendencia).where(Pendencia.tipo == "credito_sem_extrato", Pendencia.status == "aberta"))
+    assert p.opcoes[0]["id"] == f"varios:{a.id},{b.id}"
+    r = client.post(f"/api/entidades/{eid}/pendencias/{p.id}/responder", json={"opcao": p.opcoes[0]["id"], "sempre": True})
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    a, b = db.get(ExtratoComissao, a.id), db.get(ExtratoComissao, b.id)
+    assert a.liquido + b.liquido == Decimal("3084.14") and a.iss + b.iss == Decimal("129.86")
+    assert a.transacao_id == b.transacao_id and a.recebido_valor == a.liquido
+    assert sum(c.liquida for c in db.scalars(select(Comissao).where(Comissao.extrato_id.in_([a.id, b.id])))) == Decimal("3084.14")
+    # próximo: aprendido, concilia sozinho
+    d2 = date(2026, 12, 18)
+    d = d2
+    extrato("YOUSE-C", "100.00", "4.11")
+    extrato("YOUSE-D", "200.00", "8.22")
+    credito(d2, "287.80", b"y2")
+    db.commit()
+    assert decisoes.conciliar_receber(db, eid)["conciliados"] == 1
