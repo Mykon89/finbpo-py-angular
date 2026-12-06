@@ -298,6 +298,7 @@ export interface ImportacaoPlanilha {
   categorias_criadas: string[];
   fornecedores_criados: number;
   ignoradas: number;
+  ja_no_sistema?: number;
 }
 
 export interface Comissao {

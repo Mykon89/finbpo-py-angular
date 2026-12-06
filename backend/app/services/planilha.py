@@ -158,6 +158,7 @@ class Resultado:
     categorias_criadas: list[str] = field(default_factory=list)
     fornecedores_criados: int = 0
     ignoradas: int = 0
+    ja_no_sistema: int = 0  # linhas da planilha que o sistema já tinha por outro caminho (não duplicadas)
     abas: list[str] = field(default_factory=list)
 
 
@@ -368,7 +369,19 @@ def _receber(db: Session, cad: _Cadastros, linhas: list[dict], cache: dict) -> N
         codigo = _txt(_col(ln, "EXTRATO"))
         if not codigo:
             continue
+        existe = db.scalar(select(ExtratoComissao).where(ExtratoComissao.entidade_id == cad.eid, ExtratoComissao.codigo == codigo))
+        if existe is not None and existe.arquivo != "planilha":
+            continue  # veio do arquivo da seguradora (ou lançado no sistema): ele manda, a planilha não sobrescreve
+        if existe is None:
+            liq, dt = _dec(_col(ln, "LÍQUIDO", "LIQUIDO")), _data(_col(ln, "DT EXT"))
+            seg = (_txt(_col(ln, "SEG")) or codigo.split("-")[0]).upper()
+            if liq and dt and db.scalar(select(ExtratoComissao.id).where(
+                    ExtratoComissao.entidade_id == cad.eid, func.upper(ExtratoComissao.seguradora) == seg,
+                    ExtratoComissao.data == dt, ExtratoComissao.liquido == liq).limit(1)):
+                continue  # o mesmo extrato já está no sistema com outro código (ex.: Youse pelo nº da proposta)
         e = _extrato(db, cad, cache, codigo, _txt(_col(ln, "SEG")), _data(_col(ln, "DT EXT")))
+        if e.transacao_id is not None:
+            continue  # já casado com o crédito do banco no sistema
         e.documento = _txt(_col(ln, "DOC"))
         e.bruto = _dec(_col(ln, "BRUTO")) or Decimal("0")
         e.iss = _dec(_col(ln, "ISS")) or Decimal("0")
@@ -390,7 +403,10 @@ def _base(db: Session, cad: _Cadastros, linhas: list[dict], cache: dict) -> None
     sem_parcela = {c.hash: c for c in db.scalars(
         select(Comissao).where(Comissao.entidade_id == cad.eid, Comissao.parcela_texto.is_(None))
     )}
+    from app.services.comissoes import mesma_comissao
+
     vistos: Counter = Counter()
+    lidas = []
     for ln in linhas:
         data = _data(_col(ln, "DT EXTRATO"))
         seg = _txt(_col(ln, "SEG"))
@@ -401,12 +417,44 @@ def _base(db: Session, cad: _Cadastros, linhas: list[dict], cache: dict) -> None
         apolice, cliente = _txt(_col(ln, "PROPOSTA")), _txt(_col(ln, "CLIENTE"))
         base = chave_comissao(data, apolice, seg.upper(), cliente, bruta)
         vistos[base] += 1
-        h = chave_comissao(base, vistos[base])
+        lidas.append((ln, data, seg.upper(), bruta, apolice, cliente, chave_comissao(base, vistos[base])))
+    # reimportação: linhas que o sistema já tem por outro caminho (arquivo da seguradora, lançamento no sistema) não
+    # entram de novo. Casa linha a linha (seguradora, dia, valor, segurado/apólice) e, se a planilha separa diferente
+    # (ex.: Odontoprev por segurado x por contrato), pelo total da seguradora no dia.
+    novas = [x for x in lidas if not ja[x[6]]]
+    pool: dict = {}
+    sis_dia: Counter = Counter()
+    if novas:
+        hashes = {x[6] for x in lidas}
+        dias = {x[1] for x in novas}
+        for c in db.scalars(select(Comissao).where(Comissao.entidade_id == cad.eid, Comissao.data.in_(dias))):
+            if c.hash in hashes:
+                continue
+            pool.setdefault(((c.seguradora or "").upper(), c.data, c.bruta), []).append(c)
+            sis_dia[((c.seguradora or "").upper(), c.data)] += c.bruta
+    sobra = []
+    for x in novas:
+        lst = pool.get((x[2], x[1], x[3]), [])
+        k = next((i for i, c in enumerate(lst) if mesma_comissao(x[4], x[5], c.apolice, c.cliente)), None)
+        if k is not None:
+            c = lst.pop(k)
+            sis_dia[(x[2], x[1])] -= c.bruta
+        else:
+            sobra.append(x)
+    pla_dia: Counter = Counter()
+    for x in sobra:
+        pla_dia[(x[2], x[1])] += x[3]
+    pular = {k for k, v in pla_dia.items() if v and sis_dia.get(k) == v}
+    novas_h = {x[6] for x in sobra if (x[2], x[1]) not in pular}
+    cad.res.ja_no_sistema = len(novas) - len(novas_h)
+    for ln, data, seg, bruta, apolice, cliente, h in lidas:
         if ja[h]:
             antiga = sem_parcela.get(h)
             ptxt = (_txt(_col(ln, "PARCELA")) or "").removesuffix(".0")
             if antiga is not None and ptxt:
                 antiga.parcela_texto = ptxt
+            continue
+        if h not in novas_h:
             continue
         cod_ext = _txt(_col(ln, "EXTRATO"))
         produtor = _txt(_col(ln, "PRODUTOR"))

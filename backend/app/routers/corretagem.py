@@ -78,6 +78,11 @@ async def importar_planilha(arquivo: UploadFile, entidade: EntidadeDep, db: DB):
         ramos.detalhar(db, entidade.id)
     except (KeyError, ValueError, OSError) as e:
         raise HTTPException(422, f"Não consegui ler a planilha: {e}") from e
+    from app.services import decisoes
+    from app.services.revalidar import revalidar
+
+    decisoes.conciliar_receber(db, entidade.id)  # extratos novos da planilha já casam com o banco
+    revalidar(db, entidade.id)
     return ImportacaoPlanilha(**asdict(res))
 
 

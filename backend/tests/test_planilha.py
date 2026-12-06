@@ -148,3 +148,57 @@ def test_regras_de_datas():
     assert len(ocorrencias(sem, date(2026, 11, 30))) == 5
     reaj = _rec(reajuste_pct=Decimal("10"), mes_reajuste=1, inicio=date(2026, 6, 10))
     assert valor_na_data(reaj, date(2026, 12, 10)) == Decimal("100") and valor_na_data(reaj, date(2027, 2, 10)) == Decimal("110.00")
+
+
+def test_reimportar_planilha_traz_so_o_que_falta_e_nao_desfaz_o_arquivo(client, corretora):
+    """Linhas que só estão na planilha (seguradora sem extrato, extrato nunca importado no sistema) entram; o que veio
+    pelo arquivo da seguradora — com outro código, outra separação por segurado ou outro valor — não duplica nem volta."""
+    from sqlalchemy import func, select
+
+    from app.models import Comissao, ExtratoComissao
+    from app.services import comissoes
+    from app.services.extratos_seguradoras import Extrato, Grupo
+    from tests.test_lgpd_decisoes import _db
+
+    eid = corretora["id"]
+    db = _db()
+    d = date(2026, 11, 24)
+    comissoes.gravar(db, eid, [
+        Extrato("ODONTO-24112026", "ODONTO", d, "arq", Decimal("10.00"), Decimal("0"), Decimal("10.00"),
+                grupos=[Grupo("111", "ODONTO", "CONTRATO X", Decimal("10.00"), origem_fixa="KETTE")]),
+        Extrato("YOU-18112026-999", "YOU", date(2026, 11, 18), "arq", Decimal("80.00"), Decimal("0"), Decimal("80.00"),
+                grupos=[Grupo("5003", "AUTO", "CLIENTE Y", Decimal("80.00"), origem_fixa="KETTE")]),
+    ], "arquivo.txt")
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "RECEBER"
+    ws.append(MENU)
+    ws.append(["EXTRATO", "SEG", "DT EXT", "DOC", "LINHAS", "BRUTO", "ISS", "LÍQUIDO", "DÉBITOS", "RECEBIDO",
+               "IMPORTADO EM", "ISS EXPORTADO", "RECEBER EXPORTADO", "RECEBIDO NO BANCO", "DT BANCO", "SITUAÇÃO"])
+    ws.append(["ODONTO-24112026", "ODONTO", datetime(2026, 11, 24), "PL", 3, 290, 0, 290])  # acumulado errado da planilha
+    ws.append(["YOU-18112026-1", "YOU", datetime(2026, 11, 18), "PL", 1, 80, 0, 80])  # mesmo extrato, outro código
+    ws.append(["UNI-27112026", "UNI", datetime(2026, 11, 27), "PL", 2, 30, 0, 30])
+    ws = wb.create_sheet("BASE")
+    ws.append(MENU)
+    ws.append(["DT EXTRATO", "PROPOSTA/APÓLICE", "SEG", "RAMO", "CLIENTE", "C. BRUTA", "IMP", "C. LÍQUIDA", "ORIGEM",
+               "PRODUTOR", "PARCEIRO", "OBS", "PARCELA", "DESCRIÇÃO CONTA AZUL", "EXTRATO"])
+    for nome, v in (("SEGURADO A", 4), ("SEGURADO B", 3), ("SEGURADO C", 3)):  # por segurado; o arquivo, por contrato
+        ws.append([datetime(2026, 11, 24), "111", "ODONTO", "ODONTO", nome, v, 0, v, "KETTE", None, None, None, 1, None,
+                   "ODONTO-24112026"])
+    ws.append([datetime(2026, 11, 18), "5003", "YOU", "AUTO", "CLIENTE Y", 80, 7, 73, "KETTE", None, None, None, 1, None,
+               "YOU-18112026-1"])
+    for nome, v in (("EMPRESA M", 10), ("EMPRESA N", 20)):
+        ws.append([datetime(2026, 11, 27), None, "UNI", "SAUDE", nome, v, 0, v, "KETTE", None, None, None, None, None,
+                   "UNI-27112026"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    r = client.post(f"/api/entidades/{eid}/importar-planilha", files={"arquivo": ("p.xlsx", buf.getvalue())})
+    assert r.status_code == 200, r.text
+    assert (r.json()["comissoes"], r.json()["ja_no_sistema"]) == (2, 4)
+    db.expire_all()
+    total = lambda seg: db.scalar(select(func.sum(Comissao.bruta)).where(Comissao.seguradora == seg))  # noqa: E731
+    assert (total("ODONTO"), total("YOU"), total("UNI")) == (Decimal("10.00"), Decimal("80.00"), Decimal("30.00"))
+    assert db.scalar(select(ExtratoComissao.bruto).where(ExtratoComissao.codigo == "ODONTO-24112026")) == Decimal("10.00")
+    assert not db.scalar(select(ExtratoComissao.id).where(ExtratoComissao.codigo == "YOU-18112026-1"))
+    r = client.post(f"/api/entidades/{eid}/importar-planilha", files={"arquivo": ("p.xlsx", buf.getvalue())})
+    assert r.json()["comissoes"] == 0

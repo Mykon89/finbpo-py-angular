@@ -430,6 +430,7 @@ class ImportacaoPlanilha(BaseModel):
     categorias_criadas: list[str]
     fornecedores_criados: int
     ignoradas: int
+    ja_no_sistema: int = 0
 
 
 class ComissaoLer(ORM):

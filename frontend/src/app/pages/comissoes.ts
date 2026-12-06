@@ -77,6 +77,9 @@ function lerFiltros(): FiltrosComissao {
         }}
         já pagas), {{ r.recorrencias }} recorrências, {{ r.regras }} regras,
         {{ r.extratos }} extratos e {{ r.comissoes }} linhas de comissão.
+        @if (r.ja_no_sistema) {
+          {{ r.ja_no_sistema }} linhas da planilha já estavam no sistema pelo arquivo da seguradora (não duplicadas).
+        }
         @if (r.categorias_criadas.length) {
           {{ r.categorias_criadas.length }} categorias novas: confira o grupo da DRE em
           <strong>Plano de contas</strong>.
