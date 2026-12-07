@@ -233,6 +233,7 @@ class TituloLer(ORM):
     desconto: Decimal = Decimal("0")
     natureza: Natureza | None = None
     recorrencia_id: int | None = None
+    anexo_nome: str | None = None
     baixas: list[BaixaLer] = []
 
 

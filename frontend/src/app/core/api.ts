@@ -41,6 +41,7 @@ import {
   TipoTitulo,
   Titulo,
   Transacao,
+  DocumentoEnviado,
 } from './models';
 
 type Params = Record<string, string | number | boolean | string[] | undefined | null>;
@@ -313,6 +314,14 @@ export class Api {
       { ano, mes, ids },
       { responseType: 'blob' },
     );
+  }
+  enviarDocumentos(eid: number, arquivos: File[]) {
+    const form = new FormData();
+    for (const a of arquivos) form.append('arquivos', a);
+    return this.http.post<DocumentoEnviado[]>(`${this.e(eid)}/titulos/documentos`, form);
+  }
+  anexoTitulo(eid: number, id: number) {
+    return this.http.get(`${this.e(eid)}/titulos/${id}/anexo`, { responseType: 'blob' });
   }
   extratoMd(eid: number, codigo: string) {
     return this.http.get(`${this.e(eid)}/extratos-comissao/md`, {

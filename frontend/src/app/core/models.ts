@@ -162,6 +162,7 @@ export interface Titulo {
   desconto?: string;
   natureza?: 'fixa' | 'variavel' | null;
   recorrencia_id?: number | null;
+  anexo_nome?: string | null;
   baixas: Baixa[];
 }
 
@@ -748,4 +749,15 @@ export interface FormatoExtrato {
   arquivos: string[];
   exemplos: string[];
   obs: string;
+}
+
+export interface DocumentoEnviado {
+  arquivo: string;
+  tipo: string;
+  nome: string;
+  valor: number | null;
+  vencimento: string | null;
+  situacao: 'ajustado' | 'criado' | 'pergunta' | 'erro';
+  mensagem: string;
+  titulo_id: number | null;
 }

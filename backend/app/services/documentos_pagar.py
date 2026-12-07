@@ -1,0 +1,346 @@
+"""Boletos e recibos de salário enviados antes do pagamento: acertam a previsão (conta a pagar) e ficam anexados.
+
+Lê o PDF (recibo de pagamento de salário: funcionário, competência e líquido; boleto: beneficiário/sacador, CNPJ,
+vencimento e valor, ou a linha digitável) e o nome do arquivo no padrão do escritório
+("04-12-2026_GIOVANNA_SAL_11-2026_AP_2025_93.pdf": data, quem, AP = a pagar, valor). Acha a previsão em aberto
+(regra aprendida > CNPJ do fornecedor > nome na descrição) e passa a valer o valor e o vencimento do documento.
+Sem previsão certa: pergunta na Central de decisões e aprende.
+"""
+
+import base64
+import hashlib
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+
+from app.cripto import cifrar_bytes
+from app.models import Categoria, Contraparte, Natureza, StatusTitulo, TipoTitulo, Titulo
+from app.services import decisoes
+
+MESES = {"JANEIRO": 1, "FEVEREIRO": 2, "MARCO": 3, "ABRIL": 4, "MAIO": 5, "JUNHO": 6, "JULHO": 7, "AGOSTO": 8,
+         "SETEMBRO": 9, "OUTUBRO": 10, "NOVEMBRO": 11, "DEZEMBRO": 12}
+_IGNORAR = {"SAL", "SALARIO", "AP", "AR", "BOLETO", "RECIBO", "PAGTO", "PAGAMENTO", "LTDA", "S/A", "SA", "DE", "DA", "DO",
+            "DOS", "DAS", "E", "ME", "EIRELI", "PAGAMENTOS"}
+ANEXO_MAX = 5 * 1024 * 1024
+
+
+@dataclass
+class Documento:
+    arquivo: str
+    tipo: str = "boleto"  # boleto | salario
+    nome: str = ""  # funcionário ou fornecedor
+    cnpj: str | None = None
+    valor: Decimal | None = None
+    vencimento: date | None = None
+    competencia: date | None = None
+    avisos: list[str] = field(default_factory=list)
+
+    @property
+    def chave(self) -> str:
+        """Quem é, estável mês a mês (para a regra aprendida)."""
+        if self.cnpj:
+            return f"cnpj:{self.cnpj}"
+        return f"{self.tipo}:" + " ".join(_tokens(self.nome)[:3])
+
+
+@dataclass
+class Resultado:
+    arquivo: str
+    tipo: str
+    nome: str
+    valor: Decimal | None
+    vencimento: date | None
+    situacao: str  # ajustado | igual | pergunta | erro
+    mensagem: str
+    titulo_id: int | None = None
+
+
+def _sem_acento(t: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", t or "") if unicodedata.category(c) != "Mn").upper()
+
+
+def _tokens(t: str) -> list[str]:
+    return [x for x in re.findall(r"[A-Z]{3,}", _sem_acento(t)) if x not in _IGNORAR]
+
+
+def _br(t: str) -> Decimal:
+    return Decimal(t.replace(".", "").replace(",", "."))
+
+
+def _dmy(t: str) -> date:
+    d, m, a = (int(x) for x in re.split(r"[/\-.]", t))
+    return date(a, m, d)
+
+
+def e_documento(nome: str) -> bool:
+    """Arquivo no padrão do escritório para contas a pagar: ..._AP_<valor>.pdf"""
+    return bool(re.search(r"_AP_\d+[_,.]\d{2}\.\w+$", nome, re.I))
+
+
+def _do_nome(doc: Documento) -> None:
+    m = re.match(r"^(\d{2})[-_.](\d{2})[-_.](\d{4})_(.+?)_AP_(\d+)[_,.](\d{2})\.\w+$", doc.arquivo, re.I)
+    if not m:
+        return
+    data = date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+    valor = Decimal(f"{m.group(5)}.{m.group(6)}")
+    meio = m.group(4)
+    comp = re.search(r"(\d{2})[-_.](\d{4})", meio)
+    if re.search(r"(^|_)SAL(ARIO)?(_|$)", meio, re.I):
+        doc.tipo = "salario"
+    if comp and not doc.competencia:
+        doc.competencia = date(int(comp.group(2)), int(comp.group(1)), 1)
+    if not doc.nome:
+        doc.nome = " ".join(re.sub(r"(\d{2}[-_.]\d{4})|SAL(ARIO)?", " ", meio.replace("_", " "), flags=re.I).split())
+    if doc.valor is None:
+        doc.valor = valor
+    elif abs(doc.valor - valor) > Decimal("0.01"):
+        doc.avisos.append(f"Valor no nome do arquivo (R$ {valor}) diferente do documento (R$ {doc.valor}): usei o do documento.")
+    if doc.vencimento is None:
+        doc.vencimento = data
+
+
+def _linha_digitavel(txt: str) -> tuple[Decimal, date | None] | None:
+    """Boleto bancário (47 dígitos): fator de vencimento e valor nos 14 últimos."""
+    for m in re.finditer(r"(\d{5}[.\s]?\d{5}\s+\d{5}[.\s]?\d{6}\s+\d{5}[.\s]?\d{6}\s+\d\s+\d{14})", txt):
+        dig = re.sub(r"\D", "", m.group(1))
+        fator, valor = int(dig[33:37]), Decimal(int(dig[37:])) / 100
+        venc = None
+        if fator:
+            base = date(1997, 10, 7) if fator >= 1000 else date(2025, 2, 22)
+            venc = base + timedelta(days=fator)
+            while venc < date(2025, 2, 22):  # fator reiniciou em 22/02/2025 (volta a 1000)
+                venc += timedelta(days=9000)
+        return valor, venc
+    return None
+
+
+def ler(conteudo: bytes, arquivo: str) -> Documento:
+    from app.services.extratos_seguradoras import texto_de_pdf
+
+    doc = Documento(arquivo=arquivo)
+    txt = ""
+    if arquivo.lower().endswith(".pdf"):
+        try:
+            txt = texto_de_pdf(conteudo)
+        except Exception:  # noqa: BLE001 - PDF ilegível: fica só o nome do arquivo
+            doc.avisos.append("Não consegui ler o PDF; usei o nome do arquivo.")
+    up = _sem_acento(txt)
+    if "VALOR LIQUIDO" in up and "FUNCIONARIO" in up:
+        doc.tipo = "salario"
+        try:  # o leitor "cru" (pypdf) dá outra ordem do texto: os dois juntos cobrem os modelos de recibo
+            import io
+
+            import pypdf
+
+            txt += "\n" + "\n".join((pg.extract_text() or "") for pg in pypdf.PdfReader(io.BytesIO(conteudo)).pages)
+        except Exception:  # noqa: BLE001
+            pass
+        mn = (re.search(r"Nome do Funcion[^\n]*\n\s*\d*\s*([^\d\n]{5,}?)\s+\d", txt)
+              or re.search(r"\n\s*([^\d\n]{5,}?)\s*\n\s*Nome do Funcion", txt))
+        if mn:
+            doc.nome = " ".join(mn.group(1).split()).upper()
+        ml = re.search(r"Valor L[ií]quido\s*\n?\s*([\d.]+,\d{2})", txt)
+        if ml:
+            doc.valor = _br(ml.group(1))
+        mc = re.search(r"(JANEIRO|FEVEREIRO|MARCO|ABRIL|MAIO|JUNHO|JULHO|AGOSTO|SETEMBRO|OUTUBRO|NOVEMBRO|DEZEMBRO) DE (\d{4})", up)
+        if mc:
+            doc.competencia = date(int(mc.group(2)), MESES[mc.group(1)], 1)
+        vals = [_br(x) for x in re.findall(r"^\s*(\d{1,3}(?:\.\d{3})*,\d{2})\s*$", txt, re.M)]
+        for a, b, c in zip(vals, vals[1:], vals[2:]):  # total de vencimentos, de descontos e o líquido
+            if doc.valor is None and a > 0 and c > 0 and a - b == c:
+                doc.valor = c
+                break
+    elif txt:
+        ld = _linha_digitavel(txt)
+        if ld:
+            doc.valor, doc.vencimento = ld
+        mv = (re.search(r"Data de Vencimento[\s\S]{0,150}?(\d{2}/\d{2}/\d{4})", txt)
+              or re.search(r"(\d{2}/\d{2}/\d{4})\s*\n\s*Data de Vencimento", txt))
+        if mv and not doc.vencimento:
+            doc.vencimento = _dmy(mv.group(1))
+        mval = (re.search(r"Valor do Documento[\s\S]{0,60}?(\d{1,3}(?:\.\d{3})*,\d{2})", txt)
+                or re.search(r"(\d{1,3}(?:\.\d{3})*,\d{2})\s*\n\s*\(=\)\s*Valor do Documento", txt))
+        if mval and doc.valor is None:
+            doc.valor = _br(mval.group(1))
+        # quem vende é o sacador/avalista quando há intermediário de cobrança (ex.: Segfy via Pagar.me)
+        ms = re.search(r"Sacador/Avalista:\s*(.+?)\s+CNPJ/CPF:\s*([\d./-]+)", txt)
+        mb = re.search(r"Benefici[aá]rio[^\n]*\n(?:[^\n]*\n)??\s*([^\n]+?)\s+CNPJ\s*:?\s*([\d./-]{14,18})", txt)
+        m = ms or mb
+        if m:
+            doc.nome, doc.cnpj = " ".join(m.group(1).split()), re.sub(r"\D", "", m.group(2)) or None
+    _do_nome(doc)
+    if doc.valor is None:
+        raise ValueError(f"{arquivo}: não achei o valor (nem no PDF nem no nome do arquivo ..._AP_123_45.pdf)")
+    return doc
+
+
+def _bate_nome(doc_toks: list[str], texto: str) -> bool:
+    ts = _tokens(texto)
+    return any(a == b or (min(len(a), len(b)) >= 4 and (a.startswith(b) or b.startswith(a))) for a in doc_toks for b in ts)
+
+
+def _candidatos(db: Session, eid: int, doc: Documento) -> list[Titulo]:
+    from app.services.conciliacao_pagar import chave_titulo
+
+    ref = doc.vencimento or (doc.competencia + timedelta(days=36) if doc.competencia else date.today())
+    abertos = db.scalars(select(Titulo).options(selectinload(Titulo.baixas)).where(
+        Titulo.entidade_id == eid, Titulo.tipo == TipoTitulo.PAGAR, Titulo.status.in_([StatusTitulo.ABERTO, StatusTitulo.PARCIAL]),
+        Titulo.vencimento.between(ref - timedelta(days=40), ref + timedelta(days=40)))).all()
+    perto = lambda l: abs((l.vencimento - ref).days)  # noqa: E731
+    r = decisoes.regra(db, eid, "documento_pagar", doc.chave)
+    if r and r.acao.get("titulo"):
+        cs = [l for l in abertos if chave_titulo(l) == r.acao["titulo"] and perto(l) <= 25]
+        if cs:
+            return [min(cs, key=perto)]
+    if doc.cnpj:
+        cps = {c.id for c in db.scalars(select(Contraparte).where(Contraparte.entidade_id == eid, Contraparte.documento == doc.cnpj))}
+        cs = [l for l in abertos if l.contraparte_id in cps and perto(l) <= 25]
+        if cs:
+            return sorted(cs, key=lambda l: (perto(l), abs(l.saldo - doc.valor)))
+    toks = _tokens(doc.nome)
+    nomes_cp = {c.id: c.nome for c in db.scalars(select(Contraparte).where(Contraparte.entidade_id == eid))}
+    cs = [l for l in abertos if perto(l) <= 25 and toks
+          and (_bate_nome(toks, l.descricao) or _bate_nome(toks, nomes_cp.get(l.contraparte_id, "")))]
+    if doc.tipo == "salario":
+        cs = [l for l in cs if re.search(r"SAL", _sem_acento(l.descricao))
+              and (not doc.competencia or not re.search(r"\d{2}/\d{4}", l.descricao)
+                   or f"{doc.competencia:%m/%Y}" in l.descricao)]
+    return sorted(cs, key=lambda l: (perto(l), abs(l.saldo - doc.valor)))
+
+
+def aplicar(db: Session, doc: Documento, tit: Titulo, conteudo: bytes | None) -> str:
+    from app.services.conciliacao_pagar import ajustar_ao_pago
+
+    antes, venc_antes = tit.saldo, tit.vencimento
+    ajustar_ao_pago(tit, doc.valor)
+    if doc.tipo == "boleto" and doc.vencimento:
+        tit.vencimento = doc.vencimento
+    if conteudo and len(conteudo) <= ANEXO_MAX:
+        tit.anexo, tit.anexo_nome = cifrar_bytes(conteudo), doc.arquivo[:255]
+    if abs(antes - doc.valor) <= Decimal("0.05"):
+        return f"{tit.descricao}: valor já era R$ {doc.valor}; documento anexado"
+    return (f"{tit.descricao}: previsão R$ {antes} → R$ {doc.valor}"
+            + (f", vencimento {tit.vencimento:%d/%m/%Y}" if tit.vencimento != venc_antes else "") + "; documento anexado")
+
+
+def processar(db: Session, eid: int, conteudo: bytes, arquivo: str) -> Resultado:
+    try:
+        doc = ler(conteudo, arquivo)
+    except ValueError as e:
+        return Resultado(arquivo, "?", "", None, None, "erro", str(e))
+    cs = _candidatos(db, eid, doc)
+    r = Resultado(arquivo, doc.tipo, doc.nome, doc.valor, doc.vencimento, "ajustado", "")
+    unico = len(cs) == 1 or (len(cs) > 1 and abs(cs[0].saldo - doc.valor) <= Decimal("0.05")
+                             and abs(cs[1].saldo - doc.valor) > Decimal("0.05"))
+    if cs and unico:
+        r.titulo_id = cs[0].id
+        r.mensagem = aplicar(db, doc, cs[0], conteudo)
+        decisoes.fechar_pergunta(db, eid, "documento_pagar", _chave_pergunta(doc))
+    elif not cs and (regra := decisoes.regra(db, eid, "documento_pagar", doc.chave)) and regra.acao.get("criar"):
+        c = regra.acao["criar"]
+        tit = _criar(db, eid, doc, c["categoria_id"], c["descricao"], conteudo)
+        r.titulo_id, r.situacao = tit.id, "criado"
+        r.mensagem = f"Conta a pagar criada (regra aprendida): {tit.descricao} R$ {doc.valor}; documento anexado"
+    else:
+        r.situacao = "pergunta"
+        r.mensagem = "Não achei a previsão com certeza: virou pergunta na Central de decisões."
+        _perguntar(db, eid, doc, conteudo, cs)
+    if doc.avisos:
+        r.mensagem += " · " + " ".join(doc.avisos)
+    db.commit()
+    return r
+
+
+def _chave_pergunta(doc: Documento) -> str:
+    return f"{doc.chave}|{doc.valor}|{doc.vencimento or doc.competencia}"
+
+
+def _perguntar(db: Session, eid: int, doc: Documento, conteudo: bytes, cs: list[Titulo]) -> None:
+    ref = doc.vencimento or (doc.competencia + timedelta(days=36) if doc.competencia else date.today())
+    perto = cs[:5] or sorted(db.scalars(select(Titulo).options(selectinload(Titulo.baixas)).where(
+        Titulo.entidade_id == eid, Titulo.tipo == TipoTitulo.PAGAR, Titulo.status == StatusTitulo.ABERTO,
+        Titulo.vencimento.between(ref - timedelta(days=25), ref + timedelta(days=25)))).all(),
+        key=lambda l: abs(l.saldo - doc.valor))[:5]
+    opcoes = [{"id": f"tit:{l.id}", "rotulo": f"É a conta {l.descricao[:60]} — R$ {l.saldo} (venc. {l.vencimento:%d/%m})"
+               + ("" if abs(l.saldo - doc.valor) <= Decimal("0.05") else f" · passa a R$ {doc.valor}")} for l in perto]
+    opcoes += [{"id": "criar", "rotulo": "Não tem previsão: criar a conta a pagar", "campos": ["categoria_id", "descricao"]},
+               {"id": "ignorar", "rotulo": "Ignorar este documento"}]
+    anexo = base64.b64encode(cifrar_bytes(conteudo)).decode() if conteudo and len(conteudo) <= ANEXO_MAX else None
+    quem = "Recibo de salário" if doc.tipo == "salario" else "Boleto"
+    decisoes.perguntar(
+        db, eid, "documento_pagar", _chave_pergunta(doc), f"{quem} de {doc.nome[:60] or doc.arquivo[:60]}: R$ {doc.valor}",
+        f"{doc.arquivo} · " + (f"vencimento {doc.vencimento:%d/%m/%Y}" if doc.vencimento else "")
+        + (f" · competência {doc.competencia:%m/%Y}" if doc.competencia else "") + ". Qual conta a pagar ele acerta?",
+        {"arquivo": doc.arquivo, "tipo": doc.tipo, "nome": doc.nome, "cnpj": doc.cnpj, "valor": str(doc.valor),
+         "vencimento": doc.vencimento.isoformat() if doc.vencimento else None,
+         "competencia": doc.competencia.isoformat() if doc.competencia else None, "anexo": anexo},
+        opcoes, opcoes[0]["id"] if perto and abs(perto[0].saldo - doc.valor) <= doc.valor * Decimal("0.3") else None)
+
+
+def _doc_do_contexto(ctx: dict) -> Documento:
+    return Documento(arquivo=ctx["arquivo"], tipo=ctx["tipo"], nome=ctx.get("nome") or "", cnpj=ctx.get("cnpj"),
+                     valor=Decimal(ctx["valor"]), vencimento=date.fromisoformat(ctx["vencimento"]) if ctx.get("vencimento") else None,
+                     competencia=date.fromisoformat(ctx["competencia"]) if ctx.get("competencia") else None)
+
+
+def responder(db, p, opcao, valores, sempre, uid):
+    from fastapi import HTTPException
+
+    from app.cripto import decifrar_bytes
+    from app.services.conciliacao_pagar import chave_titulo
+
+    ctx = p.contexto or {}
+    doc = _doc_do_contexto(ctx)
+    conteudo = decifrar_bytes(base64.b64decode(ctx["anexo"])) if ctx.get("anexo") else None
+    p.contexto = {k: v for k, v in ctx.items() if k != "anexo"}  # o arquivo vai para a conta, não fica na pergunta
+    if opcao == "ignorar":
+        return None
+    if opcao.startswith("tit:"):
+        tit = db.scalar(select(Titulo).options(selectinload(Titulo.baixas)).where(Titulo.id == int(opcao[4:]),
+                                                                                    Titulo.entidade_id == p.entidade_id))
+        if tit is None or tit.status not in (StatusTitulo.ABERTO, StatusTitulo.PARCIAL):
+            raise HTTPException(409, "Essa conta não está mais em aberto")
+        aplicar(db, doc, tit, conteudo)
+        if sempre:
+            return decisoes.aprender(db, p.entidade_id, "documento_pagar", doc.chave,
+                                     f"Documentos de {doc.nome[:60]} acertam {tit.descricao[:60]}", {"titulo": chave_titulo(tit)}, uid)
+        return None
+    cat_id = int(valores.get("categoria_id") or 0) or None
+    cat = db.get(Categoria, cat_id) if cat_id else None
+    if not cat or cat.entidade_id != p.entidade_id:
+        raise HTTPException(422, "Escolha a categoria")
+    desc = (valores.get("descricao") or "").strip() or doc.nome or doc.arquivo
+    tit = _criar(db, p.entidade_id, doc, cat.id, desc, conteudo)
+    if sempre:
+        return decisoes.aprender(db, p.entidade_id, "documento_pagar", doc.chave,
+                                 f"Documentos de {doc.nome[:60]}: criar conta a pagar {desc[:50]} ({cat.nome})",
+                                 {"titulo": chave_titulo(tit), "criar": {"categoria_id": cat.id, "descricao": desc[:120]}}, uid)
+    return None
+
+
+def _criar(db: Session, eid: int, doc: Documento, cat_id: int, desc: str, conteudo: bytes | None) -> Titulo:
+    """Documento sem previsão: a conta a pagar nasce dele (valor, vencimento, fornecedor pelo CNPJ)."""
+    venc = doc.vencimento or (doc.competencia + timedelta(days=36) if doc.competencia else date.today())
+    cp = db.scalar(select(Contraparte).where(Contraparte.entidade_id == eid, Contraparte.documento == doc.cnpj)) if doc.cnpj else None
+    comp = doc.competencia or venc.replace(day=1)
+    tit = Titulo(entidade_id=eid, tipo=TipoTitulo.PAGAR, descricao=f"{desc} {comp:%m/%Y}"[:255] if not re.search(r"\d{2}/\d{4}", desc) else desc[:255],
+                 contraparte_id=cp.id if cp else None, categoria_id=cat_id, competencia=comp, vencimento=venc, valor=doc.valor,
+                 natureza=Natureza.VARIAVEL, observacao=f"Criada pelo documento {doc.arquivo}"[:2000])
+    if conteudo and len(conteudo) <= ANEXO_MAX:
+        tit.anexo, tit.anexo_nome = cifrar_bytes(conteudo), doc.arquivo[:255]
+    db.add(tit)
+    db.flush()
+    return tit
+
+
+def hash_arquivo(conteudo: bytes) -> str:
+    return hashlib.sha256(conteudo).hexdigest()
+
+
+decisoes.RESPONDER["documento_pagar"] = responder
+decisoes.TIPOS["documento_pagar"] = "Boleto/recibo sem conta a pagar certa"

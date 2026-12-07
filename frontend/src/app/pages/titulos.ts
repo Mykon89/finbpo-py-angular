@@ -6,6 +6,7 @@ import { EntidadeAtual } from '../core/entidade-atual';
 import { BrlPipe, DataBrPipe, hojeIso } from '../core/formato';
 import {
   Categoria,
+  DocumentoEnviado,
   ExtratoComissao,
   ItemPrevisao,
   StatusTitulo,
@@ -19,10 +20,27 @@ import {
   template: `
     <header class="cabecalho">
       <h1>{{ tipo() === 'pagar' ? 'Contas a pagar' : 'Contas a receber' }}</h1>
+      @if (tipo() === 'pagar') {
+        <label class="botao" title="PDF do boleto ou do recibo de salário: acerta o valor e o vencimento da previsão">
+          Enviar boletos/recibos
+          <input type="file" accept=".pdf,image/*" multiple hidden (change)="enviarDocumentos($event)" />
+        </label>
+      }
       <button class="primario" type="button" (click)="formAberto.set(!formAberto())">
         {{ formAberto() ? 'Fechar' : 'Novo título' }}
       </button>
     </header>
+
+    @if (docs().length) {
+      <div class="cartao aviso">
+        @for (d of docs(); track d.arquivo) {
+          <div>
+            <strong>{{ d.arquivo }}</strong>: {{ d.mensagem }}
+          </div>
+        }
+        <button type="button" class="link" (click)="docs.set([])">Fechar</button>
+      </div>
+    }
 
     @if (formAberto()) {
       <form class="cartao formulario" (ngSubmit)="salvar()">
@@ -201,7 +219,12 @@ import {
           @for (t of titulos(); track t.id) {
             <tr [class.atrasado]="atrasado(t)">
               <td>{{ t.vencimento | dataBr }}</td>
-              <td>{{ t.descricao }}</td>
+              <td>
+                {{ t.descricao }}
+                @if (t.anexo_nome) {
+                  <button type="button" class="link" [title]="t.anexo_nome" (click)="verAnexo(t)">📎</button>
+                }
+              </td>
               <td>{{ nomeCategoria(t.categoria_id) }}</td>
               <td class="num">{{ t.valor | brl }}</td>
               <td class="num">{{ t.saldo | brl }}</td>
@@ -298,6 +321,35 @@ export class Titulos {
   todos = signal(false);
   atrasados = signal(true);
   formAberto = signal(false);
+  docs = signal<DocumentoEnviado[]>([]);
+
+  enviarDocumentos(ev: Event) {
+    const inp = ev.target as HTMLInputElement;
+    const arqs = Array.from(inp.files ?? []);
+    inp.value = '';
+    const eid = this.ent.id();
+    if (!eid || !arqs.length) return;
+    this.api.enviarDocumentos(eid, arqs).subscribe({
+      next: (r) => {
+        this.docs.set(r);
+        this.carregar();
+      },
+      error: (e) => alert(mensagemErro(e)),
+    });
+  }
+
+  verAnexo(t: Titulo) {
+    const eid = this.ent.id();
+    if (!eid) return;
+    this.api.anexoTitulo(eid, t.id).subscribe({
+      next: (b) => {
+        const url = URL.createObjectURL(b);
+        window.open(url, '_blank');
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      },
+      error: (e) => alert(mensagemErro(e)),
+    });
+  }
   erro = signal('');
   hoje = hojeIso();
   opcoesStatus: { valor: StatusTitulo; rotulo: string }[] = [

@@ -69,6 +69,16 @@ def varrer(db: Session, pasta: str | None = None) -> list[ArquivoMonitorado]:
         if not re.search(r"\d{2}[-_.]\d{2}[-_.]\d{4}", arq.name):
             # alguns arquivos (Tokio XLSX, Petlove) só têm a data no nome: usa o dia em que foi baixado
             nome_leitura = f"{arq.stem}_{datetime.fromtimestamp(arq.stat().st_mtime):%d-%m-%Y}{arq.suffix}"
+        from app.services import documentos_pagar
+
+        if documentos_pagar.e_documento(arq.name):  # boleto/recibo "..._AP_123_45.pdf": acerta a conta a pagar
+            r = documentos_pagar.processar(db, eid, conteudo, arq.name)
+            reg.situacao = "erro" if r.situacao == "erro" else "importado"
+            reg.mensagem = r.mensagem[:2000]
+            db.add(reg)
+            db.commit()
+            novos.append(reg)
+            continue
         if arq.suffix.lower() == ".ofx":
             try:
                 rs = bancario.importar_ofx(db, eid, conteudo, arq.name)

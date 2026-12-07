@@ -80,3 +80,15 @@ def decifrar_texto(dado: bytes | None) -> str | None:
     if not dado or not dado.startswith(b"z1"):
         return None
     return zlib.decompress(_c().decrypt(dado[18:], [dado[2:18]])).decode()
+
+
+def cifrar_bytes(dado: bytes) -> bytes:
+    """Arquivo anexado (boleto, recibo de salário): compactado e cifrado."""
+    nonce = os.urandom(16)
+    return b"b1" + nonce + _c().encrypt(zlib.compress(dado, 6), [nonce])
+
+
+def decifrar_bytes(dado: bytes | None) -> bytes | None:
+    if not dado or not dado.startswith(b"b1"):
+        return None
+    return zlib.decompress(_c().decrypt(dado[18:], [dado[2:18]]))

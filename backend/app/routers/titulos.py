@@ -1,7 +1,7 @@
 import uuid
 from datetime import date
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, UploadFile
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import selectinload
 
@@ -89,6 +89,34 @@ def criar(dados: TituloCriar, entidade: EntidadeDep, db: DB):
         titulos.append(t)
     db.commit()
     return titulos
+
+
+@router.post("/documentos")
+async def enviar_documentos(arquivos: list[UploadFile], entidade: EntidadeDep, db: DB):
+    """Boletos e recibos de salário antes do pagamento: acertam a previsão (valor e vencimento) e ficam anexados."""
+    from dataclasses import asdict
+
+    from app.services import documentos_pagar
+
+    saida = []
+    for arq in arquivos:
+        r = documentos_pagar.processar(db, entidade.id, await arq.read(), arq.filename or "documento.pdf")
+        saida.append(asdict(r))
+    return saida
+
+
+@router.get("/{titulo_id}/anexo")
+def baixar_anexo(titulo_id: int, entidade: EntidadeDep, db: DB):
+    from fastapi.responses import Response
+
+    from app.cripto import decifrar_bytes
+
+    t = _obter(db, entidade.id, titulo_id)
+    dado = decifrar_bytes(t.anexo)
+    if not dado:
+        raise HTTPException(404, "Esta conta não tem documento anexado")
+    tipo = "application/pdf" if (t.anexo_nome or "").lower().endswith(".pdf") else "application/octet-stream"
+    return Response(dado, media_type=tipo, headers={"Content-Disposition": f'inline; filename="{t.anexo_nome or "documento"}"'})
 
 
 @router.get("/{titulo_id}", response_model=TituloLer)

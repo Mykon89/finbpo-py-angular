@@ -273,6 +273,8 @@ class Titulo(Base):
     natureza: Mapped[Natureza | None] = mapped_column(_enum(Natureza))
     codigo_externo: Mapped[str | None] = mapped_column(String(40), index=True)  # ID de origem (ex.: M0001 da planilha)
     recorrencia_id: Mapped[int | None] = mapped_column(ForeignKey("recorrencia.id", ondelete="SET NULL"), index=True)
+    anexo: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)  # boleto/recibo cifrado
+    anexo_nome: Mapped[str | None] = mapped_column(String(255))
 
     baixas: Mapped[list["Baixa"]] = relationship(back_populates="titulo", cascade="all, delete-orphan")
 
