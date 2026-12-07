@@ -157,6 +157,9 @@ def verificar(entidade: EntidadeDep, db: DB):
     antes = abertas()
     velhos = decisoes.descartar_arquivos_mensagem_antiga(db, entidade.id)
     rec = decisoes.conciliar_receber(db, entidade.id)
+    from app.services.conciliacao_pagar import conciliar_pagar
+
+    conciliar_pagar(db, entidade.id)  # refaz as perguntas de pagamento sem conta com as sugestões atuais
     grupos = decisoes.gerar_categorias(db, entidade.id)
     from app.models import Segmento
     from app.services import ramos

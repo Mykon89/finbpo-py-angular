@@ -12,6 +12,7 @@ Débito que sobra: regra aprendida (lançar como conta paga / ignorar) ou pergun
 """
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -309,24 +310,94 @@ def _auto_lancar(db, entidade_id: int, livres: list[_Deb]) -> int:
     return n
 
 
+# Bom senso pelo nome de quem recebeu: (texto do favorecido, categorias que combinam, em ordem de preferência)
+_TIPOS_GASTO = [
+    (r"\bPOSTO\b|COMBUST|PETROBRAS|IPIRANGA|\bSHELL\b|\bALE\b|RAIZEN|GASOLIN|ABASTEC",
+     r"combust|abastec|gasolin|ve[ií]culo|frota|transporte|deslocamento"),
+    (r"ESTACIONA|ESTAPAR|ZONA AZUL|PEDAGIO|SEM PARAR|CONECTCAR|VELOE", r"estaciona|ped[aá]gio|ve[ií]culo|transporte|deslocamento"),
+    (r"\bUBER\b|\b99\s?(APP|TAXI|POP)\b|\bTAXI|CABIFY|LOCALIZA|MOVIDA|UNIDAS", r"transporte|deslocamento|uber|t[aá]xi|viage"),
+    (r"RESTAURANTE|LANCHONETE|PADARIA|PANIFIC|CHURRASC|PIZZ|BURGER|IFOOD|CAFE|CAFETERIA|LANCHE|SUSHI|\bBAR\b",
+     r"aliment|refei[cç]|lanche|restaurante"),
+    (r"SUPERMERC|MERCADO|ATACAD|HORTIFRUTI|ASSAI|CARREFOUR|EXTRA\b|PAO DE ACUCAR", r"mercado|aliment|copa|cozinha|limpeza"),
+    (r"FARMACIA|DROGARIA|DROGA\s|PAGUE MENOS|RAIA|PACHECO", r"farm[aá]c|medic|sa[uú]de"),
+    (r"PAPELARIA|KALUNGA|LIVRARIA|GRAFICA", r"papelaria|material de escrit|material de expedi|escrit[oó]rio|gr[aá]fica"),
+    (r"CORREIOS|SEDEX", r"correio|postag|frete"),
+    (r"ELETRO|MAGAZINE|CASAS BAHIA|AMAZON|MERCADO ?LIVRE|KABUM|LEROY|FERRAGEN|MATERIAIS DE CONSTRU",
+     r"equipament|manuten[cç]|material|compras|m[oó]veis"),
+    (r"NEOENERGIA|ENEL|CEB\b|CEMIG|LIGHT\b|COPEL|ENERGIA", r"energia|luz"),
+    (r"CAESB|SABESP|CEDAE|SANEAMENTO|\bAGUA\b", r"[aá]gua|saneamento"),
+    (r"VIVO|CLARO|\bTIM\b|\bOI\b|INTERNET|TELECOM|\bNET\b", r"telefon|internet|telecom|celular"),
+]
+
+
+def categoria_pelo_nome(cats: list[Categoria], texto: str) -> Categoria | None:
+    """Categoria que o nome do favorecido sugere (AUTO POSTO → Combustível), entre as que a empresa tem."""
+    up = unicodedata.normalize("NFKD", texto or "").encode("ascii", "ignore").decode().upper()
+    for padrao, cat_re in _TIPOS_GASTO:
+        if re.search(padrao, up):
+            for parte in cat_re.split("|"):  # a 1ª palavra da lista que existir ganha (combustível antes de transporte)
+                c = next((c for c in cats if re.search(parte, c.nome, re.I)), None)
+                if c:
+                    return c
+    return None
+
+
+def _categoria_sugerida(db, entidade_id: int, t: Transacao, cats: list[Categoria], hist: dict) -> Categoria | None:
+    """Histórico do mesmo favorecido > nome (posto, restaurante...)."""
+    por_id = {c.id: c for c in cats}
+    s = hist.get(t.id)
+    if s and s.categoria_id in por_id and s.confianca >= 0.6:
+        return por_id[s.categoria_id]
+    return categoria_pelo_nome(cats, " ".join(x for x in (t.contraparte_nome, t.complemento, t.descricao) if x))
+
+
+_GENERICAS = {"salario", "sal", "comissao", "conta", "pix", "emitido", "enviado", "outra", "pagamento", "parcela", "parceiro",
+              "parceira", "repasse", "ltda", "servicos", "auto"}
+
+
+def _parece(a: str, b: str) -> bool:
+    """O pagamento e a conta citam a mesma pessoa/empresa (FABIANA CAIXETA x SALARIO FABI CAIXETA)."""
+    from app.services.categorizacao import palavras
+
+    pa, pb = palavras(a) - _GENERICAS, palavras(b) - _GENERICAS
+    return any(x == y or (min(len(x), len(y)) >= 4 and (x.startswith(y) or y.startswith(x))) for x in pa for y in pb)
+
+
 def _perguntar(db, entidade_id: int, livres: list[_Deb], titulos: list[Titulo], saldo: dict) -> None:
+    from app.services.categorizacao import sugerir
+
+    cats = db.scalars(select(Categoria).where(Categoria.entidade_id == entidade_id, Categoria.ativo.is_(True))).all()
+    hist = {s.transacao_id: s for s in sugerir(db, entidade_id)} if livres else {}
     for d in livres:
         t = d.t
-        perto = sorted((l for l in titulos if saldo[l.id] > TOL and abs((t.data - l.vencimento).days) <= 45),
-                       key=lambda l: (abs(saldo[l.id] - d.valor), abs((t.data - l.vencimento).days)))[:5]
-        opcoes = [{"id": f"tit:{l.id}", "rotulo": f"É a conta {l.descricao[:60]} — R$ {saldo[l.id]} (venc. {l.vencimento:%d/%m})"
-                   + ("" if abs(saldo[l.id] - d.valor) <= TOL else f" · a previsão passa a R$ {d.valor}")} for l in perto]
+        nome = t.contraparte_nome or t.complemento or t.descricao
+        cat = _categoria_sugerida(db, entidade_id, t, cats, hist)
+        abertos = [l for l in titulos if saldo[l.id] > TOL and abs((t.data - l.vencimento).days) <= 45]
+        # primeiro as contas do mesmo favorecido ou da categoria sugerida; as de valor parecido só completam a lista
+        afins = [l for l in abertos if (cat and l.categoria_id == cat.id) or (t.contraparte_id and l.contraparte_id == t.contraparte_id)
+                 or _parece(nome, l.descricao)]
+        ordem = lambda l: (abs(saldo[l.id] - d.valor), abs((t.data - l.vencimento).days))  # noqa: E731
+        perto = list(dict.fromkeys(sorted(afins, key=ordem) + sorted(abertos, key=ordem)))[:5]
+        opcoes = []
+        if cat:
+            opcoes.append({"id": f"lancar_cat:{cat.id}", "rotulo": f"Não tem conta: lançar como conta paga em {cat.nome}"})
+        opcoes += [{"id": f"tit:{l.id}", "rotulo": f"É a conta {l.descricao[:60]} — R$ {saldo[l.id]} (venc. {l.vencimento:%d/%m})"
+                    + ("" if abs(saldo[l.id] - d.valor) <= TOL else f" · a previsão passa a R$ {d.valor}")} for l in perto]
         opcoes += [
             {"id": "fornecedor", "rotulo": "É de um fornecedor/sócio que já tem contas (pode pagar várias de uma vez)", "campos": ["fornecedor"]},
-            {"id": "lancar", "rotulo": "Não tem conta: lançar como conta paga", "campos": ["categoria_id", "descricao"]},
+            {"id": "lancar", "rotulo": "Não tem conta: lançar como conta paga (escolher a categoria)", "campos": ["categoria_id", "descricao"]},
             {"id": "socio", "rotulo": "Retirada de sócio (antecipação de lucros)"},
             {"id": "ignorar", "rotulo": "Transferência entre contas / aplicação (não é despesa)"},
         ]
-        nome = t.contraparte_nome or t.complemento or t.descricao
+        # sugere a conta só quando ela tem a ver com o pagamento (mesmo favorecido/categoria/nome) e o valor é próximo,
+        # ou quando o valor é exatamente o da conta; senão, a categoria pelo nome
+        bom = next((l for l in perto if (l in afins and abs(saldo[l.id] - d.valor) <= d.valor * Decimal("0.3"))
+                    or abs(saldo[l.id] - d.valor) <= TOL), None)
+        sugestao = f"tit:{bom.id}" if bom else (f"lancar_cat:{cat.id}" if cat else None)
         decisoes.perguntar(db, entidade_id, "debito_sem_conta", f"tr:{t.id}", f"Pagamento de R$ {d.valor} para {nome[:80]}",
-                           f"{t.data:%d/%m/%Y} · {t.descricao[:120]}. Nenhuma conta a pagar bateu.",
-                           {"ids": [t.id], "nome": nome[:80]}, opcoes,
-                           opcoes[0]["id"] if perto and abs(saldo[perto[0].id] - d.valor) <= d.valor * Decimal("0.3") else None)
+                           f"{t.data:%d/%m/%Y} · {t.descricao[:120]}. Nenhuma conta a pagar bateu."
+                           + (f" Pelo nome, parece {cat.nome}." if cat else ""),
+                           {"ids": [t.id], "nome": nome[:80]}, opcoes, sugestao)
 
 
 def _perguntar_recorrencia(db, entidade_id: int, tit: Titulo, pago: Decimal) -> None:
@@ -387,6 +458,13 @@ def responder_debito(db, p, opcao, valores, sempre, uid):
     if opcao == "socio":
         cat = _categoria_socio(db, p.entidade_id)
         cat_id, desc = (cat.id if cat else None), f"RETIRADA {nome}"[:120]
+    elif opcao.startswith("lancar_cat:"):  # categoria que o nome sugeriu (posto → Combustível)
+        cat = db.get(Categoria, int(opcao.split(":", 1)[1]))
+        if not cat or cat.entidade_id != p.entidade_id:
+            from fastapi import HTTPException
+
+            raise HTTPException(422, "Categoria não encontrada")
+        cat_id, desc = cat.id, (valores.get("descricao") or "").strip() or nome or t.descricao
     else:
         cat_id = int(valores.get("categoria_id") or 0) or None
         cat = db.get(Categoria, cat_id) if cat_id else None

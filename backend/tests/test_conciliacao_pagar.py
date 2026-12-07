@@ -247,3 +247,37 @@ def test_previsao_com_outro_valor_ajusta_ao_pago_e_aprende(client, corretora):
     t = c2.db.get(Titulo, dez.id)
     c2.db.refresh(t)
     assert t.valor == Decimal("1830.40") and t.status == StatusTitulo.PAGO
+
+
+def test_pagamento_ao_posto_sugere_combustivel_e_nao_conta_de_valor_parecido(client, corretora):
+    from app.models import Categoria
+
+    eid = corretora["id"]
+    c = Cenario(eid)
+    outra = c.cat("Material de escritório")
+    comb = Categoria(entidade_id=eid, nome="Combustível", grupo_dre=outra.grupo_dre)
+    c.db.add(comb)
+    c.db.flush()
+    c.titulo("PARCEIRO ZEFERINO", "229.30", date(2026, 12, 15))
+    c.debito("226.18", date(2026, 12, 4), "Pix enviado Auto Posto Ficticio PIX EMITIDO OUTRA IF", nome="Auto Posto Ficticio LTDA")
+    c.rodar()
+    p = c.db.scalar(select(Pendencia).where(Pendencia.tipo == "debito_sem_conta", Pendencia.status == "aberta"))
+    assert p.sugestao == f"lancar_cat:{comb.id}", (p.sugestao, p.opcoes)
+    r = client.post(f"/api/entidades/{eid}/pendencias/{p.id}/responder", json={"opcao": p.sugestao, "sempre": True})
+    assert r.status_code == 200, r.text
+    c.db.expire_all()
+    assert c.db.scalar(select(Titulo).where(Titulo.categoria_id == comb.id)).status == StatusTitulo.PAGO
+
+
+def test_pix_para_funcionaria_sugere_as_contas_dela_e_nao_a_de_valor_parecido(client, corretora):
+    eid = corretora["id"]
+    c = Cenario(eid)
+    c.titulo("MKT FICTICIO 06/2026", "1500.00", date(2026, 12, 15))
+    sal = c.titulo("SALARIO FULANA SOUZA 11/2026", "1644.12", date(2026, 12, 6), cat=c.cat("Salários"))
+    c.titulo("COMISSAO FULANA SOUZA 09/2026", "1318.61", date(2026, 12, 19))
+    c.debito("1507.92", date(2026, 12, 4), "Pix enviado Fulana Rodrigues Sou PIX EMITIDO OUTRA IF",
+             nome="Pix PIX EMITIDO OUTRA IF Pix enviado Fulana Rodrigues Souza ***.503.601-** FA")
+    c.rodar()
+    p = c.db.scalar(select(Pendencia).where(Pendencia.tipo == "debito_sem_conta", Pendencia.status == "aberta"))
+    ids = [o["id"] for o in p.opcoes]
+    assert p.sugestao == f"tit:{sal.id}" and ids.index(f"tit:{sal.id}") < 3, (p.sugestao, p.opcoes)

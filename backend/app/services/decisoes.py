@@ -86,7 +86,7 @@ def perguntar(db: Session, entidade_id: int, tipo: str, chave: str, titulo: str,
             else:
                 ctx[k] = v
         p.contexto, p.opcoes, p.titulo, p.descricao = ctx, opcoes, titulo[:255], descricao
-        p.sugestao = sugestao or p.sugestao
+        p.sugestao = sugestao  # recalculada junto com as opções (sugestão antiga podia ser de uma regra pior)
         p.ocorrencias = len(ctx.get("ids", [])) or p.ocorrencias + 1
         return p
     p = Pendencia(entidade_id=entidade_id, tipo=tipo, chave=chave[:255], titulo=titulo[:255], descricao=descricao,
