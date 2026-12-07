@@ -123,6 +123,53 @@ def aprender_multiplo(db: Session, entidade_id: int, t: Transacao, titulos: list
                       {"categoria_id": cat_id}, uid)
 
 
+def ajustar_ao_pago(tit: Titulo, pago: Decimal) -> None:
+    """Previsão com valor diferente do pago (ex.: salário que muda todo mês): o título passa a valer o que foi pago."""
+    if abs(tit.saldo - pago) <= TOL:
+        return
+    antes = tit.valor
+    tit.valor = (tit.desconto or Decimal("0")) + tit.valor_baixado + pago
+    tit.observacao = ((tit.observacao or "") + f" · previsto R$ {antes}, ajustado ao pago R$ {pago}").strip(" ·")[:2000]
+
+
+def chave_titulo(tit: Titulo) -> str:
+    """O "mesmo" título mês a mês: a recorrência que o gera, senão fornecedor+categoria, senão a descrição sem números."""
+    if tit.recorrencia_id:
+        return f"rec:{tit.recorrencia_id}"
+    if tit.contraparte_id:
+        return f"cp:{tit.contraparte_id}|{tit.categoria_id or ''}"
+    return "tx:" + decisoes._norm(re.sub(r"\d", " ", tit.descricao))[:60]
+
+
+def aprender_ajuste(db: Session, entidade_id: int, t: Transacao, tit: Titulo, uid: int | None) -> None:
+    nome = (t.contraparte_nome or t.complemento or t.descricao)[:60]
+    desc = " ".join(re.sub(r"\d{1,2}/\d{4}|\d", " ", tit.descricao).split())[:60]
+    decisoes.aprender(db, entidade_id, "pagar_ajustar", chave_favorecido(t),
+                      f"Pagamentos para {nome} quitam {desc} (o valor previsto vira o pago)", {"titulo": chave_titulo(tit)}, uid)
+
+
+def _por_regra_ajuste(db, entidade_id: int, livres: list, titulos: list[Titulo], saldo: dict) -> int:
+    """Favorecido aprendido: quita a previsão dele mais próxima da data, com o valor que foi pago."""
+    feitos = 0
+    for d in list(livres):
+        r = decisoes.regra(db, entidade_id, "pagar_ajustar", chave_favorecido(d.t))
+        if not r:
+            continue
+        cand = [l for l in titulos if saldo[l.id] > TOL and chave_titulo(l) == r.acao.get("titulo")
+                and -35 <= (d.t.data - l.vencimento).days <= 25]
+        if not cand:
+            continue
+        tit = min(cand, key=lambda l: abs((d.t.data - l.vencimento).days))
+        ajustar_ao_pago(tit, d.valor)
+        vincular(db, d.t, tit, d.valor)
+        saldo[tit.id] = Decimal(0)
+        tit.observacao = ((tit.observacao or "") + " · conciliado (regra aprendida)").strip(" ·")[:2000]
+        r.vezes_aplicada += 1
+        livres.remove(d)
+        feitos += 1
+    return feitos
+
+
 def _por_combinacao(db, entidade_id: int, livres: list, titulos: list[Titulo], saldo: dict) -> int:
     """Pagamento de favorecido aprendido (ex.: Caju): acha os títulos da categoria que somam o valor e quita todos."""
     feitos = 0
@@ -167,7 +214,8 @@ def conciliar_pagar(db: Session, entidade_id: int, dias: int = 180, perguntar: b
         apelido = decisoes.regra(db, entidade_id, "favorecido", chave_favorecido(t))
         forn = apelido.acao["contraparte_id"] if apelido else t.contraparte_id
         livres.append(_Deb(t, -t.valor, forn, t.categoria_id, f"{t.descricao} {t.complemento or ''}"))
-    feitos = _por_combinacao(db, entidade_id, livres, titulos, saldo)
+    feitos = _por_regra_ajuste(db, entidade_id, livres, titulos, saldo)
+    feitos += _por_combinacao(db, entidade_id, livres, titulos, saldo)
     variaveis_dif: list[tuple[Titulo, Decimal]] = []
     for ps in PASSADAS:
         for d in list(livres):
@@ -266,7 +314,8 @@ def _perguntar(db, entidade_id: int, livres: list[_Deb], titulos: list[Titulo], 
         t = d.t
         perto = sorted((l for l in titulos if saldo[l.id] > TOL and abs((t.data - l.vencimento).days) <= 45),
                        key=lambda l: (abs(saldo[l.id] - d.valor), abs((t.data - l.vencimento).days)))[:5]
-        opcoes = [{"id": f"tit:{l.id}", "rotulo": f"É a conta {l.descricao[:60]} — R$ {saldo[l.id]} (venc. {l.vencimento:%d/%m})"} for l in perto]
+        opcoes = [{"id": f"tit:{l.id}", "rotulo": f"É a conta {l.descricao[:60]} — R$ {saldo[l.id]} (venc. {l.vencimento:%d/%m})"
+                   + ("" if abs(saldo[l.id] - d.valor) <= TOL else f" · a previsão passa a R$ {d.valor}")} for l in perto]
         opcoes += [
             {"id": "fornecedor", "rotulo": "É de um fornecedor/sócio que já tem contas (pode pagar várias de uma vez)", "campos": ["fornecedor"]},
             {"id": "lancar", "rotulo": "Não tem conta: lançar como conta paga", "campos": ["categoria_id", "descricao"]},
@@ -304,10 +353,10 @@ def responder_debito(db, p, opcao, valores, sempre, uid):
     nome = p.contexto.get("nome", "")
     if opcao.startswith("tit:"):
         tit = db.scalar(select(Titulo).options(selectinload(Titulo.baixas)).where(Titulo.id == int(opcao[4:])))
-        v = min(-t.valor, tit.saldo) if -t.valor <= tit.saldo else -t.valor
-        if -t.valor > tit.saldo:
-            tit.valor += -t.valor - tit.saldo
-        vincular(db, t, tit, v)
+        ajustar_ao_pago(tit, -t.valor)  # a previsão passa a valer o que foi pago
+        vincular(db, t, tit, -t.valor)
+        if sempre:
+            aprender_ajuste(db, p.entidade_id, t, tit, uid)
         if sempre and tit.contraparte_id and tit.contraparte_id != t.contraparte_id:
             cp = db.get(Contraparte, tit.contraparte_id)
             return decisoes.aprender(db, p.entidade_id, "favorecido", chave, f"Pagamentos para {nome} são do fornecedor {cp.nome}",

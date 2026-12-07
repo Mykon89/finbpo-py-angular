@@ -171,7 +171,7 @@ def test_um_pagamento_quita_varios_titulos(client, corretora):
     eid = corretora["id"]
     r = client.get(f"/api/entidades/{eid}/conciliacao/{d.id}/abertos").json()
     assert sorted(r["sugestao"]) == sorted(t.id for t in ts)  # achou a combinação que fecha R$ 1.402
-    errado = client.post(f"/api/entidades/{eid}/conciliacao/vincular-varios", json={"transacao_id": d.id, "titulo_ids": [ts[0].id]})
+    errado = client.post(f"/api/entidades/{eid}/conciliacao/vincular-varios", json={"transacao_id": d.id, "titulo_ids": [ts[0].id, ts[1].id]})
     assert errado.status_code == 422 and "somam" in errado.json()["detail"]
     ok = client.post(f"/api/entidades/{eid}/conciliacao/vincular-varios", json={"transacao_id": d.id, "titulo_ids": r["sugestao"]})
     assert ok.status_code == 200 and all(t["status"] == "pago" for t in ok.json())
@@ -222,3 +222,28 @@ def test_liga_ao_banco_o_que_a_planilha_ja_baixou(client, corretora):
     db = _db()
     assert db.get(Transacao, d.id).conciliada and db.get(Transacao, cr.id).conciliada
     assert db.get(ExtratoComissao, ext.id).transacao_id == cr.id
+
+
+def test_previsao_com_outro_valor_ajusta_ao_pago_e_aprende(client, corretora):
+    """Salário que muda todo mês: vincular à previsão com outro valor ajusta o título ao pago; o mês seguinte é sozinho."""
+    eid = corretora["id"]
+    c = Cenario(eid)
+    cat = c.cat("Salários")
+    rec = Recorrencia(entidade_id=eid, tipo=TipoTitulo.PAGAR, descricao="SALARIO FULANA {COMP}", valor=Decimal("1644.12"),
+                      frequencia=Frequencia.MENSAL, inicio=date(2026, 1, 6), natureza=Natureza.VARIAVEL)
+    c.db.add(rec)
+    c.db.flush()
+    nov = c.titulo("SALARIO FULANA 11/2026", "1644.12", date(2026, 12, 6), cat=cat, natureza=Natureza.VARIAVEL, rec=rec.id)
+    dez = c.titulo("SALARIO FULANA 12/2026", "1644.12", date(2027, 1, 7), cat=cat, natureza=Natureza.VARIAVEL, rec=rec.id)
+    c.titulo("OUTRA PESSOA 11/2026", "1644.12", date(2026, 12, 6), cat=cat)
+    d1 = c.debito("2025.93", date(2026, 12, 4), "Pix enviado Fulana Beatriz Mor", nome="Fulana Beatriz Mor")
+    c.db.commit()
+    r = client.post(f"/api/entidades/{eid}/conciliacao/vincular-varios", json={"transacao_id": d1.id, "titulo_ids": [nov.id]})
+    assert r.status_code == 200, r.text
+    assert (r.json()[0]["status"], Decimal(r.json()[0]["valor"])) == ("pago", Decimal("2025.93"))
+    c2 = Cenario(eid)
+    c2.debito("1830.40", date(2027, 1, 5), "Pix enviado Fulana Beatriz Mor", nome="Fulana Beatriz Mor")
+    assert c2.rodar()["conciliados"] == 1
+    t = c2.db.get(Titulo, dez.id)
+    c2.db.refresh(t)
+    assert t.valor == Decimal("1830.40") and t.status == StatusTitulo.PAGO

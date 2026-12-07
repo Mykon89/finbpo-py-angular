@@ -165,10 +165,14 @@ import { Categoria, Conta, Sugestao, Titulo, Transacao } from '../core/models';
                       <button
                         type="button"
                         class="primario"
-                        [disabled]="!fecha(t)"
+                        [disabled]="!fecha(t) && marcados().size !== 1"
                         (click)="vincularMarcados(t)"
                       >
-                        Vincular {{ marcados().size }} título(s)
+                        @if (fecha(t) || marcados().size !== 1) {
+                          Vincular {{ marcados().size }} título(s)
+                        } @else {
+                          Vincular e ajustar a previsão para {{ abs(t.valor) | brl }}
+                        }
                       </button>
                     </div>
                   }

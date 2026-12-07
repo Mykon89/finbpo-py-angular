@@ -395,12 +395,19 @@ def vincular_varios(dados: _VinculoVarios, entidade: EntidadeDep, db: DB, usuari
             raise HTTPException(409, f"{t.descricao}: já pago ou cancelado")
         if (trn.valor < 0) != (t.tipo.value == "pagar"):
             raise HTTPException(422, "Saída só concilia com título a pagar; entrada, com título a receber")
+    from app.services.conciliacao_pagar import aprender_ajuste, aprender_multiplo, ajustar_ao_pago
+
     soma = sum((t.saldo for t in titulos), Decimal("0"))
     if abs(soma - abs(trn.valor)) > Decimal("0.05"):
-        raise HTTPException(422, f"Os títulos somam R$ {soma:,.2f} e o lançamento é de R$ {abs(trn.valor):,.2f}")
+        if len(titulos) > 1:
+            raise HTTPException(422, f"Os títulos somam R$ {soma:,.2f} e o lançamento é de R$ {abs(trn.valor):,.2f}")
+        # uma previsão só, com outro valor (ex.: salário): o título passa a valer o que foi pago, e os próximos
+        # pagamentos desse favorecido quitam a previsão dele sozinhos
+        ajustar_ao_pago(titulos[0], abs(trn.valor))
+        if trn.valor < 0:
+            aprender_ajuste(db, entidade.id, trn, titulos[0], usuario.id)
     for t in titulos:
         vincular(db, trn, t, t.saldo)
-    from app.services.conciliacao_pagar import aprender_multiplo
 
     if trn.valor < 0:
         aprender_multiplo(db, entidade.id, trn, titulos, usuario.id)  # próximos meses: automático
