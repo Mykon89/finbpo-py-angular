@@ -27,6 +27,9 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="FinBPO", version="0.1.0", lifespan=lifespan)
 app.add_middleware(Auditoria)
+from fastapi.middleware.gzip import GZipMiddleware  # noqa: E402
+
+app.add_middleware(GZipMiddleware, minimum_size=1000)  # listas grandes (440 comissões) chegam ~5x menores
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,

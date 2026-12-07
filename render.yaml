@@ -16,5 +16,7 @@ services:
         sync: false
       - key: DADOS_CHAVE  # o MESMO do seu .env, se existir lá
         sync: false
+      - key: DB_PRE_PING  # banco em outro servidor: economiza uma ida ao banco por requisição
+        value: "false"
       - key: TAREFAS_AUTOMATICAS  # e-mails, bancos e pasta continuam só no seu PC (evita tudo em dobro)
         value: "false"

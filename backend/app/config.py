@@ -45,7 +45,8 @@ class Settings(BaseSettings):
     alertas_hora: int = 7  # a partir desta hora (horário do servidor) sai o e-mail do dia
     alertas_sempre: bool = False  # True: manda mesmo quando está tudo em dia
     fechamento_dia: int = 5  # dia do mês em que o fechamento do mês anterior é enviado
-    frontend_dir: str = ""  # versão online: a própria API entrega as telas (Angular compilado) nesta pasta
+    frontend_dir: str = ""
+    db_pre_ping: bool = True  # online com banco distante: false (uma ida ao banco a menos por requisição)  # versão online: a própria API entrega as telas (Angular compilado) nesta pasta
 
     @field_validator("database_url")
     @classmethod
