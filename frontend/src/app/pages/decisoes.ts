@@ -6,10 +6,11 @@ import { EntidadeAtual } from '../core/entidade-atual';
 import { DataBrPipe } from '../core/formato';
 import { Categoria, OpcaoPendencia, Pendencia, ResumoPendencias } from '../core/models';
 import { Perfil } from '../core/perfil';
+import { SeletorCategoria } from '../core/seletor-categoria';
 
 @Component({
   selector: 'app-decisoes',
-  imports: [FormsModule, DataBrPipe],
+  imports: [FormsModule, DataBrPipe, SeletorCategoria],
   template: `
     <header class="cabecalho">
       <h1>Central de decisões</h1>
@@ -107,12 +108,11 @@ import { Perfil } from '../core/perfil';
                 <div class="campos">
                   @for (c of o.campos; track c) {
                     @if (c === 'categoria_id') {
-                      <select [(ngModel)]="valores[p.id][c]" aria-label="Categoria">
-                        <option [ngValue]="undefined">Escolha a categoria…</option>
-                        @for (cat of categoriasPara(p); track cat.id) {
-                          <option [ngValue]="cat.id">{{ cat.nome }}</option>
-                        }
-                      </select>
+                      <app-categoria
+                        [categorias]="categoriasPara(p)"
+                        [sugeridas]="$any(p.contexto?.['categorias_sugeridas'])"
+                        [(ngModel)]="valores[p.id][c]"
+                      />
                     } @else {
                       <input
                         [placeholder]="rotuloCampo(c)"
@@ -308,6 +308,8 @@ export class Decisoes {
         this.escolha[p.id] ??= p.sugestao ?? '';
         this.sempre[p.id] ??= true;
         this.valores[p.id] ??= {};
+        const sug = p.contexto?.['categorias_sugeridas'] as number[] | undefined;
+        if (sug?.length) this.valores[p.id]['categoria_id'] ??= sug[0]; // já vem com a mais provável
       }
       this.lista.set(l);
     });

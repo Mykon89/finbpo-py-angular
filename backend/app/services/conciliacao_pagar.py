@@ -366,6 +366,12 @@ def _parece(a: str, b: str) -> bool:
     return any(x == y or (min(len(x), len(y)) >= 4 and (x.startswith(y) or y.startswith(x))) for x in pa for y in pb)
 
 
+def _sugeridas(cat: Categoria | None, hist, afins: list[Titulo]) -> list[int]:
+    """Categorias para o topo da lista de escolha: pelo nome, pelo histórico do favorecido e das contas parecidas."""
+    ids = ([cat.id] if cat else []) + ([hist.categoria_id] if hist else []) + [l.categoria_id for l in afins if l.categoria_id]
+    return list(dict.fromkeys(ids))[:5]
+
+
 def _perguntar(db, entidade_id: int, livres: list[_Deb], titulos: list[Titulo], saldo: dict) -> None:
     from app.services.categorizacao import sugerir
 
@@ -400,7 +406,8 @@ def _perguntar(db, entidade_id: int, livres: list[_Deb], titulos: list[Titulo], 
         decisoes.perguntar(db, entidade_id, "debito_sem_conta", f"tr:{t.id}", f"Pagamento de R$ {d.valor} para {nome[:80]}",
                            f"{t.data:%d/%m/%Y} · {t.descricao[:120]}. Nenhuma conta a pagar bateu."
                            + (f" Pelo nome, parece {cat.nome}." if cat else ""),
-                           {"ids": [t.id], "nome": nome[:80]}, opcoes, sugestao)
+                           {"ids": [t.id], "nome": nome[:80], "sinal": "-", "categorias_sugeridas": _sugeridas(cat, hist.get(t.id), afins)},
+                           opcoes, sugestao)
 
 
 def _perguntar_recorrencia(db, entidade_id: int, tit: Titulo, pago: Decimal) -> None:

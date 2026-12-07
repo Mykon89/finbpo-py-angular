@@ -338,6 +338,19 @@ def _chave_pergunta(doc: Documento) -> str:
     return f"{doc.chave}|{doc.valor}|{doc.vencimento or doc.competencia}" + (f"|{doc.barra}" if doc.barra else "")
 
 
+def _categorias_sugeridas(db: Session, eid: int, doc: Documento, cs: list[Titulo]) -> list[int]:
+    """Para criar a conta: a das contas parecidas (mesmo fornecedor/nome) e a que o nome sugere (posto → Combustível)."""
+    from app.services.conciliacao_pagar import categoria_pelo_nome
+
+    cats = db.scalars(select(Categoria).where(Categoria.entidade_id == eid, Categoria.ativo.is_(True))).all()
+    pelo_nome = categoria_pelo_nome(cats, doc.nome + " " + doc.arquivo)
+    ids = [l.categoria_id for l in cs if l.categoria_id] + ([pelo_nome.id] if pelo_nome else [])
+    if doc.cnpj:
+        ids += [c for c in db.scalars(select(Titulo.categoria_id).join(Contraparte, Contraparte.id == Titulo.contraparte_id).where(
+            Titulo.entidade_id == eid, Contraparte.documento == doc.cnpj, Titulo.categoria_id.is_not(None)).limit(5))]
+    return list(dict.fromkeys(ids))[:5]
+
+
 def _perguntar(db: Session, eid: int, doc: Documento, conteudo: bytes, cs: list[Titulo]) -> None:
     ref = doc.vencimento or (doc.competencia + timedelta(days=36) if doc.competencia else date.today())
     janela = db.scalars(select(Titulo).options(selectinload(Titulo.baixas)).where(
@@ -361,7 +374,7 @@ def _perguntar(db: Session, eid: int, doc: Documento, conteudo: bytes, cs: list[
         {"arquivo": doc.arquivo, "tipo": doc.tipo, "nome": doc.nome, "cnpj": doc.cnpj, "valor": str(doc.valor),
          "vencimento": doc.vencimento.isoformat() if doc.vencimento else None,
          "competencia": doc.competencia.isoformat() if doc.competencia else None, "barra": doc.barra, "unidade": doc.unidade,
-         "anexo": anexo},
+         "sinal": "-", "categorias_sugeridas": _categorias_sugeridas(db, eid, doc, cs), "anexo": anexo},
         opcoes, opcoes[0]["id"] if perto and (perto[0] in cs or perto[0] in unid
                                               or (not doc.refs and abs(perto[0].saldo - doc.valor) <= doc.valor * Decimal("0.3")))
         else None)

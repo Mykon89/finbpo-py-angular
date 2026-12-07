@@ -4,6 +4,7 @@ import { Api } from '../core/api';
 import { mensagemErro } from '../core/auth';
 import { EntidadeAtual } from '../core/entidade-atual';
 import { BrlPipe, DataBrPipe, hojeIso } from '../core/formato';
+import { SeletorCategoria } from '../core/seletor-categoria';
 import {
   Categoria,
   DocumentoEnviado,
@@ -16,7 +17,7 @@ import {
 
 @Component({
   selector: 'app-titulos',
-  imports: [FormsModule, BrlPipe, DataBrPipe],
+  imports: [FormsModule, BrlPipe, DataBrPipe, SeletorCategoria],
   template: `
     <header class="cabecalho">
       <h1>{{ tipo() === 'pagar' ? 'Contas a pagar' : 'Contas a receber' }}</h1>
@@ -67,14 +68,7 @@ import {
         /></label>
         <label
           >Categoria
-          <select name="categoria" [(ngModel)]="novo.categoria_id">
-            <option [ngValue]="null">—</option>
-            @for (c of categorias(); track c.id) {
-              @if (c.ativo) {
-                <option [ngValue]="c.id">{{ c.nome }}</option>
-              }
-            }
-          </select>
+          <app-categoria name="categoria" [categorias]="categorias()" vazio="—" [(ngModel)]="novo.categoria_id" />
         </label>
         <label class="largo"
           >Observação <input name="observacao" [(ngModel)]="novo.observacao"

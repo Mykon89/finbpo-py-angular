@@ -5,6 +5,7 @@ import { mensagemErro } from '../core/auth';
 import { EntidadeAtual } from '../core/entidade-atual';
 import { BrlPipe, DataBrPipe, hojeIso } from '../core/formato';
 import { AjusteDiaUtil, Categoria, Frequencia, Recorrencia, Titulo } from '../core/models';
+import { SeletorCategoria } from '../core/seletor-categoria';
 
 const FREQUENCIAS: { valor: Frequencia; rotulo: string }[] = [
   { valor: 'mensal', rotulo: 'Mensal' },
@@ -17,7 +18,7 @@ const FREQUENCIAS: { valor: Frequencia; rotulo: string }[] = [
 
 @Component({
   selector: 'app-recorrencias',
-  imports: [FormsModule, BrlPipe, DataBrPipe],
+  imports: [FormsModule, BrlPipe, DataBrPipe, SeletorCategoria],
   template: `
     <header class="cabecalho">
       <h1>Recorrências</h1>
@@ -136,12 +137,7 @@ const FREQUENCIAS: { valor: Frequencia; rotulo: string }[] = [
       </label>
       <label
         >Categoria
-        <select name="cat" [(ngModel)]="novo.categoria_id">
-          <option [ngValue]="null">—</option>
-          @for (c of categoriasAtivas(); track c.id) {
-            <option [ngValue]="c.id">{{ c.nome }}</option>
-          }
-        </select>
+        <app-categoria name="cat" [categorias]="categoriasAtivas()" vazio="—" [(ngModel)]="novo.categoria_id" />
       </label>
       <label
         >Natureza

@@ -5,10 +5,11 @@ import { mensagemErro } from '../core/auth';
 import { EntidadeAtual } from '../core/entidade-atual';
 import { BrlPipe, DataBrPipe, DocumentoPipe } from '../core/formato';
 import { Categoria, Conta, Sugestao, Titulo, Transacao } from '../core/models';
+import { SeletorCategoria } from '../core/seletor-categoria';
 
 @Component({
   selector: 'app-conciliacao',
-  imports: [FormsModule, BrlPipe, DataBrPipe, DocumentoPipe],
+  imports: [FormsModule, BrlPipe, DataBrPipe, DocumentoPipe, SeletorCategoria],
   template: `
     <header class="cabecalho">
       <h1>Conciliação</h1>
@@ -58,18 +59,15 @@ import { Categoria, Conta, Sugestao, Titulo, Transacao } from '../core/models';
               </td>
               <td class="num" [class.neg]="+t.valor < 0">{{ t.valor | brl }}</td>
               <td>
-                <select
+                <app-categoria
+                  [categorias]="categorias()"
+                  [sugeridas]="sugestoes().get(t.id) ? [sugestoes().get(t.id)!.categoria_id] : []"
+                  [busca]="false"
+                  vazio="—"
+                  [rotulo]="'Categoria de ' + t.descricao"
                   [ngModel]="t.categoria_id"
                   (ngModelChange)="categorizar(t, $event)"
-                  [attr.aria-label]="'Categoria de ' + t.descricao"
-                >
-                  <option [ngValue]="null">—</option>
-                  @for (c of categorias(); track c.id) {
-                    @if (c.ativo || c.id === t.categoria_id) {
-                      <option [ngValue]="c.id">{{ c.nome }}</option>
-                    }
-                  }
-                </select>
+                />
                 @if (!t.categoria_id && sugestoes().get(t.id); as s) {
                   <button type="button" class="sugestao" [title]="s.motivo" (click)="aceitar(t, s)">
                     Sugestão: {{ s.categoria }} ({{ pct(s.confianca) }}%) · aceitar

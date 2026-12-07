@@ -154,10 +154,16 @@ def gerar_categorias(db: Session, entidade_id: int, dias: int = 120) -> int:
             continue
         grupos[k].append(t)
         rotulo[k] = r
-    cats = {c.id: c.nome for c in db.scalars(select(Categoria).where(Categoria.entidade_id == entidade_id, Categoria.ativo.is_(True)))}
+    objs = db.scalars(select(Categoria).where(Categoria.entidade_id == entidade_id, Categoria.ativo.is_(True))).all()
+    cats = {c.id: c.nome for c in objs}
+    from app.services.conciliacao_pagar import categoria_pelo_nome
+
     for k, ts in grupos.items():
         votos = Counter(sug[t.id].categoria_id for t in ts if t.id in sug)
-        opcoes = [{"id": f"cat:{c}", "rotulo": f"Categorizar como {cats[c]}"} for c, _ in votos.most_common(3) if c in cats]
+        pelo_nome = categoria_pelo_nome(objs, " ".join(x for x in (ts[0].contraparte_nome, ts[0].complemento, ts[0].descricao) if x)) \
+            if ts[0].valor < 0 else None
+        sugeridas = list(dict.fromkeys([c for c, _ in votos.most_common(3) if c in cats] + ([pelo_nome.id] if pelo_nome else [])))
+        opcoes = [{"id": f"cat:{c}", "rotulo": f"Categorizar como {cats[c]}"} for c in sugeridas]
         opcoes += [{"id": "outra", "rotulo": "Escolher outra categoria", "campos": ["categoria_id"]},
                    {"id": "ignorar", "rotulo": "Não é receita nem despesa (transferência entre contas, aplicação)"}]
         total = sum((t.valor for t in ts), Decimal(0))
@@ -166,7 +172,8 @@ def gerar_categorias(db: Session, entidade_id: int, dias: int = 120) -> int:
                   f"{'Entrada' if entrada else 'Saída'} de {_brl(abs(total))}: {rotulo[k][:110]}",
                   f"{'Dinheiro que ENTROU na conta (receita, reembolso, aporte...)' if entrada else 'Dinheiro que SAIU da conta (despesa, pagamento, retirada...)'}"
                   f" · {len(ts)} lançamento(s). Os lançamentos aparecem abaixo para você identificar.",
-                  {"ids": [t.id for t in ts], "sinal": "+" if entrada else "-"}, opcoes, opcoes[0]["id"] if votos else None)
+                  {"ids": [t.id for t in ts], "sinal": "+" if entrada else "-", "categorias_sugeridas": sugeridas}, opcoes,
+                  opcoes[0]["id"] if sugeridas else None)
     # perguntas abertas no formato antigo (agrupadas pelo código do TED): saem, a nova já cobre os lançamentos
     for p in db.scalars(select(Pendencia).where(Pendencia.entidade_id == entidade_id, Pendencia.tipo == "categoria",
                                                 Pendencia.status == "aberta")):

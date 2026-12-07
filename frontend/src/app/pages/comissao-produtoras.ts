@@ -12,6 +12,7 @@ import {
   UsuarioAdmin,
 } from '../core/models';
 import { Perfil } from '../core/perfil';
+import { SeletorCategoria } from '../core/seletor-categoria';
 import { salvarBlob } from './baixar';
 import { ComissaoDetalhe } from './comissao-detalhe';
 import { SimuladorComissao } from './simulador-comissao';
@@ -35,7 +36,7 @@ const NOMES_MES = [
 
 @Component({
   selector: 'app-comissao-produtoras',
-  imports: [FormsModule, BrlPipe, ComissaoDetalhe, SimuladorComissao],
+  imports: [FormsModule, BrlPipe, ComissaoDetalhe, SimuladorComissao, SeletorCategoria],
   template: `
     <header class="cabecalho">
       <h1>Comissões das produtoras</h1>
@@ -203,12 +204,7 @@ const NOMES_MES = [
             /></label>
             <label
               >Categoria no contas a pagar
-              <select [(ngModel)]="p.categoria_id">
-                <option [ngValue]="null">—</option>
-                @for (c of categorias(); track c.id) {
-                  <option [ngValue]="c.id">{{ c.nome }}</option>
-                }
-              </select>
+              <app-categoria [categorias]="categorias()" vazio="—" [(ngModel)]="p.categoria_id" />
             </label>
             <label
               >Usuário que vê "Minha comissão"
