@@ -98,6 +98,7 @@ async def enviar_documentos(arquivos: list[UploadFile], entidade: EntidadeDep, d
 
     from app.services import documentos_pagar
 
+    documentos_pagar.desfazer_anexos_errados(db, entidade.id)  # o que a versão anterior pôs na conta errada
     saida = []
     for arq in arquivos:
         r = documentos_pagar.processar(db, entidade.id, await arq.read(), arq.filename or "documento.pdf")

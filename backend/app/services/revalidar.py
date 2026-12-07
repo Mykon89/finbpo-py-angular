@@ -107,6 +107,7 @@ def revalidar(db: Session, entidade_id: int) -> int:
     reler(db, entidade_id)
     from app.services import documentos_pagar
 
+    documentos_pagar.desfazer_anexos_errados(db, entidade_id)  # documento que caiu na conta errada (versão anterior)
     documentos_pagar.completar_codigos(db, entidade_id)  # boletos anexados por versão anterior: código de barras
     vinculadas = set(db.scalars(select(ExtratoComissao.transacao_id).where(ExtratoComissao.transacao_id.is_not(None))))
     fechadas = 0

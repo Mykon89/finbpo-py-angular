@@ -25,7 +25,11 @@ from app.services import boleto, decisoes
 MESES = {"JANEIRO": 1, "FEVEREIRO": 2, "MARCO": 3, "ABRIL": 4, "MAIO": 5, "JUNHO": 6, "JULHO": 7, "AGOSTO": 8,
          "SETEMBRO": 9, "OUTUBRO": 10, "NOVEMBRO": 11, "DEZEMBRO": 12}
 _IGNORAR = {"SAL", "SALARIO", "AP", "AR", "BOLETO", "RECIBO", "PAGTO", "PAGAMENTO", "LTDA", "S/A", "SA", "DE", "DA", "DO",
-            "DOS", "DAS", "E", "ME", "EIRELI", "PAGAMENTOS"}
+            "DOS", "DAS", "E", "ME", "EIRELI", "PAGAMENTOS",
+            # palavras de razão social que não dizem quem é (senão "SERV" casa com qualquer "SERVICOS")
+            "SERV", "SERVICO", "SERVICOS", "COMERCIO", "COM", "LOCACAO", "EQUIP", "EQUIPAMENTOS", "INFORMATICA", "TECNOLOGIA",
+            "SOLUCOES", "CONSULTORIA", "ASSESSORIA", "ADMINISTRADORA", "ADMINISTRACAO", "EMPRESA", "GRUPO", "CIA", "COMPANHIA",
+            "PARTICIPACOES", "BRASIL", "INDUSTRIA", "IMP", "EXP", "REPRESENTACOES", "NACIONAL", "LIMITADA"}
 ANEXO_MAX = 5 * 1024 * 1024
 
 
@@ -126,7 +130,7 @@ def _do_nome(doc: Documento) -> None:
         doc.vencimento = data
 
 
-def ler(conteudo: bytes, arquivo: str) -> Documento:
+def ler(conteudo: bytes, arquivo: str, excluir: set[str] | None = None) -> Documento:
     from app.services.extratos_seguradoras import texto_de_pdf
 
     doc = Documento(arquivo=arquivo)
@@ -181,11 +185,23 @@ def ler(conteudo: bytes, arquivo: str) -> Documento:
         if mu:
             doc.unidade = mu.group(1)
         # quem vende é o sacador/avalista quando há intermediário de cobrança (ex.: Segfy via Pagar.me)
-        ms = re.search(r"Sacador/Avalista:\s*(.+?)\s+CNPJ/CPF:\s*([\d./-]+)", txt)
-        mb = re.search(r"Benefici[aá]rio[^\n]*\n(?:[^\n]*\n)??\s*([^\n]+?)\s+CNPJ\s*:?\s*([\d./-]{14,18})", txt)
-        m = ms or mb
-        if m:
-            doc.nome, doc.cnpj = " ".join(m.group(1).split()), re.sub(r"\D", "", m.group(2)) or None
+        padroes = (
+            r"Sacador/Avalista:\s*(.+?)\s+CNPJ/CPF:\s*([\d./-]+)",
+            r"Benefici[aá]rio[^\n]*\n(?:[^\n]*\n)??\s*([^\n]+?)\s+CNPJ\s*:?\s*([\d./-]{14,18})",
+            r"Benefici[aá]rio\s+([^\n]+?)\s*-?\s*CNPJ\s*:?\s*([\d./-]{14,18})",  # "Beneficiário NOME LTDA - CNPJ 00.000..."
+            r"CPF/CNPJ do Benefici[aá]rio[^\n]*\n\s*([^\n]+?)\s+(\d{14}|\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2})",  # cabeçalho e linha abaixo
+        )
+        for pad in padroes:
+            achou = False
+            for m in re.finditer(pad, txt):
+                cnpj = re.sub(r"\D", "", m.group(2))
+                if len(cnpj) != 14 or cnpj in (excluir or ()):  # o CNPJ do pagador (a própria empresa) não é o fornecedor
+                    continue
+                doc.nome, doc.cnpj = " ".join(m.group(1).split()).strip(" -"), cnpj
+                achou = True
+                break
+            if achou:
+                break
     _do_nome(doc)
     if doc.valor is None:
         raise ValueError(f"{arquivo}: não achei o valor (nem no PDF nem no nome do arquivo ..._AP_123_45.pdf)")
@@ -207,7 +223,8 @@ def _pela_unidade(doc: Documento, cs: list[Titulo]) -> list[Titulo]:
     return com or cs
 
 
-def _candidatos(db: Session, eid: int, doc: Documento) -> list[Titulo]:
+def _candidatos(db: Session, eid: int, doc: Documento) -> tuple[list[Titulo], str]:
+    """Contas em aberto que o documento pode acertar e como foram achadas (regra | cnpj | nome)."""
     from app.services.conciliacao_pagar import chave_titulo
 
     ref = doc.vencimento or (doc.competencia + timedelta(days=36) if doc.competencia else date.today())
@@ -221,24 +238,24 @@ def _candidatos(db: Session, eid: int, doc: Documento) -> list[Titulo]:
     if r and r.acao.get("titulo"):
         cs = [l for l in abertos if chave_titulo(l) == r.acao["titulo"] and perto(l) <= 25]
         if cs:
-            return [min(cs, key=perto)]
+            return [min(cs, key=perto)], "regra"
     if doc.cnpj:
         cps = {c.id for c in db.scalars(select(Contraparte).where(Contraparte.entidade_id == eid, Contraparte.documento == doc.cnpj))}
         cs = _pela_unidade(doc, [l for l in abertos if l.contraparte_id in cps and perto(l) <= 25])
         if cs:
-            return sorted(cs, key=lambda l: (perto(l), abs(l.saldo - doc.valor)))
+            return sorted(cs, key=lambda l: (perto(l), abs(l.saldo - doc.valor))), "cnpj"
     nomes_cp = {c.id: c.nome for c in db.scalars(select(Contraparte).where(Contraparte.entidade_id == eid))}
     # o nome do PDF (beneficiário/sacador) ou o que o escritório escreveu no nome do arquivo (TX_COND_SL_102)
     m = re.match(r"^\d{2}[-_.]\d{2}[-_.]\d{4}_(.+?)_AP_", doc.arquivo or "", re.I)
     nomes = [t for t in (_tokens(doc.nome), _tokens(m.group(1).replace("_", " ")) if m else []) if t]
-    cs = [l for l in abertos if perto(l) <= 25
-          and any(_bate_nome(t, l.descricao) or _bate_nome(t, nomes_cp.get(l.contraparte_id, "")) for t in nomes)]
+    na_desc = [l for l in abertos if perto(l) <= 25 and any(_bate_nome(t, l.descricao) for t in nomes)]
+    cs = na_desc or [l for l in abertos if perto(l) <= 25 and any(_bate_nome(t, nomes_cp.get(l.contraparte_id, "")) for t in nomes)]
     if doc.tipo == "salario":
         cs = [l for l in cs if re.search(r"SAL", _sem_acento(l.descricao))
               and (not doc.competencia or not re.search(r"\d{2}/\d{4}", l.descricao)
                    or f"{doc.competencia:%m/%Y}" in l.descricao)]
     cs = _pela_unidade(doc, cs)
-    return sorted(cs, key=lambda l: (perto(l), abs(l.saldo - doc.valor)))
+    return sorted(cs, key=lambda l: (perto(l), abs(l.saldo - doc.valor))), "nome"
 
 
 def aplicar(db: Session, doc: Documento, tit: Titulo, conteudo: bytes | None) -> str:
@@ -257,15 +274,26 @@ def aplicar(db: Session, doc: Documento, tit: Titulo, conteudo: bytes | None) ->
             + (f", vencimento {tit.vencimento:%d/%m/%Y}" if tit.vencimento != venc_antes else "") + "; documento anexado")
 
 
+def _valor_parecido(previsto: Decimal, documento: Decimal) -> bool:
+    """Reajuste, salário com hora extra, conta de consumo: até 50% de diferença ainda é a mesma conta."""
+    maior = max(abs(previsto), abs(documento))
+    return not maior or abs(previsto - documento) <= maior * Decimal("0.5")
+
+
 def processar(db: Session, eid: int, conteudo: bytes, arquivo: str) -> Resultado:
+    from app.models import Entidade
+
+    ent = db.get(Entidade, eid)
     try:
-        doc = ler(conteudo, arquivo)
+        doc = ler(conteudo, arquivo, {ent.documento} if ent and ent.documento else None)
     except ValueError as e:
         return Resultado(arquivo, "?", "", None, None, "erro", str(e))
-    cs = _candidatos(db, eid, doc)
+    cs, como = _candidatos(db, eid, doc)
     r = Resultado(arquivo, doc.tipo, doc.nome, doc.valor, doc.vencimento, "ajustado", "")
     unico = len(cs) == 1 or (len(cs) > 1 and abs(cs[0].saldo - doc.valor) <= Decimal("0.05")
                              and abs(cs[1].saldo - doc.valor) > Decimal("0.05"))
+    if unico and como != "regra" and not _valor_parecido(cs[0].saldo, doc.valor):
+        unico = False  # achou pelo nome/CNPJ mas o valor é outro (R$ 590 x R$ 175): pergunta antes de mexer
     if cs and unico:
         r.titulo_id = cs[0].id
         r.mensagem = aplicar(db, doc, cs[0], conteudo)
@@ -385,6 +413,40 @@ def completar_codigos(db: Session, eid: int) -> int:
         # "" = já tentei e não há código (recibo de salário, PDF sem barras): não relê a cada revalidação
         tit.linha_digitavel = boleto.linha_digitavel(doc.barra) if doc and doc.barra else ""
         feitos += bool(tit.linha_digitavel)
+    db.commit()
+    return feitos
+
+
+def desfazer_anexos_errados(db: Session, eid: int) -> int:
+    """Versão anterior: um documento podia acertar a conta errada só por parecer no nome (boleto LOCATI na TX COND
+    SALA 104). Desfaz quando o nome do arquivo não tem nada a ver com a conta e ninguém confirmou esse vínculo."""
+    from app.models import Pendencia, RegraAprendida
+    from app.services.conciliacao_pagar import chave_titulo
+
+    confirmados = {(p.contexto or {}).get("arquivo") for p in db.scalars(select(Pendencia).where(
+        Pendencia.entidade_id == eid, Pendencia.tipo == "documento_pagar", Pendencia.status != "aberta"))}
+    ensinados = {(r.acao or {}).get("titulo") for r in db.scalars(select(RegraAprendida).where(
+        RegraAprendida.entidade_id == eid, RegraAprendida.tipo == "documento_pagar"))}
+    feitos = 0
+    for tit in db.scalars(select(Titulo).where(Titulo.entidade_id == eid, Titulo.anexo_nome.is_not(None),
+                                               Titulo.observacao.contains("ajustado ao pago"),
+                                               Titulo.status.in_((StatusTitulo.ABERTO, StatusTitulo.PARCIAL)))).all():
+        m = re.match(r"^\d{2}[-_.]\d{2}[-_.]\d{4}_(.+?)_AP_(\d+)[_,.](\d{2})\.\w+$", tit.anexo_nome or "", re.I)
+        if not m or tit.anexo_nome in confirmados or chave_titulo(tit) in ensinados:
+            continue
+        toks = set(_tokens(m.group(1).replace("_", " ")))
+        cp = db.get(Contraparte, tit.contraparte_id) if tit.contraparte_id else None
+        alvo = set(_tokens(tit.descricao)) | set(_tokens(cp.nome if cp else ""))
+        valor_doc = Decimal(f"{m.group(2)}.{m.group(3)}")
+        aj = re.search(r"previsto R\$ ([\d.]+), ajustado ao pago R\$ ([\d.]+)$", tit.observacao or "")
+        if not toks or toks & alvo or not aj or abs(Decimal(aj.group(2)) - valor_doc) > Decimal("0.01") \
+                or abs(tit.saldo - valor_doc) > Decimal("0.01"):
+            continue
+        tit.valor = Decimal(aj.group(1))
+        tit.observacao = ((tit.observacao or "")[:aj.start()].rstrip(" ·")
+                          + f" · documento {tit.anexo_nome} retirado: não era desta conta").strip(" ·")[:2000]
+        tit.anexo, tit.anexo_nome, tit.linha_digitavel = None, None, None
+        feitos += 1
     db.commit()
     return feitos
 

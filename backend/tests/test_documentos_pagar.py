@@ -156,3 +156,49 @@ def test_dois_boletos_iguais_sem_previsao_viram_duas_perguntas(client, corretora
     assert [x["situacao"] for x in r] == ["pergunta", "pergunta"], r
     ps = c.db.scalars(select(Pendencia).where(Pendencia.tipo == "documento_pagar", Pendencia.status == "aberta")).all()
     assert sorted(p.contexto["arquivo"] for p in ps) == ["05-12-2026_TX_COND_SL_102_AP_590_00.pdf", "05-12-2026_TX_COND_SL_104_AP_590_00.pdf"]
+
+
+def _boleto_beneficiario_na_linha(nome: str, cnpj: str, venc: str, valor: str) -> bytes:
+    """Layout em que o beneficiário e o CNPJ vêm na mesma linha, depois do pagador (a própria empresa)."""
+    return _pdf(["Vencimento Agencia/Codigo do Beneficiario", venc, "Valor do Documento", valor,
+                 "Pagador EMPRESA PAGADORA LTDA - CNPJ 11.444.777/0001-61",
+                 f"Beneficiario {nome} - CNPJ {cnpj} Autenticacao Mecanica"])
+
+
+def test_boleto_de_outro_fornecedor_nao_cai_na_conta_do_condominio(client, corretora):
+    eid = corretora["id"]
+    c = Cenario(eid)
+    cond = c.titulo("TX COND SALA 104", "590", date(2026, 12, 5))
+    imp = c.titulo("ALUGUEL IMPRESSORA", "175", date(2026, 12, 5))
+    c.db.commit()
+    pdf = _boleto_beneficiario_na_linha("LOCADORA FICTICIA SERV E LOCACAO LTDA", "11.222.333/0001-81", "03/12/2026", "175,00")
+    r = client.post(f"/api/entidades/{eid}/titulos/documentos",
+                    files=[("arquivos", ("03-12-2026_LOCADORA_AP_175_00.pdf", pdf, "application/pdf"))]).json()
+    assert r[0]["situacao"] == "pergunta" and r[0]["nome"].startswith("LOCADORA FICTICIA"), r
+    c.db.expire_all()
+    assert c.db.get(Titulo, cond.id).valor == Decimal("590") and c.db.get(Titulo, cond.id).anexo_nome is None
+    p = c.db.scalar(select(Pendencia).where(Pendencia.tipo == "documento_pagar", Pendencia.status == "aberta"))
+    assert p.chave.startswith("cnpj:11222333000181")  # CNPJ do beneficiário, não o do pagador
+    resp = client.post(f"/api/entidades/{eid}/pendencias/{p.id}/responder", json={"opcao": f"tit:{imp.id}", "sempre": True})
+    assert resp.status_code == 200, resp.text
+    c.db.expire_all()
+    assert c.db.get(Titulo, imp.id).anexo_nome == "03-12-2026_LOCADORA_AP_175_00.pdf"
+
+
+def test_conta_que_recebeu_documento_errado_na_versao_anterior_volta_sozinha(client, corretora):
+    from app.services import documentos_pagar
+
+    eid = corretora["id"]
+    c = Cenario(eid)
+    cond = c.titulo("TX COND SALA 104", "175", date(2026, 12, 3))
+    certo = c.titulo("SALARIO FULANA", "2025.93", date(2026, 12, 5))
+    cond.anexo, cond.anexo_nome = b"x", "03-12-2026_LOCADORA_AP_175_00.pdf"
+    cond.observacao = "previsto R$ 590.00, ajustado ao pago R$ 175.00"
+    certo.anexo, certo.anexo_nome = b"x", "04-12-2026_FULANA_SAL_11-2026_AP_2025_93.pdf"
+    certo.observacao = "previsto R$ 1644.12, ajustado ao pago R$ 2025.93"
+    c.db.commit()
+    assert documentos_pagar.desfazer_anexos_errados(c.db, eid) == 1
+    c.db.expire_all()
+    t = c.db.get(Titulo, cond.id)
+    assert t.valor == Decimal("590.00") and t.anexo_nome is None and "retirado" in t.observacao
+    assert c.db.get(Titulo, certo.id).anexo_nome is not None
