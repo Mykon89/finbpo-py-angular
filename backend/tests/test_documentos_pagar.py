@@ -127,3 +127,32 @@ def test_codigo_de_barras_da_imagem_acerta_a_previsao_e_fica_para_copiar(client,
     c.db.commit()
     assert documentos_pagar.completar_codigos(c.db, eid) == 1
     assert c.db.get(Titulo, t.id).linha_digitavel == boleto.linha_digitavel(BARRA)
+
+
+def test_dois_boletos_do_mesmo_condominio_vao_cada_um_para_sua_sala(client, corretora):
+    eid = corretora["id"]
+    c = Cenario(eid)
+    s102 = c.titulo("TX COND SALA 102", "590", date(2026, 12, 5))
+    s104 = c.titulo("TX COND SALA 104", "590", date(2026, 12, 5))
+    c.db.commit()
+    arqs = [("arquivos", (f"05-12-2026_TX_COND_SL_{n}_AP_590_00.pdf", _boleto("05/12/2026", "590,00") + n.encode(), "application/pdf"))
+            for n in ("102", "104")]
+    r = client.post(f"/api/entidades/{eid}/titulos/documentos", files=arqs).json()
+    assert [(x["situacao"], x["titulo_id"]) for x in r] == [("ajustado", s102.id), ("ajustado", s104.id)], r
+    c.db.expire_all()
+    assert c.db.get(Titulo, s102.id).anexo_nome.endswith("102_AP_590_00.pdf")
+    assert c.db.get(Titulo, s104.id).anexo_nome.endswith("104_AP_590_00.pdf")
+
+
+def test_dois_boletos_iguais_sem_previsao_viram_duas_perguntas(client, corretora):
+    eid = corretora["id"]
+    c = Cenario(eid)
+    c.titulo("CONDOMINIO GERAL", "590", date(2026, 12, 5))
+    c.titulo("CONDOMINIO OUTRO", "590", date(2026, 12, 5))
+    c.db.commit()
+    arqs = [("arquivos", (f"05-12-2026_TX_COND_SL_{n}_AP_590_00.pdf", _boleto("05/12/2026", "590,00"), "application/pdf"))
+            for n in ("102", "104")]
+    r = client.post(f"/api/entidades/{eid}/titulos/documentos", files=arqs).json()
+    assert [x["situacao"] for x in r] == ["pergunta", "pergunta"], r
+    ps = c.db.scalars(select(Pendencia).where(Pendencia.tipo == "documento_pagar", Pendencia.status == "aberta")).all()
+    assert sorted(p.contexto["arquivo"] for p in ps) == ["05-12-2026_TX_COND_SL_102_AP_590_00.pdf", "05-12-2026_TX_COND_SL_104_AP_590_00.pdf"]

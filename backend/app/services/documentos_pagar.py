@@ -39,14 +39,26 @@ class Documento:
     vencimento: date | None = None
     competencia: date | None = None
     barra: str | None = None  # código de barras (44 dígitos) do boleto
+    unidade: str | None = None  # "Unidade: 102" do boleto de condomínio
+    numeros_arquivo: list[str] = field(default_factory=list)  # "TX_COND_SL_102" no nome do arquivo
     avisos: list[str] = field(default_factory=list)
 
     @property
-    def chave(self) -> str:
-        """Quem é, estável mês a mês (para a regra aprendida)."""
+    def refs(self) -> list[str]:
+        """Números que separam contas do mesmo fornecedor: sala/unidade 102 x 104, apto, contrato."""
+        nums = re.findall(r"(?<!\d)\d{1,6}(?!\d)", self.nome or "")
+        return list(dict.fromkeys(nums + self.numeros_arquivo + ([self.unidade] if self.unidade else [])))
+
+    @property
+    def chave_antiga(self) -> str:
         if self.cnpj:
             return f"cnpj:{self.cnpj}"
         return f"{self.tipo}:" + " ".join(_tokens(self.nome)[:3])
+
+    @property
+    def chave(self) -> str:
+        """Quem é, estável mês a mês (para a regra aprendida); com a unidade, cada sala tem a sua regra."""
+        return self.chave_antiga + (" #" + "-".join(self.refs) if self.refs else "")
 
 
 @dataclass
@@ -83,6 +95,14 @@ def e_documento(nome: str) -> bool:
     return bool(re.search(r"_AP_\d+[_,.]\d{2}\.\w+$", nome, re.I))
 
 
+def _numeros_do_arquivo(arquivo: str) -> list[str]:
+    m = re.match(r"^\d{2}[-_.]\d{2}[-_.]\d{4}_(.+?)_AP_\d+[_,.]\d{2}\.\w+$", arquivo or "", re.I)
+    if not m:
+        return []
+    meio = re.sub(r"\d{2}[-_.]\d{4}", " ", m.group(1)).replace("_", " ")  # tira a competência (SAL_11-2026)
+    return re.findall(r"(?<!\d)\d{1,6}(?!\d)", meio)
+
+
 def _do_nome(doc: Documento) -> None:
     m = re.match(r"^(\d{2})[-_.](\d{2})[-_.](\d{4})_(.+?)_AP_(\d+)[_,.](\d{2})\.\w+$", doc.arquivo, re.I)
     if not m:
@@ -95,6 +115,7 @@ def _do_nome(doc: Documento) -> None:
         doc.tipo = "salario"
     if comp and not doc.competencia:
         doc.competencia = date(int(comp.group(2)), int(comp.group(1)), 1)
+    doc.numeros_arquivo = _numeros_do_arquivo(doc.arquivo)
     if not doc.nome:
         doc.nome = " ".join(re.sub(r"(\d{2}[-_.]\d{4})|SAL(ARIO)?", " ", meio.replace("_", " "), flags=re.I).split())
     if doc.valor is None:
@@ -156,6 +177,9 @@ def ler(conteudo: bytes, arquivo: str) -> Documento:
                 or re.search(r"(\d{1,3}(?:\.\d{3})*,\d{2})\s*\n\s*\(=\)\s*Valor do Documento", txt))
         if mval and doc.valor is None:
             doc.valor = _br(mval.group(1))
+        mu = re.search(r"Unidade(?:\(s\))?\s*:\s*(\d{1,6})(?!\d)", txt)
+        if mu:
+            doc.unidade = mu.group(1)
         # quem vende é o sacador/avalista quando há intermediário de cobrança (ex.: Segfy via Pagar.me)
         ms = re.search(r"Sacador/Avalista:\s*(.+?)\s+CNPJ/CPF:\s*([\d./-]+)", txt)
         mb = re.search(r"Benefici[aá]rio[^\n]*\n(?:[^\n]*\n)??\s*([^\n]+?)\s+CNPJ\s*:?\s*([\d./-]{14,18})", txt)
@@ -173,6 +197,16 @@ def _bate_nome(doc_toks: list[str], texto: str) -> bool:
     return any(a == b or (min(len(a), len(b)) >= 4 and (a.startswith(b) or b.startswith(a))) for a in doc_toks for b in ts)
 
 
+def _pela_unidade(doc: Documento, cs: list[Titulo]) -> list[Titulo]:
+    """Mesmo fornecedor e valor (condomínio das salas 102 e 104): fica a conta cuja descrição tem o número do documento."""
+    if not doc.refs or len(cs) < 2:
+        return cs
+    def tem(l: Titulo, n: str) -> bool:
+        return bool(re.search(rf"(?<!\d)0*{n.lstrip('0') or '0'}(?!\d)", l.descricao or ""))
+    com = [l for l in cs if any(tem(l, n) for n in doc.refs)]
+    return com or cs
+
+
 def _candidatos(db: Session, eid: int, doc: Documento) -> list[Titulo]:
     from app.services.conciliacao_pagar import chave_titulo
 
@@ -181,24 +215,29 @@ def _candidatos(db: Session, eid: int, doc: Documento) -> list[Titulo]:
         Titulo.entidade_id == eid, Titulo.tipo == TipoTitulo.PAGAR, Titulo.status.in_([StatusTitulo.ABERTO, StatusTitulo.PARCIAL]),
         Titulo.vencimento.between(ref - timedelta(days=40), ref + timedelta(days=40)))).all()
     perto = lambda l: abs((l.vencimento - ref).days)  # noqa: E731
-    r = decisoes.regra(db, eid, "documento_pagar", doc.chave)
+    # regra aprendida antes da unidade entrar na chave só vale para documento sem número (senão 104 cairia na 102)
+    r = decisoes.regra(db, eid, "documento_pagar", doc.chave) or (
+        None if doc.refs else decisoes.regra(db, eid, "documento_pagar", doc.chave_antiga))
     if r and r.acao.get("titulo"):
         cs = [l for l in abertos if chave_titulo(l) == r.acao["titulo"] and perto(l) <= 25]
         if cs:
             return [min(cs, key=perto)]
     if doc.cnpj:
         cps = {c.id for c in db.scalars(select(Contraparte).where(Contraparte.entidade_id == eid, Contraparte.documento == doc.cnpj))}
-        cs = [l for l in abertos if l.contraparte_id in cps and perto(l) <= 25]
+        cs = _pela_unidade(doc, [l for l in abertos if l.contraparte_id in cps and perto(l) <= 25])
         if cs:
             return sorted(cs, key=lambda l: (perto(l), abs(l.saldo - doc.valor)))
-    toks = _tokens(doc.nome)
     nomes_cp = {c.id: c.nome for c in db.scalars(select(Contraparte).where(Contraparte.entidade_id == eid))}
-    cs = [l for l in abertos if perto(l) <= 25 and toks
-          and (_bate_nome(toks, l.descricao) or _bate_nome(toks, nomes_cp.get(l.contraparte_id, "")))]
+    # o nome do PDF (beneficiário/sacador) ou o que o escritório escreveu no nome do arquivo (TX_COND_SL_102)
+    m = re.match(r"^\d{2}[-_.]\d{2}[-_.]\d{4}_(.+?)_AP_", doc.arquivo or "", re.I)
+    nomes = [t for t in (_tokens(doc.nome), _tokens(m.group(1).replace("_", " ")) if m else []) if t]
+    cs = [l for l in abertos if perto(l) <= 25
+          and any(_bate_nome(t, l.descricao) or _bate_nome(t, nomes_cp.get(l.contraparte_id, "")) for t in nomes)]
     if doc.tipo == "salario":
         cs = [l for l in cs if re.search(r"SAL", _sem_acento(l.descricao))
               and (not doc.competencia or not re.search(r"\d{2}/\d{4}", l.descricao)
                    or f"{doc.competencia:%m/%Y}" in l.descricao)]
+    cs = _pela_unidade(doc, cs)
     return sorted(cs, key=lambda l: (perto(l), abs(l.saldo - doc.valor)))
 
 
@@ -247,7 +286,8 @@ def processar(db: Session, eid: int, conteudo: bytes, arquivo: str) -> Resultado
 
 
 def _chave_pergunta(doc: Documento) -> str:
-    return f"{doc.chave}|{doc.valor}|{doc.vencimento or doc.competencia}"
+    # o código de barras separa dois boletos iguais (mesmo condomínio, valor e dia): cada um é uma pergunta
+    return f"{doc.chave}|{doc.valor}|{doc.vencimento or doc.competencia}" + (f"|{doc.barra}" if doc.barra else "")
 
 
 def _perguntar(db: Session, eid: int, doc: Documento, conteudo: bytes, cs: list[Titulo]) -> None:
@@ -268,14 +308,16 @@ def _perguntar(db: Session, eid: int, doc: Documento, conteudo: bytes, cs: list[
         + (f" · competência {doc.competencia:%m/%Y}" if doc.competencia else "") + ". Qual conta a pagar ele acerta?",
         {"arquivo": doc.arquivo, "tipo": doc.tipo, "nome": doc.nome, "cnpj": doc.cnpj, "valor": str(doc.valor),
          "vencimento": doc.vencimento.isoformat() if doc.vencimento else None,
-         "competencia": doc.competencia.isoformat() if doc.competencia else None, "anexo": anexo},
+         "competencia": doc.competencia.isoformat() if doc.competencia else None, "barra": doc.barra, "unidade": doc.unidade,
+         "anexo": anexo},
         opcoes, opcoes[0]["id"] if perto and abs(perto[0].saldo - doc.valor) <= doc.valor * Decimal("0.3") else None)
 
 
 def _doc_do_contexto(ctx: dict) -> Documento:
     return Documento(arquivo=ctx["arquivo"], tipo=ctx["tipo"], nome=ctx.get("nome") or "", cnpj=ctx.get("cnpj"),
                      valor=Decimal(ctx["valor"]), vencimento=date.fromisoformat(ctx["vencimento"]) if ctx.get("vencimento") else None,
-                     competencia=date.fromisoformat(ctx["competencia"]) if ctx.get("competencia") else None)
+                     competencia=date.fromisoformat(ctx["competencia"]) if ctx.get("competencia") else None,
+                     barra=ctx.get("barra"), unidade=ctx.get("unidade"), numeros_arquivo=_numeros_do_arquivo(ctx["arquivo"]))
 
 
 def responder(db, p, opcao, valores, sempre, uid):
