@@ -181,3 +181,45 @@ def test_dois_extratos_pagos_num_credito_com_iss_recalculado(client, corretora):
     credito(d2, "287.80", b"y2")
     db.commit()
     assert decisoes.conciliar_receber(db, eid)["conciliados"] == 1
+
+
+def test_dois_extratos_da_mesma_seguradora_no_mesmo_dia_nao_se_sobrepoem(client, corretora):
+    """Allianz 01/12: dois PDFs com o mesmo código pela data (R$ 157,11 e R$ 138,41) pagos num Pix de R$ 295,52."""
+    from app.models import ContaFinanceira, ExtratoComissao, OrigemTransacao, TipoConta, Transacao
+    from app.services import comissoes, decisoes
+    from app.services.extratos_seguradoras import Extrato, Grupo
+
+    eid = corretora["id"]
+    db = _db()
+    d = date(2026, 12, 1)
+
+    nomes = {"111111": "ANA FICTICIA", "222222": "BRUNO FICTICIO", "333333": "CARLA FICTICIA"}
+
+    def ext(apolices: list[tuple[str, str]], bruto: str, iss: str) -> Extrato:
+        gs = [Grupo(a, "AUTO", nomes[a], Decimal(v), parcela_fixa="1/10") for a, v in apolices]
+        return Extrato("ALLIANZ-01122026", "ALLIANZ", d, "", Decimal(bruto), Decimal(iss), Decimal(bruto) - Decimal(iss), grupos=gs, linhas=len(gs))
+
+    um = ext([("111111", "163.61")], "163.61", "6.50")
+    dois = ext([("222222", "144.11"), ("333333", "0.02")], "144.13", "5.72")
+    comissoes.gravar(db, eid, [um], "ALLIANZ_EXTRATO_01-12-2026_2.pdf")
+    comissoes.gravar(db, eid, [dois], "ALLIANZ_EXTRATO_01-12-2026_1.pdf")
+    db.commit()
+    exts = db.scalars(select(ExtratoComissao).where(ExtratoComissao.seguradora == "ALLIANZ")).all()
+    assert sorted(e.codigo for e in exts) == ["ALLIANZ-01122026", "ALLIANZ-01122026-2"]
+    assert sorted(e.liquido for e in exts) == [Decimal("138.41"), Decimal("157.11")]
+    # reimportar os dois não duplica nem troca um pelo outro
+    comissoes.gravar(db, eid, [ext([("222222", "144.11"), ("333333", "0.02")], "144.13", "5.72")], "x.pdf")
+    comissoes.gravar(db, eid, [ext([("111111", "163.61")], "163.61", "6.50")], "y.pdf")
+    db.commit()
+    assert len(db.scalars(select(ExtratoComissao).where(ExtratoComissao.seguradora == "ALLIANZ")).all()) == 2
+    # o Pix com a soma concilia os dois
+    conta = ContaFinanceira(entidade_id=eid, tipo=TipoConta.CORRENTE, nome="Banco")
+    db.add(conta)
+    db.flush()
+    db.add(Transacao(conta_id=conta.id, data=d, valor=Decimal("295.52"), origem=OrigemTransacao.OFX, descricao="Pix recebido Allianz",
+                     contraparte_nome="Allianz Seguros S a", contraparte_documento="61573796000166", hash="allianz-pix"))
+    db.commit()
+    decisoes.conciliar_receber(db, eid)
+    db.expire_all()
+    exts = db.scalars(select(ExtratoComissao).where(ExtratoComissao.seguradora == "ALLIANZ")).all()
+    assert all(e.transacao_id for e in exts), [(e.codigo, e.recebido_valor) for e in exts]

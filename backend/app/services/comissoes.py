@@ -379,6 +379,35 @@ def _completar_extrato(db: Session, entidade_id: int, ext, e, r) -> None:
         r.avisos.append(f"{n_sem} linha(s) do arquivo não estão no sistema (R$ {sem:,.2f}): confira a planilha.")
 
 
+def _codigo_do_documento(db: Session, entidade_id: int, e: Extrato) -> str:
+    """Dois extratos da mesma seguradora no mesmo dia (Allianz 01/12: R$ 157,11 e R$ 138,41, pagos num Pix só) têm o
+    mesmo código pela data. Se as apólices não têm nada em comum com o que já está gravado, é outro documento:
+    ganha "-2", "-3"... Reimportar o mesmo arquivo (ou uma versão corrigida dele) cai no código que tem as mesmas apólices."""
+    novas = {_apol(g.apolice) for g in e.grupos if g.bruta and _apol(g.apolice)}
+    if not novas:
+        return e.codigo
+    livre = None
+    for n in range(1, 30):
+        cod = e.codigo if n == 1 else f"{e.codigo}-{n}"
+        ext = db.scalar(select(ExtratoComissao).where(ExtratoComissao.entidade_id == entidade_id, ExtratoComissao.codigo == cod))
+        if ext is None:
+            livre = livre or cod
+            if n > 1:
+                break
+            continue
+        if ext.arquivo == "planilha":
+            return cod  # da planilha (pode juntar os dois): segue a regra de sempre
+        linhas = db.execute(select(Comissao.apolice, Comissao.cliente).where(Comissao.extrato_id == ext.id)).all()
+        gravadas = {_apol(a) for a, _ in linhas if _apol(a)}
+        # o mesmo documento: alguma apólice ou segurado em comum, ou o mesmo total (leitor antigo gravou a apólice de
+        # outro jeito, ex.: Unity com o código do contrato)
+        if (not linhas or any(_bate_apol(a, b) for a in novas for b in gravadas)
+                or ({_nome_chave(c or "") for _, c in linhas} & {_nome_chave(g.cliente or "") for g in e.grupos if g.bruta}) - {""}
+                or (e.bruto and abs((ext.bruto or Decimal("0")) - e.bruto) <= Decimal("0.05"))):
+            return cod
+    return livre or e.codigo
+
+
 def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str, conteudo: bytes | str | None = None) -> list[ResultadoExtrato]:
     """`conteudo`: o arquivo (ou o texto já lido) — guardado como .md leve e cifrado, para reler e consultar depois."""
     from app.cripto import cifrar_texto
@@ -388,6 +417,8 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str,
     if conteudo:
         texto = conteudo if isinstance(conteudo, str) else texto_do_arquivo(conteudo)
         guardado = cifrar_texto(para_md(texto, arquivo, extratos))
+    for e in extratos:
+        e.codigo = _codigo_do_documento(db, entidade_id, e)
     vinc = Vinculos(db, entidade_id)
     fech = Fechamento(db, entidade_id)
     saida = []
