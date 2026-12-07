@@ -281,3 +281,31 @@ def test_pix_para_funcionaria_sugere_as_contas_dela_e_nao_a_de_valor_parecido(cl
     p = c.db.scalar(select(Pendencia).where(Pendencia.tipo == "debito_sem_conta", Pendencia.status == "aberta"))
     ids = [o["id"] for o in p.opcoes]
     assert p.sugestao == f"tit:{sal.id}" and ids.index(f"tit:{sal.id}") < 3, (p.sugestao, p.opcoes)
+
+
+def test_estorno_anula_um_dos_pagamentos_e_o_outro_continua(client, corretora):
+    from app.models import Transacao
+
+    eid = corretora["id"]
+    c = Cenario(eid)
+    c.titulo("CONTA QUALQUER", "999", date(2026, 11, 5))
+    p1 = c.debito("226.18", date(2026, 12, 4), "Pix enviado Auto Posto Ficticio PIX EMITIDO OUTRA IF", nome="Auto Posto Ficticio LTDA")
+    p2 = c.debito("226.18", date(2026, 12, 4), "Pix enviado Auto Posto Ficticio PIX EMITIDO OUTRA IF", nome="Auto Posto Ficticio LTDA")
+    p1.contraparte_documento = p2.contraparte_documento = "11222333000181"
+    c.n += 1
+    est = Transacao(conta_id=c.conta.id, data=date(2026, 12, 4), valor=Decimal("226.18"), origem=p1.origem,
+                    descricao="Estorno Pix 11.222.333/0001-81 ESTORNO PIX EMITIDO", hash="estorno-teste",
+                    contraparte_nome="Auto Posto Ficticio LTDA")
+    c.db.add(est)
+    c.rodar()
+    c.db.expire_all()
+    est = c.db.get(Transacao, est.id)
+    pares = [t for t in (c.db.get(Transacao, p1.id), c.db.get(Transacao, p2.id)) if t.categoria_origem == "estorno"]
+    assert est.conciliada and est.categoria_origem == "estorno" and len(pares) == 1
+    perg = c.db.scalars(select(Pendencia).where(Pendencia.tipo == "debito_sem_conta", Pendencia.status == "aberta")).all()
+    assert len(perg) == 1  # só o abastecimento que valeu continua perguntando
+    # a Central não pergunta a categoria do estorno
+    from app.services import decisoes
+
+    decisoes.gerar_categorias(c.db, eid)
+    assert not c.db.scalars(select(Pendencia).where(Pendencia.tipo == "categoria", Pendencia.status == "aberta")).all()

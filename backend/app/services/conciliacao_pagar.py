@@ -195,6 +195,9 @@ def _por_combinacao(db, entidade_id: int, livres: list, titulos: list[Titulo], s
 
 
 def conciliar_pagar(db: Session, entidade_id: int, dias: int = 180, perguntar: bool = True) -> dict:
+    from app.services import estornos
+
+    estornos.parear(db, entidade_id, dias)  # pagamento devolvido pelo banco: a saída e o estorno se anulam
     debitos_t = db.scalars(
         select(Transacao).join(ContaFinanceira).where(
             ContaFinanceira.entidade_id == entidade_id, Transacao.valor < 0, Transacao.conciliada.is_(False),

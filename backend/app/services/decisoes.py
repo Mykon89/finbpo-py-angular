@@ -130,8 +130,10 @@ def _brl(v: Decimal) -> str:
 
 def gerar_categorias(db: Session, entidade_id: int, dias: int = 120) -> int:
     """Lançamentos que as regras não categorizaram viram uma pergunta por contraparte (ou texto)."""
+    from app.services import estornos
     from app.services.categorizacao import sugerir
 
+    estornos.parear(db, entidade_id)  # estorno e o pagamento que ele devolve não são receita nem despesa
     sug = {s.transacao_id: s for s in sugerir(db, entidade_id)}
     trs = db.scalars(
         select(Transacao).join(ContaFinanceira).where(
