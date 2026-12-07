@@ -94,13 +94,18 @@ def _dmy(t: str) -> date:
     return date(a, m, d)
 
 
+def _padrao(nome: str | None) -> str:
+    """'05-12-2026 TX COND SL 104 AP 590,00.pdf' (espaços, como o Windows/navegador às vezes deixa) = com '_'."""
+    return re.sub(r"\s+", "_", (nome or "").strip())
+
+
 def e_documento(nome: str) -> bool:
     """Arquivo no padrão do escritório para contas a pagar: ..._AP_<valor>.pdf"""
-    return bool(re.search(r"_AP_\d+[_,.]\d{2}\.\w+$", nome, re.I))
+    return bool(re.search(r"_AP_\d+[_,.]\d{2}\.\w+$", _padrao(nome), re.I))
 
 
 def _numeros_do_arquivo(arquivo: str) -> list[str]:
-    m = re.match(r"^\d{2}[-_.]\d{2}[-_.]\d{4}_(.+?)_AP_\d+[_,.]\d{2}\.\w+$", arquivo or "", re.I)
+    m = re.match(r"^\d{2}[-_.]\d{2}[-_.]\d{4}_(.+?)_AP_\d+[_,.]\d{2}\.\w+$", _padrao(arquivo), re.I)
     if not m:
         return []
     meio = re.sub(r"\d{2}[-_.]\d{4}", " ", m.group(1)).replace("_", " ")  # tira a competência (SAL_11-2026)
@@ -108,7 +113,7 @@ def _numeros_do_arquivo(arquivo: str) -> list[str]:
 
 
 def _do_nome(doc: Documento) -> None:
-    m = re.match(r"^(\d{2})[-_.](\d{2})[-_.](\d{4})_(.+?)_AP_(\d+)[_,.](\d{2})\.\w+$", doc.arquivo, re.I)
+    m = re.match(r"^(\d{2})[-_.](\d{2})[-_.](\d{4})_(.+?)_AP_(\d+)[_,.](\d{2})\.\w+$", _padrao(doc.arquivo), re.I)
     if not m:
         return
     data = date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
@@ -246,7 +251,7 @@ def _candidatos(db: Session, eid: int, doc: Documento) -> tuple[list[Titulo], st
             return sorted(cs, key=lambda l: (perto(l), abs(l.saldo - doc.valor))), "cnpj"
     nomes_cp = {c.id: c.nome for c in db.scalars(select(Contraparte).where(Contraparte.entidade_id == eid))}
     # o nome do PDF (beneficiário/sacador) ou o que o escritório escreveu no nome do arquivo (TX_COND_SL_102)
-    m = re.match(r"^\d{2}[-_.]\d{2}[-_.]\d{4}_(.+?)_AP_", doc.arquivo or "", re.I)
+    m = re.match(r"^\d{2}[-_.]\d{2}[-_.]\d{4}_(.+?)_AP_", _padrao(doc.arquivo), re.I)
     nomes = [t for t in (_tokens(doc.nome), _tokens(m.group(1).replace("_", " ")) if m else []) if t]
     na_desc = [l for l in abertos if perto(l) <= 25 and any(_bate_nome(t, l.descricao) for t in nomes)]
     cs = na_desc or [l for l in abertos if perto(l) <= 25 and any(_bate_nome(t, nomes_cp.get(l.contraparte_id, "")) for t in nomes)]
@@ -298,6 +303,7 @@ def processar(db: Session, eid: int, conteudo: bytes, arquivo: str) -> Resultado
         r.titulo_id = cs[0].id
         r.mensagem = aplicar(db, doc, cs[0], conteudo)
         decisoes.fechar_pergunta(db, eid, "documento_pagar", _chave_pergunta(doc))
+        _fechar_do_mesmo_arquivo(db, eid, doc)
     elif not cs and (regra := decisoes.regra(db, eid, "documento_pagar", doc.chave)) and regra.acao.get("criar"):
         c = regra.acao["criar"]
         tit = _criar(db, eid, doc, c["categoria_id"], c["descricao"], conteudo)
@@ -313,6 +319,20 @@ def processar(db: Session, eid: int, conteudo: bytes, arquivo: str) -> Resultado
     return r
 
 
+def _fechar_do_mesmo_arquivo(db: Session, eid: int, doc: Documento) -> None:
+    """Pergunta aberta por versão anterior para este mesmo boleto (outra chave): sai da Central quando ele é resolvido."""
+    from datetime import UTC, datetime
+
+    from app.models import Pendencia
+
+    for p in db.scalars(select(Pendencia).where(Pendencia.entidade_id == eid, Pendencia.tipo == "documento_pagar",
+                                                Pendencia.status == "aberta")).all():
+        ctx = p.contexto or {}
+        if ctx.get("arquivo") == doc.arquivo or (doc.barra and ctx.get("barra") == doc.barra):
+            p.status, p.resolvida_em, p.resposta = "resolvida", datetime.now(UTC), {"automatico": "documento reenviado e resolvido"}
+            p.contexto = {k: v for k, v in ctx.items() if k != "anexo"}
+
+
 def _chave_pergunta(doc: Documento) -> str:
     # o código de barras separa dois boletos iguais (mesmo condomínio, valor e dia): cada um é uma pergunta
     return f"{doc.chave}|{doc.valor}|{doc.vencimento or doc.competencia}" + (f"|{doc.barra}" if doc.barra else "")
@@ -320,10 +340,14 @@ def _chave_pergunta(doc: Documento) -> str:
 
 def _perguntar(db: Session, eid: int, doc: Documento, conteudo: bytes, cs: list[Titulo]) -> None:
     ref = doc.vencimento or (doc.competencia + timedelta(days=36) if doc.competencia else date.today())
-    perto = cs[:5] or sorted(db.scalars(select(Titulo).options(selectinload(Titulo.baixas)).where(
-        Titulo.entidade_id == eid, Titulo.tipo == TipoTitulo.PAGAR, Titulo.status == StatusTitulo.ABERTO,
-        Titulo.vencimento.between(ref - timedelta(days=25), ref + timedelta(days=25)))).all(),
-        key=lambda l: abs(l.saldo - doc.valor))[:5]
+    janela = db.scalars(select(Titulo).options(selectinload(Titulo.baixas)).where(
+        Titulo.entidade_id == eid, Titulo.tipo == TipoTitulo.PAGAR, Titulo.status.in_((StatusTitulo.ABERTO, StatusTitulo.PARCIAL)),
+        Titulo.vencimento.between(ref - timedelta(days=25), ref + timedelta(days=25)))).all()
+    unid = _pela_unidade(doc, janela) if doc.refs else []
+    unid = unid if len(unid) < len(janela) else []  # só conta se o número realmente separou alguma conta
+    # primeiro as achadas pelo nome e as com o número do documento (sala 104), depois as de valor parecido
+    perto = list(dict.fromkeys(cs + sorted(unid, key=lambda l: abs(l.saldo - doc.valor))
+                               + sorted(janela, key=lambda l: abs(l.saldo - doc.valor))))[:6]
     opcoes = [{"id": f"tit:{l.id}", "rotulo": f"É a conta {l.descricao[:60]} — R$ {l.saldo} (venc. {l.vencimento:%d/%m})"
                + ("" if abs(l.saldo - doc.valor) <= Decimal("0.05") else f" · passa a R$ {doc.valor}")} for l in perto]
     opcoes += [{"id": "criar", "rotulo": "Não tem previsão: criar a conta a pagar", "campos": ["categoria_id", "descricao"]},
@@ -338,7 +362,9 @@ def _perguntar(db: Session, eid: int, doc: Documento, conteudo: bytes, cs: list[
          "vencimento": doc.vencimento.isoformat() if doc.vencimento else None,
          "competencia": doc.competencia.isoformat() if doc.competencia else None, "barra": doc.barra, "unidade": doc.unidade,
          "anexo": anexo},
-        opcoes, opcoes[0]["id"] if perto and abs(perto[0].saldo - doc.valor) <= doc.valor * Decimal("0.3") else None)
+        opcoes, opcoes[0]["id"] if perto and (perto[0] in cs or perto[0] in unid
+                                              or (not doc.refs and abs(perto[0].saldo - doc.valor) <= doc.valor * Decimal("0.3")))
+        else None)
 
 
 def _doc_do_contexto(ctx: dict) -> Documento:
@@ -431,7 +457,7 @@ def desfazer_anexos_errados(db: Session, eid: int) -> int:
     for tit in db.scalars(select(Titulo).where(Titulo.entidade_id == eid, Titulo.anexo_nome.is_not(None),
                                                Titulo.observacao.contains("ajustado ao pago"),
                                                Titulo.status.in_((StatusTitulo.ABERTO, StatusTitulo.PARCIAL)))).all():
-        m = re.match(r"^\d{2}[-_.]\d{2}[-_.]\d{4}_(.+?)_AP_(\d+)[_,.](\d{2})\.\w+$", tit.anexo_nome or "", re.I)
+        m = re.match(r"^\d{2}[-_.]\d{2}[-_.]\d{4}_(.+?)_AP_(\d+)[_,.](\d{2})\.\w+$", _padrao(tit.anexo_nome), re.I)
         if not m or tit.anexo_nome in confirmados or chave_titulo(tit) in ensinados:
             continue
         toks = set(_tokens(m.group(1).replace("_", " ")))

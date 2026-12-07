@@ -202,3 +202,22 @@ def test_conta_que_recebeu_documento_errado_na_versao_anterior_volta_sozinha(cli
     t = c.db.get(Titulo, cond.id)
     assert t.valor == Decimal("590.00") and t.anexo_nome is None and "retirado" in t.observacao
     assert c.db.get(Titulo, certo.id).anexo_nome is not None
+
+
+def test_nome_do_arquivo_com_espacos_e_conta_ja_estragada(client, corretora):
+    """'05-12-2026 TX COND SL 104 AP 590,00.pdf' (espaços) vale como o padrão; a 104 que o boleto errado
+    deixou em R$ 175 volta para R$ 590 e recebe o boleto certo."""
+    eid = corretora["id"]
+    c = Cenario(eid)
+    s102 = c.titulo("TX COND SALA 102", "590", date(2026, 12, 5))
+    s104 = c.titulo("TX COND SALA 104", "175", date(2026, 12, 3))
+    s104.anexo, s104.anexo_nome = b"x", "03-12-2026 LOCADORA AP 175,00.pdf"
+    s104.observacao = "previsto R$ 590.00, ajustado ao pago R$ 175.00"
+    c.db.commit()
+    r = client.post(f"/api/entidades/{eid}/titulos/documentos",
+                    files=[("arquivos", ("05-12-2026 TX COND SL 104 AP 590,00.pdf", _boleto("05/12/2026", "590,00"), "application/pdf"))]).json()
+    assert (r[0]["situacao"], r[0]["titulo_id"]) == ("ajustado", s104.id), r
+    c.db.expire_all()
+    t = c.db.get(Titulo, s104.id)
+    assert (t.valor, t.vencimento, t.anexo_nome) == (Decimal("590.00"), date(2026, 12, 5), "05-12-2026 TX COND SL 104 AP 590,00.pdf")
+    assert c.db.get(Titulo, s102.id).anexo_nome is None
