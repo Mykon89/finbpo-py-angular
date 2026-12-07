@@ -50,5 +50,34 @@ def saude():
     return {"status": "ok"}
 
 
-# Conector MCP para o Claude em /mcp (montado por último: as rotas da API têm prioridade)
-app.mount("/", app_mcp)
+def _raiz():
+    """Conector MCP em /mcp; na versão online, o resto é a tela (Angular), com /rota caindo no index.html."""
+    from pathlib import Path
+
+    if not settings.frontend_dir or not Path(settings.frontend_dir).is_dir():
+        return app_mcp
+    from starlette.exceptions import HTTPException
+    from starlette.staticfiles import StaticFiles
+
+    class Telas(StaticFiles):
+        async def get_response(self, path, scope):
+            try:
+                return await super().get_response(path, scope)
+            except HTTPException as e:
+                if e.status_code != 404 or path.startswith("api") or "." in path.rsplit("/", 1)[-1]:
+                    raise  # API e arquivos (.js, .png) inexistentes: 404 de verdade; rota da tela: index.html
+                return await super().get_response("index.html", scope)
+
+    telas = Telas(directory=settings.frontend_dir, html=True)
+
+    async def raiz(scope, receive, send):
+        if scope["type"] == "http" and scope["path"].rstrip("/") != "/mcp":
+            await telas(scope, receive, send)
+        else:
+            await app_mcp(scope, receive, send)
+
+    return raiz
+
+
+# montado por último: as rotas da API têm prioridade
+app.mount("/", _raiz())

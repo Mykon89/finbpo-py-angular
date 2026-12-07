@@ -1,3 +1,6 @@
+import re
+
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -42,6 +45,14 @@ class Settings(BaseSettings):
     alertas_hora: int = 7  # a partir desta hora (horário do servidor) sai o e-mail do dia
     alertas_sempre: bool = False  # True: manda mesmo quando está tudo em dia
     fechamento_dia: int = 5  # dia do mês em que o fechamento do mês anterior é enviado
+    frontend_dir: str = ""  # versão online: a própria API entrega as telas (Angular compilado) nesta pasta
+
+    @field_validator("database_url")
+    @classmethod
+    def _driver(cls, v: str) -> str:
+        """Neon/Render dão "postgres://..." ou "postgresql://...": o SQLAlchemy precisa do driver psycopg."""
+        return re.sub(r"^postgres(?:ql)?://", "postgresql+psycopg://", v)
+
     aliquota_imposto_comissao: float = 0.087  # alíquota usada na coluna IMP (planilha: =C.BRUTA*0,087)
 
 

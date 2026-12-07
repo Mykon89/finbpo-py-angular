@@ -1,0 +1,13 @@
+.git
+.env
+credenciais
+entrada
+robos
+docs
+**/node_modules
+**/dist
+**/.angular
+**/.venv
+**/__pycache__
+**/.pytest_cache
+backend/tests

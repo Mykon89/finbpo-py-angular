@@ -1,0 +1,20 @@
+# Render (plano gratuito): Dashboard > New > Blueprint > escolha este repositório.
+# Os valores marcados "sync: false" são pedidos na tela do Render (nunca ficam no Git).
+services:
+  - type: web
+    name: finbpo
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/saude
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL  # string de conexão do Neon
+        sync: false
+      - key: SECRET_KEY  # o MESMO do seu .env (senão os anexos e CPFs cifrados não abrem)
+        sync: false
+      - key: DADOS_CHAVE  # o MESMO do seu .env, se existir lá
+        sync: false
+      - key: TAREFAS_AUTOMATICAS  # e-mails, bancos e pasta continuam só no seu PC (evita tudo em dobro)
+        value: "false"
