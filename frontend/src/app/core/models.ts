@@ -163,6 +163,7 @@ export interface Titulo {
   natureza?: 'fixa' | 'variavel' | null;
   recorrencia_id?: number | null;
   anexo_nome?: string | null;
+  linha_digitavel?: string | null;
   baixas: Baixa[];
 }
 

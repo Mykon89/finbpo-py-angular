@@ -53,7 +53,7 @@ def montar(db: Session, hoje: date | None = None) -> dict:
         b = {
             "entidade": ent.nome,
             "atrasadas": [(nome(t), t.descricao, t.vencimento, t.saldo, (hoje - t.vencimento).days) for t in atrasadas],
-            "hoje": [(nome(t), t.descricao, t.saldo) for t in hoje_],
+            "hoje": [(nome(t), t.descricao + (f" · boleto {t.linha_digitavel}" if t.linha_digitavel else ""), t.saldo) for t in hoje_],
             "proximos": [(nome(t), t.descricao, t.vencimento, t.saldo) for t in prox],
             "receber_atrasado": [(e.codigo, e.data, e.liquido) for e in receber_atras],
             "parcelas": [(i.seguradora, i.apolice or "-", i.valor, i.detalhe) for i in parcelas],

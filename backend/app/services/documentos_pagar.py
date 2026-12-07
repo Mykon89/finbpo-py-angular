@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.cripto import cifrar_bytes
 from app.models import Categoria, Contraparte, Natureza, StatusTitulo, TipoTitulo, Titulo
-from app.services import decisoes
+from app.services import boleto, decisoes
 
 MESES = {"JANEIRO": 1, "FEVEREIRO": 2, "MARCO": 3, "ABRIL": 4, "MAIO": 5, "JUNHO": 6, "JULHO": 7, "AGOSTO": 8,
          "SETEMBRO": 9, "OUTUBRO": 10, "NOVEMBRO": 11, "DEZEMBRO": 12}
@@ -38,6 +38,7 @@ class Documento:
     valor: Decimal | None = None
     vencimento: date | None = None
     competencia: date | None = None
+    barra: str | None = None  # código de barras (44 dígitos) do boleto
     avisos: list[str] = field(default_factory=list)
 
     @property
@@ -104,27 +105,13 @@ def _do_nome(doc: Documento) -> None:
         doc.vencimento = data
 
 
-def _linha_digitavel(txt: str) -> tuple[Decimal, date | None] | None:
-    """Boleto bancário (47 dígitos): fator de vencimento e valor nos 14 últimos."""
-    for m in re.finditer(r"(\d{5}[.\s]?\d{5}\s+\d{5}[.\s]?\d{6}\s+\d{5}[.\s]?\d{6}\s+\d\s+\d{14})", txt):
-        dig = re.sub(r"\D", "", m.group(1))
-        fator, valor = int(dig[33:37]), Decimal(int(dig[37:])) / 100
-        venc = None
-        if fator:
-            base = date(1997, 10, 7) if fator >= 1000 else date(2025, 2, 22)
-            venc = base + timedelta(days=fator)
-            while venc < date(2025, 2, 22):  # fator reiniciou em 22/02/2025 (volta a 1000)
-                venc += timedelta(days=9000)
-        return valor, venc
-    return None
-
-
 def ler(conteudo: bytes, arquivo: str) -> Documento:
     from app.services.extratos_seguradoras import texto_de_pdf
 
     doc = Documento(arquivo=arquivo)
     txt = ""
-    if arquivo.lower().endswith(".pdf"):
+    pdf = arquivo.lower().endswith(".pdf")
+    if pdf:
         try:
             txt = texto_de_pdf(conteudo)
         except Exception:  # noqa: BLE001 - PDF ilegível: fica só o nome do arquivo
@@ -155,10 +142,12 @@ def ler(conteudo: bytes, arquivo: str) -> Documento:
             if doc.valor is None and a > 0 and c > 0 and a - b == c:
                 doc.valor = c
                 break
-    elif txt:
-        ld = _linha_digitavel(txt)
-        if ld:
-            doc.valor, doc.vencimento = ld
+    else:
+        # código de barras: linha digitável no texto ou, se só houver a imagem, lido do desenho
+        doc.barra = boleto.do_texto(txt) or (boleto.da_imagem(conteudo, pdf) if pdf or re.search(r"\.(png|jpe?g)$", arquivo, re.I) else None)
+        if doc.barra:
+            doc.valor, doc.vencimento = boleto.dados(doc.barra)
+    if doc.tipo == "boleto" and txt:
         mv = (re.search(r"Data de Vencimento[\s\S]{0,150}?(\d{2}/\d{2}/\d{4})", txt)
               or re.search(r"(\d{2}/\d{2}/\d{4})\s*\n\s*Data de Vencimento", txt))
         if mv and not doc.vencimento:
@@ -222,6 +211,7 @@ def aplicar(db: Session, doc: Documento, tit: Titulo, conteudo: bytes | None) ->
         tit.vencimento = doc.vencimento
     if conteudo and len(conteudo) <= ANEXO_MAX:
         tit.anexo, tit.anexo_nome = cifrar_bytes(conteudo), doc.arquivo[:255]
+        tit.linha_digitavel = boleto.linha_digitavel(doc.barra) if doc.barra else ""
     if abs(antes - doc.valor) <= Decimal("0.05"):
         return f"{tit.descricao}: valor já era R$ {doc.valor}; documento anexado"
     return (f"{tit.descricao}: previsão R$ {antes} → R$ {doc.valor}"
@@ -333,9 +323,28 @@ def _criar(db: Session, eid: int, doc: Documento, cat_id: int, desc: str, conteu
                  natureza=Natureza.VARIAVEL, observacao=f"Criada pelo documento {doc.arquivo}"[:2000])
     if conteudo and len(conteudo) <= ANEXO_MAX:
         tit.anexo, tit.anexo_nome = cifrar_bytes(conteudo), doc.arquivo[:255]
+        tit.linha_digitavel = boleto.linha_digitavel(doc.barra) if doc.barra else ""
     db.add(tit)
     db.flush()
     return tit
+
+
+def completar_codigos(db: Session, eid: int) -> int:
+    """Boletos anexados antes de o sistema guardar o código (ou que não deram para ler): tenta de novo pelo anexo."""
+    from app.cripto import decifrar_bytes
+
+    feitos = 0
+    for tit in db.scalars(select(Titulo).where(Titulo.entidade_id == eid, Titulo.anexo_nome.is_not(None),
+                                               Titulo.linha_digitavel.is_(None), Titulo.status.in_((StatusTitulo.ABERTO, StatusTitulo.PARCIAL)))).all():
+        try:
+            doc = ler(decifrar_bytes(tit.anexo), tit.anexo_nome)
+        except Exception:  # noqa: BLE001 - anexo ilegível
+            doc = None
+        # "" = já tentei e não há código (recibo de salário, PDF sem barras): não relê a cada revalidação
+        tit.linha_digitavel = boleto.linha_digitavel(doc.barra) if doc and doc.barra else ""
+        feitos += bool(tit.linha_digitavel)
+    db.commit()
+    return feitos
 
 
 def hash_arquivo(conteudo: bytes) -> str:

@@ -105,6 +105,9 @@ def reler(db: Session, entidade_id: int) -> int:
 def revalidar(db: Session, entidade_id: int) -> int:
     """Fecha as perguntas abertas que já não fazem sentido. Devolve quantas fechou."""
     reler(db, entidade_id)
+    from app.services import documentos_pagar
+
+    documentos_pagar.completar_codigos(db, entidade_id)  # boletos anexados por versão anterior: código de barras
     vinculadas = set(db.scalars(select(ExtratoComissao.transacao_id).where(ExtratoComissao.transacao_id.is_not(None))))
     fechadas = 0
     for p in db.scalars(select(Pendencia).where(Pendencia.entidade_id == entidade_id, Pendencia.status == "aberta")).all():

@@ -224,6 +224,11 @@ import {
                 @if (t.anexo_nome) {
                   <button type="button" class="link" [title]="t.anexo_nome" (click)="verAnexo(t)">📎</button>
                 }
+                @if (t.linha_digitavel && (t.status === 'aberto' || t.status === 'parcial')) {
+                  <button type="button" class="link" [title]="t.linha_digitavel" (click)="copiarCodigo(t)">
+                    {{ copiado() === t.id ? '✓ copiado' : 'Copiar código' }}
+                  </button>
+                }
               </td>
               <td>{{ nomeCategoria(t.categoria_id) }}</td>
               <td class="num">{{ t.valor | brl }}</td>
@@ -336,6 +341,18 @@ export class Titulos {
       },
       error: (e) => alert(mensagemErro(e)),
     });
+  }
+
+  copiado = signal<number | null>(null);
+  copiarCodigo(t: Titulo) {
+    const codigo = (t.linha_digitavel ?? '').replace(/\D/g, '');
+    navigator.clipboard.writeText(codigo).then(
+      () => {
+        this.copiado.set(t.id);
+        setTimeout(() => this.copiado.set(null), 3000);
+      },
+      () => prompt('Copie o código do boleto:', codigo),
+    );
   }
 
   verAnexo(t: Titulo) {

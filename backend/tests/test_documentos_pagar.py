@@ -88,3 +88,42 @@ def test_nome_do_arquivo_basta_quando_o_pdf_nao_tem_texto(client, corretora):
     c.db.expire_all()
     t = c.db.get(Titulo, seg.id)
     assert (t.valor, t.vencimento) == (Decimal("219.98"), date(2026, 12, 10))
+
+
+def _boleto_so_imagem() -> bytes:
+    """Boleto cujo único dado é o desenho do código de barras (como o da Segfy): R$ 219,98, venc. 10/12/2026."""
+    import io
+
+    import zxingcpp
+    from PIL import Image
+
+    from tests.test_boleto import BARRA
+
+    png = io.BytesIO()
+    Image.fromarray(zxingcpp.write_barcode_to_image(zxingcpp.create_barcode(BARRA, zxingcpp.BarcodeFormat.ITF), scale=3)).save(png, "PNG")
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.image(io.BytesIO(png.getvalue()), x=10, y=200, w=180, h=20)
+    return bytes(pdf.output())
+
+
+def test_codigo_de_barras_da_imagem_acerta_a_previsao_e_fica_para_copiar(client, corretora):
+    from app.services import boleto, documentos_pagar
+    from tests.test_boleto import BARRA
+
+    eid = corretora["id"]
+    c = Cenario(eid)
+    t = c.titulo("FORNECEDORY 12/2026", "200", date(2026, 12, 8))
+    c.db.commit()
+    r = client.post(f"/api/entidades/{eid}/titulos/documentos",
+                    files=[("arquivos", ("10-12-2026_FORNECEDORY_AP_219_98.pdf", _boleto_so_imagem(), "application/pdf"))]).json()
+    assert r[0]["situacao"] == "ajustado", r
+    lido = client.get(f"/api/entidades/{eid}/titulos/{t.id}").json()
+    assert lido["linha_digitavel"] == boleto.linha_digitavel(BARRA) and Decimal(str(lido["valor"])) == Decimal("219.98")
+    # anexado por versão antiga (sem código guardado): a revalidação completa sozinha
+    c.db.expire_all()
+    tit = c.db.get(Titulo, t.id)
+    tit.linha_digitavel = None
+    c.db.commit()
+    assert documentos_pagar.completar_codigos(c.db, eid) == 1
+    assert c.db.get(Titulo, t.id).linha_digitavel == boleto.linha_digitavel(BARRA)

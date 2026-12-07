@@ -275,6 +275,7 @@ class Titulo(Base):
     recorrencia_id: Mapped[int | None] = mapped_column(ForeignKey("recorrencia.id", ondelete="SET NULL"), index=True)
     anexo: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)  # boleto/recibo cifrado
     anexo_nome: Mapped[str | None] = mapped_column(String(255))
+    linha_digitavel: Mapped[str | None] = mapped_column(String(60))  # do boleto anexado ("Copiar código")
 
     baixas: Mapped[list["Baixa"]] = relationship(back_populates="titulo", cascade="all, delete-orphan")
 

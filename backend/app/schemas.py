@@ -234,6 +234,7 @@ class TituloLer(ORM):
     natureza: Natureza | None = None
     recorrencia_id: int | None = None
     anexo_nome: str | None = None
+    linha_digitavel: str | None = None
     baixas: list[BaixaLer] = []
 
 
