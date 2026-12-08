@@ -107,6 +107,19 @@ def _data_corrigida(d: date, pago_em: date | None) -> date:
 _NM = re.compile(r"^\s*0*(\d{1,2})\s*/\s*0*(\d{1,2})\s*$")
 
 
+def _chave_ano_corrigido(chave: str, d: date, ja: set) -> str | None:
+    """Chave da mesma linha importada antes com o ano da data digitado errado (um ano a mais ou a menos)."""
+    for dy in (1, -1):
+        try:
+            outra = d.replace(year=d.year + dy)
+        except ValueError:
+            continue
+        alt = chave.replace(f"|{d.isoformat()}|", f"|{outra.isoformat()}|", 1)
+        if alt != chave and alt in ja:
+            return alt
+    return None
+
+
 def _clientes_encerrados(db, eid: int) -> list[tuple[int, str, int, date]]:
     """(parceiro, cliente, M, 1ª data) cujas parcelas da planilha '01/03', '02/03', '03/03' estão todas lá: o combinado
     terminou e a planilha já tem tudo. Comissões seguintes do cliente (ex.: saúde 2,5% vitalício) não geram repasse."""
@@ -1458,6 +1471,18 @@ def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
             repetida[base_chave] += 1  # linha igual repetida na planilha é outra parcela, não duplicata
             chave = f"{base_chave}|{repetida[base_chave]}"
             if chave in ja:
+                res["ja_importados"] += 1
+                continue
+            antiga = _chave_ano_corrigido(chave, d, ja)
+            if antiga:  # ano da data corrigido na planilha (22/12/2026 -> 2025): é a mesma linha, não outra
+                r = db.scalar(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid,
+                                                            RepasseParceiro.chave_planilha == antiga))
+                if r:
+                    r.chave_planilha = chave
+                    if not r.comissao_id:
+                        r.data = d
+                ja.discard(antiga)
+                ja.add(chave)
                 res["ja_importados"] += 1
                 continue
             ja.add(chave)
