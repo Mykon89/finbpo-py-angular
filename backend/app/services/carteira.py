@@ -92,22 +92,39 @@ def _apolice_bate(a: str, b: str) -> bool:
     return len(a) >= 5 and len(b) >= 5 and (a.endswith(b) or b.endswith(a))
 
 
+_MARGEM = timedelta(days=45)
+
+
+def _preparar(p: PropostaFechamento) -> None:
+    p._nome, p._cat, p._ini = _nome_chave(p.cliente), cat_ramo(p.ramo), _inicio(p)
+    p._fim = (p.vigencia_fim or p._ini + timedelta(days=380)) + _MARGEM
+    p._dig = _digitos(p.descricao)
+
+
 def _distribuir(propostas: list[PropostaFechamento], comissoes: list[Comissao]) -> dict[int, list[Comissao]]:
     """Cada comissão vai para uma única proposta: mesma seguradora, cliente e ramo, dentro da vigência
     (a de início mais recente que já começou; apólice/placa igual desempata)."""
-    por_seg: dict[str, list[PropostaFechamento]] = defaultdict(list)
+    # índice por seguradora + primeiro nome: nomes_batem só aceita nomes com o mesmo primeiro nome
+    por_seg: dict[tuple[str, str], list[PropostaFechamento]] = defaultdict(list)
     for p in propostas:
-        p._nome, p._cat, p._ini = _nome_chave(p.cliente), cat_ramo(p.ramo), _inicio(p)
-        p._fim = (p.vigencia_fim or p._ini + timedelta(days=380)) + timedelta(days=45)
-        p._dig = _digitos(p.descricao)
-        por_seg[p.seguradora].append(p)
+        _preparar(p)
+        if p._nome:
+            por_seg[(p.seguradora, p._nome.split()[0])].append(p)
     saida: dict[int, list[Comissao]] = defaultdict(list)
+    seg_norm: dict[str, str] = {}
     for c in comissoes:
         if c.bruta == 0 or (c.ramo or "") in _FORA:
             continue
-        nome, cat, dig = _nome_chave(c.cliente), cat_ramo(c.ramo), _digitos(c.apolice)
-        cands = [p for p in por_seg.get(norm_seguradora(c.seguradora), [])
-                 if p._ini - timedelta(days=45) <= c.data <= p._fim and _cat_ok(cat, p._cat) and nomes_batem(nome, p._nome)]
+        nome = _nome_chave(c.cliente)
+        if not nome:
+            continue
+        seg = seg_norm.get(c.seguradora) or seg_norm.setdefault(c.seguradora, norm_seguradora(c.seguradora))
+        lista = por_seg.get((seg, nome.split()[0]))
+        if not lista:
+            continue
+        cat, dig, d = cat_ramo(c.ramo), _digitos(c.apolice), c.data
+        cands = [p for p in lista
+                 if p._ini - _MARGEM <= d <= p._fim and _cat_ok(cat, p._cat) and nomes_batem(nome, p._nome)]
         if not cands:
             continue
         pelo_doc = [p for p in cands if _apolice_bate(dig, p._dig)]
@@ -140,17 +157,26 @@ def montar(db: Session, entidade_id: int, ano: int, mes: int | None = None, hoje
     if not propostas:
         return Carteira([], [])
     inicio = min(_inicio(p) for p in propostas) - timedelta(days=60)
-    comissoes = db.scalars(select(Comissao).where(Comissao.entidade_id == entidade_id, Comissao.data >= inicio)
+    # só as colunas usadas (linhas leves; milhares de comissões a cada troca de mês)
+    comissoes = db.execute(select(Comissao.id, Comissao.data, Comissao.extrato_id, Comissao.apolice, Comissao.parcela_texto,
+                                  Comissao.parcela, Comissao.bruta, Comissao.liquida, Comissao.ramo, Comissao.cliente,
+                                  Comissao.seguradora)
+                           .where(Comissao.entidade_id == entidade_id, Comissao.data >= inicio, Comissao.bruta != 0)
                            .order_by(Comissao.data, Comissao.id)).all()
     codigos = dict(db.execute(select(ExtratoComissao.id, ExtratoComissao.codigo)
                               .where(ExtratoComissao.entidade_id == entidade_id)).all())
     dist = _distribuir(propostas, comissoes)
 
+    por_nome: dict[str, list[PropostaFechamento]] = defaultdict(list)
+    for q in propostas:
+        if q._nome:
+            por_nome[q._nome.split()[0]].append(q)
+
     def renovada(p: PropostaFechamento) -> bool:
         """Há outra proposta do mesmo cliente (qualquer seguradora) começando perto do fim desta."""
-        return bool(p.vigencia_fim) and any(
+        return bool(p.vigencia_fim) and bool(p._nome) and any(
             q.id != p.id and q._ini > p._ini and q._ini >= p.vigencia_fim - timedelta(days=60)
-            and _cat_ok(q._cat, p._cat) and nomes_batem(q._nome, p._nome) for q in propostas)
+            and _cat_ok(q._cat, p._cat) and nomes_batem(q._nome, p._nome) for q in por_nome[p._nome.split()[0]])
 
     itens, vencimentos = [], []
     for p in propostas:

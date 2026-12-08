@@ -4,7 +4,7 @@ import { Api } from '../core/api';
 import { mensagemErro } from '../core/auth';
 import { EntidadeAtual } from '../core/entidade-atual';
 import { BrlPipe, DataBrPipe } from '../core/formato';
-import { ItemCarteira, SituacaoCarteira } from '../core/models';
+import { CarteiraRecebimentos, ItemCarteira, SituacaoCarteira } from '../core/models';
 import { ProjecaoMensal } from './projecao';
 
 const MESES = ['JAN', 'FEV', 'MAR', 'ABR', 'MAI', 'JUN', 'JUL', 'AGO', 'SET', 'OUT', 'NOV', 'DEZ'];
@@ -1066,15 +1066,25 @@ export class PrevisaoRecebimentos {
     return r;
   });
 
+  private cache = new Map<string, CarteiraRecebimentos>();
+
   constructor() {
     effect(() => {
       const eid = this.ent.id();
       const ano = this.ano();
       const mes = this.mes();
       if (!eid) return;
-      this.carregando.set(true);
+      const chave = `${eid}-${ano}-${mes}`;
+      const guardado = this.cache.get(chave);
+      if (guardado) {
+        // mês já visto: mostra na hora e atualiza por trás
+        this.itens.set(guardado.itens);
+        this.vencimentos.set(guardado.vencimentos);
+      } else this.carregando.set(true);
       this.api.carteira(eid, ano, mes || null).subscribe({
         next: (c) => {
+          this.cache.set(chave, c);
+          if (chave !== `${this.ent.id()}-${this.ano()}-${this.mes()}`) return; // trocou de mês no meio
           this.itens.set(c.itens);
           this.vencimentos.set(c.vencimentos);
           this.carregando.set(false);
