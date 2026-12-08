@@ -115,7 +115,8 @@ def _clientes_encerrados(db, eid: int) -> list[tuple[int, str, int, date]]:
                                                       RepasseParceiro.parcela.is_not(None), RepasseParceiro.comissao_id.is_(None))):
         m = _NM.match(r.parcela or "")
         k = _nome_chave(r.cliente)
-        if m and k:
+        if m and k:  # 'JC BOMBAS INJETORAS E OLEOS' e '... LUBRIFICANTES LTD' são o mesmo cliente
+            k = next((k2 for p2, k2 in grupos if p2 == r.parceiro_id and nomes_batem(k, k2)), k)
             grupos[(r.parceiro_id, k)].append((int(m[1]), int(m[2]), r.data))
     out = []
     for (pid, k), lst in grupos.items():
@@ -797,14 +798,18 @@ def _mes(d: date) -> tuple[int, int]:
 
 
 def _paga_no_mes_seguinte(rs) -> set[int]:
-    """Parceiros cujo histórico (planilha / marcado à mão) mostra o repasse sempre no mês seguinte ao da comissão."""
-    n: Counter = Counter()
-    seg: Counter = Counter()
+    """Parceiros cujo histórico recente (planilha / marcado à mão: os 20 últimos pagamentos) mostra o repasse no mês
+    seguinte ao da comissão. Recente porque o costume muda (Brenda pagava no mês; hoje, todo dia 10 do mês seguinte)."""
+    por: dict[int, list] = defaultdict(list)
     for r in rs:
         if r.situacao == "quitado" and r.pago_em and not r.pago_auto and r.origem in ("planilha", "manual") and r.data:
-            n[r.parceiro_id] += 1
-            seg[r.parceiro_id] += _mes(r.pago_em) > _mes(r.data)
-    return {pid for pid, k in n.items() if k >= 5 and seg[pid] >= 0.8 * k}
+            por[r.parceiro_id].append(r)
+    out = set()
+    for pid, lst in por.items():
+        ult = sorted(lst, key=lambda r: (r.pago_em, r.id))[-20:]
+        if len(ult) >= 5 and sum(_mes(r.pago_em) > _mes(r.data) for r in ult) >= 0.8 * len(ult):
+            out.add(pid)
+    return out
 
 
 def _quitados_do_pagamento(livres: list, d: date, resta: Decimal) -> list:
