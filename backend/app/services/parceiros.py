@@ -735,6 +735,21 @@ _NAO_REPASSE = re.compile(r"REEMBOLS|\bUBER\b|SALARI|ADIANTAMENT|COMBUSTIV|GASOL
 TOL = Decimal("0.05")
 
 
+def _mes(d: date) -> tuple[int, int]:
+    return d.year, d.month
+
+
+def _paga_no_mes_seguinte(rs) -> set[int]:
+    """Parceiros cujo histórico (planilha / marcado à mão) mostra o repasse sempre no mês seguinte ao da comissão."""
+    n: Counter = Counter()
+    seg: Counter = Counter()
+    for r in rs:
+        if r.situacao == "quitado" and r.pago_em and not r.pago_auto and r.origem in ("planilha", "manual") and r.data:
+            n[r.parceiro_id] += 1
+            seg[r.parceiro_id] += _mes(r.pago_em) > _mes(r.data)
+    return {pid for pid, k in n.items() if k >= 5 and seg[pid] >= 0.8 * k}
+
+
 def _quitados_do_pagamento(livres: list, d: date, resta: Decimal) -> list:
     """Quitados (planilha / à mão) que formam este pagamento: os do mesmo dia; senão, dias próximos (até 7) somados
     do mais perto para o mais longe, parando quando fecha o valor."""
@@ -905,8 +920,13 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
         titulos.pop(tid)
     desfeitos = 0
     vivos = []
+    mes_seguinte = _paga_no_mes_seguinte(rs)
     for r in rs:
         t = titulos.get(r.titulo_id) if r.titulo_id else None
+        pg_t = _pagamento(t) if t else None
+        if r.pago_auto and pg_t and r.origem != "conta" and r.parceiro_id in mes_seguinte and _mes(r.data) >= _mes(pg_t[1]):
+            r.situacao, r.pago_em, r.titulo_id, r.pago_auto = "pendente", None, None, False  # versão anterior
+            desfeitos += 1
         if r.origem == "conta" and (not t or not _pagamento(t)):
             db.delete(r)  # parcela do acordo reconhecida por uma conta que reabriu/sumiu
             desfeitos += 1
@@ -954,6 +974,13 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
                 r.titulo_id = t.id
             usado[t.id] += sum(r.valor for r in perto)
             continue
+        mesmo_dia = [r for r in livres if r.situacao == "quitado" and r.pago_em == d]
+        if mesmo_dia and sum(r.valor for r in mesmo_dia) < resta:
+            for r in mesmo_dia:  # a planilha diz que foram pagos neste dia: fazem parte desta conta
+                r.titulo_id = t.id
+            usado[t.id] += sum(r.valor for r in mesmo_dia)
+            resta = pago - usado[t.id]
+            livres = [r for r in livres if r not in mesmo_dia]
         # valor fecha com as parcelas fixas do parceiro (consórcio): vale antes de abater comissões soltas
         if acordos_p.get(p.id):
             abatidos += _abater_acordos(db, t, d, p, resta, acordos_p[p.id], por_parc[p.id], usado)
@@ -962,7 +989,9 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
                 continue
             livres = [r for r in por_parc[p.id] if not r.titulo_id and r.situacao != "sem_repasse"]
         # 2) pendentes até a data do pagamento, mais antigos primeiro
-        pend = sorted((r for r in livres if r.situacao in ("pendente", "aguardando") and r.data <= d),
+        # parceiro que recebe no mês seguinte (ex.: dia 10): o pagamento não quita comissão do próprio mês
+        pend = sorted((r for r in livres if r.situacao in ("pendente", "aguardando") and r.data <= d
+                       and (p.id not in mes_seguinte or _mes(r.data) < _mes(d))),
                       key=lambda r: (r.situacao != "pendente", r.data, r.id))
         escolha, soma = [], Decimal("0")
         exato = None

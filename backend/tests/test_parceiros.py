@@ -485,3 +485,32 @@ def test_acordo_sai_da_base_sem_reimportar_planilha(client, corretora):
     pagos = _db().scalars(select(RepasseParceiro).where(RepasseParceiro.titulo_id == t["id"])).all()
     assert sum(x.valor for x in pagos) == Decimal("350")
     assert len(_db().scalars(select(AcordoParceiro)).all()) == 3  # idempotente
+
+
+def test_parceiro_que_recebe_no_mes_seguinte_nao_quita_comissao_do_mes(client, corretora):
+    """Histórico mostra repasse sempre no mês seguinte: a conta de 12/11 não quita comissão de novembro."""
+    eid = corretora["id"]
+    nina = _parceiro(client, eid, nome="Nina Teste")
+    db = _db()
+    for i in range(5):  # outubro, pagos em 12/11 (planilha)
+        db.add(RepasseParceiro(entidade_id=eid, parceiro_id=nina, data=date(2026, 10, 10 + i), cliente=f"CLIENTE {i}",
+                               tipo="comissao", origem="planilha", manual=True, valor=Decimal("100"), situacao="quitado",
+                               pago_em=date(2026, 11, 12)))
+    nov = RepasseParceiro(entidade_id=eid, parceiro_id=nina, data=date(2026, 11, 5), cliente="CLIENTE NOVEMBRO",
+                          tipo="comissao", origem="manual", manual=True, valor=Decimal("80"), situacao="quitado",
+                          pago_em=date(2026, 11, 12), pago_auto=True)  # ligado pela versão anterior
+    db.add(nov)
+    db.commit()
+    base = f"/api/entidades/{eid}/titulos"
+    t = client.post(base, json={"tipo": "pagar", "descricao": "PARCEIRA NINA TESTE", "valor": "580",
+                                "vencimento": "2026-11-12"}).json()[0]
+    client.post(f"{base}/{t['id']}/baixar", json={"data": "2026-11-12", "valor": "580"})
+    db = _db()
+    x = db.get(RepasseParceiro, nov.id)
+    x.titulo_id, x.situacao, x.pago_em, x.pago_auto = t["id"], "quitado", date(2026, 11, 12), True
+    db.commit()
+    r = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()
+    x = _db().get(RepasseParceiro, nov.id)
+    assert (x.situacao, x.titulo_id) == ("pendente", None)
+    assert [s["sem_repasse"] for s in r["pagamentos"]["sobras"]] == [80.0]
+    assert len(_db().scalars(select(RepasseParceiro).where(RepasseParceiro.titulo_id == t["id"])).all()) == 5
