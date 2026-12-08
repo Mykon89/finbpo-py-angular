@@ -161,3 +161,67 @@ def test_importar_planilha(client, corretora):
     # importar de novo não duplica
     r2 = client.post(f"/api/entidades/{eid}/parceiros/importar-planilha", files=arq).json()
     assert r2["ja_importados"] == 5 and len(_db().scalars(select(RepasseParceiro)).all()) == 6
+
+
+def test_conta_paga_abate_repasses(client, corretora):
+    eid = corretora["id"]
+    hoje = RECENTE
+    db = _db()
+    for i, v in enumerate(("100.00", "200.00", "300.00")):
+        _com(db, eid, f"CLIENTE {i}", v, "BETO FICTICIO", data=hoje - timedelta(days=10 - i))
+    db.commit()
+    _parceiro(client, eid, nome="Beto Ficticio", pct=0.5)  # repasses 50 / 100 / 150
+    base = f"/api/entidades/{eid}/titulos"
+    # salário de alguém com o mesmo nome não é repasse (sem categoria/texto de comissão)
+    s = client.post(base, json={"tipo": "pagar", "descricao": "SALARIO BETO FICTICIO", "valor": "150", "vencimento": hoje.isoformat()}).json()[0]
+    client.post(f"{base}/{s['id']}/baixar", json={"data": hoje.isoformat(), "valor": "150"})
+    t = client.post(base, json={"tipo": "pagar", "descricao": "COMISSAO PARCEIRO BETO FICTICIO",
+                                "valor": "150", "vencimento": hoje.isoformat()}).json()[0]
+    r = client.post(f"{base}/{t['id']}/baixar", json={"data": hoje.isoformat(), "valor": "150"}).json()
+    rs = sorted(_db().scalars(select(RepasseParceiro)), key=lambda r: r.data)
+    assert [(r.situacao, r.titulo_id) for r in rs] == [("quitado", t["id"]), ("quitado", t["id"]), ("pendente", None)]
+    assert rs[0].pago_auto and rs[0].pago_em == hoje
+    # reabrir o repasse não vale (desfaz-se na conta); estornar a baixa devolve para pendente
+    client.post(f"/api/entidades/{eid}/parceiros/repasses/reabrir", json={"ids": [rs[0].id]})
+    assert _db().get(RepasseParceiro, rs[0].id).situacao == "quitado"
+    baixa = r["baixas"][0]["id"]
+    client.delete(f"{base}/{t['id']}/baixas/{baixa}")
+    assert all(x.situacao == "pendente" and not x.titulo_id for x in _db().scalars(select(RepasseParceiro)))
+
+
+def test_conta_paga_reconhece_quitado_da_planilha(client, corretora):
+    eid = corretora["id"]
+    arq = {"arquivo": ("PARCEIROS_2026.xlsx", _planilha(), "application/octet-stream")}
+    client.post(f"/api/entidades/{eid}/parceiros/importar-planilha", files=arq)
+    base = f"/api/entidades/{eid}/titulos"
+    # DORA TESTE: CLIENTE ALFA 34,00 quitado em 20/03/2026 na planilha; ZETA 68,00 pendente
+    t = client.post(base, json={"tipo": "pagar", "descricao": "REPASSE DORA TESTE", "valor": "34", "vencimento": "2026-03-20"}).json()[0]
+    client.post(f"{base}/{t['id']}/baixar", json={"data": "2026-03-20", "valor": "34"})
+    rs = {x.cliente: x for x in _db().scalars(select(RepasseParceiro))}
+    assert rs["CLIENTE ALFA"].titulo_id == t["id"] and not rs["CLIENTE ALFA"].pago_auto
+    assert rs["CLIENTE ZETA"].situacao == "pendente"  # o pagamento já era do ALFA
+
+
+def test_parceiro_so_registro(client, corretora):
+    """Indicação sem comissão (ex.: familiar, parceiro que abriu mão): aparece, nada fica a pagar."""
+    eid = corretora["id"]
+    db = _db()
+    _com(db, eid, "CLIENTE UM", "100.00", "TIO FICTICIO")
+    _com(db, eid, "CLIENTE DOIS", "300.00", "AMIGO FICTICIO")
+    db.commit()
+    _parceiro(client, eid, nome="Tio Ficticio", repassa=False)
+    amigo = _parceiro(client, eid, nome="Amigo Ficticio", pct=0.5)
+    # parceiro avisou que não precisa pagar: pendente (até o da planilha/manual) vira só registro
+    rid = _db().scalar(select(RepasseParceiro.id).where(RepasseParceiro.cliente == "CLIENTE DOIS"))
+    client.put(f"/api/entidades/{eid}/parceiros/repasses/{rid}", json={"valor": "140"})
+    client.put(f"/api/entidades/{eid}/parceiros/{amigo}", json={"nome": "Amigo Ficticio", "pct": 0.5, "repassa": False})
+    assert {r.situacao for r in _db().scalars(select(RepasseParceiro))} == {"sem_repasse"}
+    p = client.get(f"/api/entidades/{eid}/parceiros", params={"hoje": RECENTE.isoformat()}).json()
+    assert p["totais"]["a_pagar"] == 0
+    tio = next(x for x in p["parceiros"] if x["nome"] == "TIO FICTICIO")
+    assert tio["indicacoes_ano"] == 1 and tio["registro_ano"] == 100.0
+    # conta paga com o nome dele não abate nada
+    base = f"/api/entidades/{eid}/titulos"
+    t = client.post(base, json={"tipo": "pagar", "descricao": "COMISSAO AMIGO FICTICIO", "valor": "150", "vencimento": RECENTE.isoformat()}).json()[0]
+    client.post(f"{base}/{t['id']}/baixar", json={"data": RECENTE.isoformat(), "valor": "150"})
+    assert not any(r.titulo_id for r in _db().scalars(select(RepasseParceiro)))

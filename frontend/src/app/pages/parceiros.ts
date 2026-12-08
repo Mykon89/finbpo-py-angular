@@ -2,6 +2,7 @@ import { HttpClient } from '@angular/common/http';
 import { Component, computed, effect, inject, signal } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { mensagemErro } from '../core/auth';
 import { EntidadeAtual } from '../core/entidade-atual';
 import { BrlPipe, dataBr, hojeIso } from '../core/formato';
@@ -31,6 +32,8 @@ interface CartaoParceiro {
   ultimo_pagamento: string | null;
   clientes: number;
   linhas: number;
+  indicacoes_ano: number;
+  registro_ano: number;
 }
 interface Painel {
   totais: { a_pagar: number; pago_mes: number; pago_ano: number; atrasado: number };
@@ -68,6 +71,16 @@ interface Repasse {
   pago_em: string | null;
   observacao: string | null;
   origem: string;
+  titulo_id: number | null;
+  pago_auto: boolean;
+}
+interface Sobra {
+  titulo_id: number;
+  parceiro: string;
+  descricao: string;
+  data: string;
+  pago: number;
+  sem_repasse: number;
 }
 interface MesExtrato {
   mes: number;
@@ -105,7 +118,7 @@ const MESES = [
 const SITUACAO: Record<string, string> = {
   pendente: 'Pendente',
   quitado: 'Pago',
-  sem_repasse: 'Sem repasse',
+  sem_repasse: 'Só registro',
   historico: 'Histórico da base',
 };
 const TIPO: Record<string, string> = {
@@ -121,7 +134,7 @@ export function textoRegra(pct: number, repassa = true): string {
 
 @Component({
   selector: 'app-parceiros',
-  imports: [FormsModule, BrlPipe, NgTemplateOutlet],
+  imports: [FormsModule, BrlPipe, NgTemplateOutlet, RouterLink],
   template: `
     <header class="cabecalho">
       <h1>Comissões dos parceiros</h1>
@@ -216,6 +229,25 @@ export function textoRegra(pct: number, repassa = true): string {
         <div class="numero"><span>Pago no ano</span><strong>{{ p.totais.pago_ano | brl }}</strong></div>
       </section>
 
+      @if (sobras().length && perfil.admin()) {
+        <section class="cartao aviso">
+          <h2>Pagamentos sem repasse correspondente</h2>
+          <p class="sutil pequeno">
+            Contas a pagar já pagas ao parceiro com valor maior que os repasses pendentes dele até a data.
+            Confira se falta comissão na base ou se foi adiantamento.
+          </p>
+          <ul class="sem-cad">
+            @for (x of sobras(); track x.titulo_id) {
+              <li>
+                <strong>{{ x.parceiro }}</strong>
+                <span>{{ x.descricao }} · {{ data(x.data) }} · pago {{ x.pago | brl }}</span>
+                <span class="pend-txt">{{ x.sem_repasse | brl }} sem repasse</span>
+              </li>
+            }
+          </ul>
+        </section>
+      }
+
       @if (semCadastro().length && perfil.admin()) {
         <section class="cartao aviso">
           <h2>Parceiros na base sem cadastro</h2>
@@ -229,6 +261,14 @@ export function textoRegra(pct: number, repassa = true): string {
                 <strong>{{ s.texto }}</strong>
                 <span class="sutil">{{ s.linhas }} linha(s) · {{ s.bruta | brl }} de comissão</span>
                 <button type="button" class="botao" (click)="cadastrar(s.texto)">Cadastrar</button>
+                <button
+                  type="button"
+                  class="botao"
+                  title="Indicação sem comissão: aparece, mas não gera valor a pagar"
+                  (click)="cadastrar(s.texto, false)"
+                >
+                  Só registro
+                </button>
                 <select
                   aria-label="É apelido de"
                   (change)="apelidoDe(s.texto, $any($event.target).value)"
@@ -273,10 +313,16 @@ export function textoRegra(pct: number, repassa = true): string {
           >
             <span class="nome">{{ c.nome }}</span>
             <span class="regra">{{ regra(c) }}</span>
-            <span class="valor" [class.zero]="!c.a_pagar" [class.credito]="c.a_pagar < 0">{{ c.a_pagar | brl }}</span>
-            <span class="rotulo"
-              >{{ c.a_pagar < 0 ? 'a descontar (estornos)' : 'a pagar' }} · {{ c.pendentes }} linha(s)</span
-            >
+            @if (c.repassa) {
+              <span class="valor" [class.zero]="!c.a_pagar" [class.credito]="c.a_pagar < 0">{{ c.a_pagar | brl }}</span>
+              <span class="rotulo"
+                >{{ c.a_pagar < 0 ? 'a descontar (estornos)' : 'a pagar' }} · {{ c.pendentes }} linha(s)</span
+              >
+            } @else {
+              <span class="registro">Só registro · sem conta a pagar</span>
+              <span class="valor zero">{{ c.indicacoes_ano }} indicação(ões)</span>
+              <span class="rotulo">{{ c.registro_ano | brl }} de comissão no ano</span>
+            }
             @if (c.atrasado > 0) {
               <span class="selo">{{ c.atrasado | brl }} há mais de 30 dias</span>
             }
@@ -354,9 +400,11 @@ export function textoRegra(pct: number, repassa = true): string {
                   <h3 class="mes-tit" [id]="'m' + m.mes">
                     {{ nomes[m.mes - 1] }}
                     <span class="sutil">
-                      · {{ m.total | brl }} ·
+                      · {{ (c.repassa ? m.total : m.bruta) | brl }} ·
                       @if (m.pendente) {
                         <span class="pend-txt">{{ m.pendente | brl }} pendente</span>
+                      } @else if (!c.repassa) {
+                        só registro
                       } @else {
                         tudo pago
                       }
@@ -429,9 +477,12 @@ export function textoRegra(pct: number, repassa = true): string {
                                   @if (r.pago_em) {
                                     <div class="pequeno sutil">{{ data(r.pago_em) }}</div>
                                   }
+                                  @if (r.titulo_id) {
+                                    <a class="pequeno" routerLink="/titulos/pagar">pela conta a pagar</a>
+                                  }
                                 </td>
                                 <td class="acoes-linha">
-                                  @if (perfil.admin()) {
+                                  @if (perfil.admin() && !r.titulo_id) {
                                     @if (r.situacao === 'quitado') {
                                       <button type="button" class="link" (click)="reabrir(r)">Reabrir</button>
                                     } @else {
@@ -493,9 +544,15 @@ export function textoRegra(pct: number, repassa = true): string {
                   /></label>
                   <label class="check"
                     ><input type="checkbox" [(ngModel)]="f.repassa" [disabled]="!perfil.admin()" />
-                    A corretora repassa</label
+                    A corretora paga comissão a ele</label
                   >
                 </div>
+                @if (!f.repassa) {
+                  <p class="sutil pequeno">
+                    Só registro: as indicações aparecem aqui (para agradecer/acompanhar), mas nada fica a
+                    pagar e nenhuma conta a pagar é abatida.
+                  </p>
+                }
                 <p class="sutil pequeno">
                   Ex.: comissão de R$ 1.000,00 →
                   {{ exemplo(f.pctTela, f.repassa) | brl }} para o parceiro ({{
@@ -606,6 +663,14 @@ export function textoRegra(pct: number, repassa = true): string {
       padding: 6px 12px;
       cursor: pointer;
       background: var(--cartao);
+    }
+    .registro {
+      align-self: flex-start;
+      background: var(--fundo-sutil);
+      border-radius: 10px;
+      padding: 1px 8px;
+      font-size: 0.75rem;
+      margin-top: 6px;
     }
     .valor.credito {
       color: var(--negativo);
@@ -968,6 +1033,7 @@ export class Parceiros {
   protected ano = signal(new Date().getFullYear());
   protected painel = signal<Painel | null>(null);
   protected semCadastro = signal<SemCadastro[]>([]);
+  protected sobras = signal<Sobra[]>([]);
   protected sel = signal<number | null>(null);
   protected ext = signal<Extrato | null>(null);
   protected marcados = signal(new Set<number>());
@@ -1071,9 +1137,10 @@ export class Parceiros {
         error: (e) => this.falhou(e),
       });
     if (sincronizar && this.perfil.admin()) {
-      this.http.post<{ sem_cadastro: SemCadastro[] }>(this.url('/sincronizar'), {}).subscribe({
+      this.http.post<{ sem_cadastro: SemCadastro[]; pagamentos: { sobras: Sobra[] } }>(this.url('/sincronizar'), {}).subscribe({
         next: (r) => {
           this.semCadastro.set(r.sem_cadastro);
+          this.sobras.set(r.pagamentos.sobras);
           ler();
         },
         error: () => ler(),
@@ -1245,10 +1312,14 @@ export class Parceiros {
     });
   }
 
-  protected cadastrar(texto: string) {
-    this.http.post<{ id: number }>(this.url(), { nome: texto }).subscribe({
+  protected cadastrar(texto: string, repassa = true) {
+    this.http.post<{ id: number }>(this.url(), { nome: texto, repassa }).subscribe({
       next: (r) => {
-        this.feito(`${texto} cadastrado com 70% da bruta. Confira a regra em Cadastro.`);
+        this.feito(
+          repassa
+            ? `${texto} cadastrado com 70% da bruta. Confira a regra em Cadastro.`
+            : `${texto} cadastrado como só registro (sem comissão a pagar).`,
+        );
         this.sel.set(r.id);
         this.aba.set('Cadastro');
         this.carregar(true);
@@ -1296,12 +1367,22 @@ export class Parceiros {
   protected sincronizar() {
     this.ocupado.set(true);
     this.http
-      .post<{ novos: number; religados: number; removidos: number; sem_cadastro: SemCadastro[] }>(this.url('/sincronizar'), {})
+      .post<{
+        novos: number;
+        religados: number;
+        removidos: number;
+        sem_cadastro: SemCadastro[];
+        pagamentos: { abatidos: number; desfeitos: number; sobras: Sobra[] };
+      }>(this.url('/sincronizar'), {})
       .subscribe({
         next: (r) => {
           this.ocupado.set(false);
           this.semCadastro.set(r.sem_cadastro);
-          this.feito(`Base conferida: ${r.novos} novo(s), ${r.religados} religado(s), ${r.removidos} removido(s).`);
+          this.sobras.set(r.pagamentos.sobras);
+          this.feito(
+            `Base conferida: ${r.novos} novo(s), ${r.religados} religado(s), ${r.removidos} removido(s); ` +
+              `${r.pagamentos.abatidos} abatido(s) pelas contas a pagar.`,
+          );
           this.recarregar();
         },
         error: (e) => this.falhou(e),

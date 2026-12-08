@@ -128,7 +128,7 @@ def pagar(dados: Pagar, entidade: EntidadeDep, db: DB):
 def reabrir(dados: Pagar, entidade: EntidadeDep, db: DB):
     n = 0
     for r in _repasses(db, entidade.id, dados.ids):
-        if r.situacao == "quitado":
+        if r.situacao == "quitado" and not r.titulo_id:  # quitado pela conta a pagar: desfaça na conta
             r.situacao, r.pago_em = "pendente", None
             n += 1
     svc.sincronizar(db, entidade.id)

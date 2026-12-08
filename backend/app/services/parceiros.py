@@ -19,9 +19,10 @@ from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
-from app.models import Comissao, Parceiro, PlanoComissao, RepasseParceiro
+from app.models import (Categoria, Comissao, Contraparte, Parceiro, PlanoComissao, RepasseParceiro, StatusTitulo,
+                        TipoTitulo, Titulo)
 from app.services.comissoes import _nome_chave, nomes_batem
 
 C2 = Decimal("0.01")
@@ -170,6 +171,12 @@ def sincronizar(db: Session, eid: int) -> dict:
         if r.situacao != "quitado" and not r.manual:
             r.parceiro_id, r.bruta = p.id, c.bruta
             _aplicar_regra(r, regra)
+    # parceiro "só registro" (indicação sem comissão: aparece, sem conta a pagar): nada dele fica pendente,
+    # nem o que veio da planilha ou foi lançado à mão
+    so_registro = {p.id for p in db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid, Parceiro.repassa.is_(False)))}
+    for r in db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid, RepasseParceiro.situacao == "pendente",
+                                                      RepasseParceiro.parceiro_id.in_(so_registro))):
+        r.situacao = "sem_repasse"
     # comissão antiga (antes do início das regras): vira só histórico; repasse automático pendente sai
     for r in existentes:
         if r.data < inicio and r.origem == "sistema" and r.situacao != "quitado" and not r.manual and r.id not in apagados:
@@ -183,9 +190,126 @@ def sincronizar(db: Session, eid: int) -> dict:
                 db.delete(r)
                 removidos += 1
     db.flush()
+    pag = abater_pagamentos(db, eid)
     return {"novos": novos, "religados": religados, "removidos": removidos, "inicio_regras": inicio,
+            "pagamentos": pag,
             "sem_cadastro": sorted(({**s, "bruta": float(s["bruta"])} for s in sem_cadastro.values()),
                                    key=lambda s: -s["linhas"])}
+
+
+# ------------------------------------------------------------------------------------------------ contas a pagar
+
+_CAT_REPASSE = re.compile(r"PARCEIR|REPASSE|COMISS|INDICA")
+TOL = Decimal("0.05")
+
+
+def _pagamento(t: Titulo) -> tuple[Decimal, date] | None:
+    """Quanto da conta já saiu e quando (última baixa; conta marcada paga sem baixa: vencimento)."""
+    if t.status == StatusTitulo.CANCELADO:
+        return None
+    if t.baixas:
+        return sum((b.valor for b in t.baixas), Decimal("0")), max(b.data for b in t.baixas)
+    if t.status == StatusTitulo.PAGO:
+        return t.valor - (t.desconto or 0), t.vencimento
+    return None
+
+
+def _tem_nome(texto: str, apelido: str) -> bool:
+    return bool(apelido) and (len(apelido) >= 4 or " " in apelido) and re.search(rf"(?<![A-Z]){re.escape(apelido)}(?![A-Z])", texto) is not None
+
+
+def parceiro_da_conta(t: Titulo, parceiros: list[Parceiro], cats: dict[int, str], contrapartes: dict[int, str]) -> Parceiro | None:
+    """Conta a pagar de repasse a parceiro: contraparte ligada ao parceiro, ou nome do parceiro na descrição/
+    contraparte de uma conta de repasse/comissão (categoria ou texto)."""
+    por_cp = [p for p in parceiros if p.contraparte_id and p.contraparte_id == t.contraparte_id]
+    if len(por_cp) == 1:
+        return por_cp[0]
+    texto = norm(f"{t.descricao} {contrapartes.get(t.contraparte_id, '')}")
+    if not (_CAT_REPASSE.search(norm(cats.get(t.categoria_id, ""))) or _CAT_REPASSE.search(texto)):
+        return None
+    achados = {p.id: p for p in parceiros for a, _r in _apelidos(p) if _tem_nome(texto, a)}
+    return next(iter(achados.values())) if len(achados) == 1 else None
+
+
+def abater_pagamentos(db: Session, eid: int) -> dict:
+    """As contas a pagar já pagas ao parceiro quitam os repasses dele: primeiro reconhece os que já estavam
+    quitados naquela data (planilha / marcados à mão); depois abate os pendentes mais antigos até o valor pago
+    (de preferência fechando exato). Conta reaberta ou apagada devolve os repasses para pendente."""
+    rs = db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid)).all()
+    titulos = {t.id: t for t in db.scalars(select(Titulo).options(selectinload(Titulo.baixas)).where(
+        Titulo.entidade_id == eid, Titulo.tipo == TipoTitulo.PAGAR))}
+    desfeitos = 0
+    for r in rs:
+        t = titulos.get(r.titulo_id) if r.titulo_id else None
+        if r.titulo_id and (not t or not _pagamento(t)):
+            if r.pago_auto:
+                r.situacao, r.pago_em = "pendente", None
+                desfeitos += 1
+            r.titulo_id, r.pago_auto = None, False
+        elif r.pago_auto and not r.titulo_id:
+            r.situacao, r.pago_em, r.pago_auto = "pendente", None, False
+            desfeitos += 1
+    parceiros = db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid)).all()
+    cats = dict(db.execute(select(Categoria.id, Categoria.nome).where(Categoria.entidade_id == eid)).all())
+    cps = dict(db.execute(select(Contraparte.id, Contraparte.nome).where(Contraparte.entidade_id == eid)).all())
+    usado: dict[int, Decimal] = defaultdict(Decimal)
+    for r in rs:
+        if r.titulo_id:
+            usado[r.titulo_id] += r.valor
+    por_parc: dict[int, list[RepasseParceiro]] = defaultdict(list)
+    for r in rs:
+        por_parc[r.parceiro_id].append(r)
+    abatidos, sobras = 0, []
+    contas = []
+    for t in titulos.values():
+        pg = _pagamento(t)
+        if not pg:
+            continue
+        p = parceiro_da_conta(t, parceiros, cats, cps)
+        if p and p.repassa:
+            contas.append((pg[1], t.id, t, p, pg[0]))
+    for d, _i, t, p, pago in sorted(contas, key=lambda x: (x[0], x[1])):
+        if not p.contraparte_id and t.contraparte_id:
+            p.contraparte_id = t.contraparte_id  # aprende: próximas contas dessa contraparte são do parceiro
+        resta = pago - usado[t.id]
+        if resta <= TOL:
+            continue
+        livres = [r for r in por_parc[p.id] if not r.titulo_id and r.situacao != "sem_repasse"]
+        # 1) já quitados por volta da data do pagamento (histórico da planilha, marcados à mão)
+        perto = [r for r in livres if r.situacao == "quitado" and r.pago_em and abs((r.pago_em - d).days) <= 7]
+        if perto and abs(sum(r.valor for r in perto) - resta) <= Decimal("1"):
+            for r in perto:
+                r.titulo_id = t.id
+            usado[t.id] += sum(r.valor for r in perto)
+            continue
+        # 2) pendentes até a data do pagamento, mais antigos primeiro
+        pend = sorted((r for r in livres if r.situacao == "pendente" and r.data <= d), key=lambda r: (r.data, r.id))
+        escolha, soma = [], Decimal("0")
+        exato = None
+        for r in pend:
+            soma += r.valor
+            escolha.append(r)
+            if abs(soma - resta) <= TOL:
+                exato = list(escolha)
+                break
+        if exato is None:
+            escolha, soma = [], Decimal("0")
+            for r in pend:
+                if soma + r.valor > resta + TOL:
+                    break
+                escolha.append(r)
+                soma += r.valor
+        else:
+            escolha, soma = exato, sum(r.valor for r in exato)
+        for r in escolha:
+            r.situacao, r.pago_em, r.titulo_id, r.pago_auto = "quitado", d, t.id, True
+            abatidos += 1
+        usado[t.id] += soma
+        if pago - usado[t.id] > TOL:
+            sobras.append({"titulo_id": t.id, "parceiro": p.nome, "descricao": t.descricao, "data": d,
+                           "pago": float(pago), "sem_repasse": float(pago - usado[t.id])})
+    db.flush()
+    return {"abatidos": abatidos, "desfeitos": desfeitos, "sobras": sobras}
 
 
 # ------------------------------------------------------------------------------------------------ cadastro
@@ -279,6 +403,8 @@ def resumo(db, eid: int, hoje: date | None = None) -> dict:
             "ultimo_pagamento": max((r.pago_em for r in pagos if r.pago_em), default=None),
             "clientes": len({_nome_chave(r.cliente) for r in lst if r.data.year == hoje.year and r.cliente}),
             "linhas": len(lst),
+            "indicacoes_ano": len([r for r in lst if r.data.year == hoje.year and r.situacao == "sem_repasse"]),
+            "registro_ano": round(sum(_f(r.bruta) for r in lst if r.data.year == hoje.year and r.situacao == "sem_repasse"), 2),
         }
         for k in tot:
             tot[k] += c[k]
@@ -290,7 +416,7 @@ def resumo(db, eid: int, hoje: date | None = None) -> dict:
 def _linha(r: RepasseParceiro) -> dict:
     return {k: getattr(r, k) for k in ("id", "parceiro_id", "comissao_id", "data", "seguradora", "ramo", "cliente",
                                        "parcela", "tipo", "bruta", "pct", "valor", "manual", "situacao",
-                                       "pago_em", "observacao", "origem")}
+                                       "pago_em", "observacao", "origem", "titulo_id", "pago_auto")}
 
 
 def extrato(db, eid: int, parceiro_id: int, ano: int) -> dict:

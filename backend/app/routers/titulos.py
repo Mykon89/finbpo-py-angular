@@ -138,6 +138,16 @@ def atualizar(titulo_id: int, dados: TituloAtualizar, entidade: EntidadeDep, db:
     return titulo
 
 
+def _repasses(db, eid: int, titulo) -> None:
+    """Conta paga/estornada ao parceiro quita/reabre os repasses dele (Comissões dos parceiros)."""
+    from app.models import TipoTitulo
+    from app.services import parceiros
+
+    if titulo.tipo == TipoTitulo.PAGAR:
+        db.flush()
+        parceiros.abater_pagamentos(db, eid)
+
+
 @router.post("/{titulo_id}/baixar", response_model=TituloLer)
 def baixar(titulo_id: int, dados: BaixaManual, entidade: EntidadeDep, db: DB):
     """Baixa manual (sem transação de extrato), ex.: pagamento em dinheiro."""
@@ -149,6 +159,7 @@ def baixar(titulo_id: int, dados: BaixaManual, entidade: EntidadeDep, db: DB):
         raise HTTPException(422, "Valor maior que o saldo do título")
     titulo.baixas.append(Baixa(data=dados.data, valor=valor))
     atualizar_status(titulo)
+    _repasses(db, entidade.id, titulo)
     db.commit()
     return titulo
 
@@ -175,5 +186,7 @@ def estornar_baixa(titulo_id: int, baixa_id: int, entidade: EntidadeDep, db: DB)
             trn.conciliada = False
     titulo.baixas.remove(baixa)
     atualizar_status(titulo)
+    db.flush()
+    _repasses(db, entidade.id, titulo)
     db.commit()
     return titulo

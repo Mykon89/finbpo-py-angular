@@ -698,6 +698,8 @@ class RepasseParceiro(Base):
     observacao: Mapped[str | None] = mapped_column(String(255))
     origem: Mapped[str] = mapped_column(String(12), default="sistema")  # sistema / planilha / manual
     chave_planilha: Mapped[str | None] = mapped_column(String(120), index=True)  # não importa a mesma linha 2x
+    titulo_id: Mapped[int | None] = mapped_column(ForeignKey("titulo.id", ondelete="SET NULL"), index=True)  # conta paga
+    pago_auto: Mapped[bool] = mapped_column(default=False)  # quitado pela conta a pagar (desfaz se a conta reabrir)
 
 
 @event.listens_for(Comissao, "before_insert")
