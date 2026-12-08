@@ -334,3 +334,20 @@ def test_conta_da_produtora_e_antes_do_controle_nao_abatem(client, corretora):
     rs = _db().scalars(select(RepasseParceiro)).all()
     assert [(x.cliente, x.situacao) for x in rs] == [("CLIENTE UM", "pendente")] and r["pagamentos"]["sobras"] == []
     assert [p.nome for p in _db().scalars(select(Parceiro))] == ["BETO FICTICIO"] and beto
+
+
+def test_grupo_cota_da_base_nos_consorcios_dos_parceiros(client, corretora):
+    eid = corretora["id"]
+    _cota(_db(), eid, 1, RECENTE - timedelta(days=5), parceiro=None)
+    nina = _parceiro(client, eid, nome="Nina Teste")
+    db = _db()
+    db.add(RepasseParceiro(entidade_id=eid, parceiro_id=nina, data=RECENTE, cliente="CLIENTE COTA", tipo="comissao",
+                           ramo="CONSÓRCIO", origem="planilha", manual=True, valor=Decimal("85"), situacao="quitado"))
+    db.commit()
+    a = client.post(f"/api/entidades/{eid}/parceiros/{nina}/acordos", json={
+        "tipo": "mensal", "cliente": "Cliente Cota", "valor": "85", "inicio": RECENTE.isoformat(), "condicao": "calendario"})
+    assert a.status_code == 201, a.text
+    ac = _db().scalars(select(AcordoParceiro)).one()
+    assert (ac.grupo, ac.cota) == ("I0999", "136")  # sem grupo/cota: veio da base pelo cliente
+    soltos = [r for r in _db().scalars(select(RepasseParceiro)) if r.origem == "planilha"]
+    assert all(r.parcela.startswith("I0999/136") for r in soltos)

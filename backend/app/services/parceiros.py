@@ -293,6 +293,51 @@ def _consorcios(db, eid: int) -> list[tuple[tuple, Comissao]]:
     return out
 
 
+def _texto_gc(c) -> str | None:
+    m = re.search(r"([A-Z]*\d+)\s*/\s*(\d+)", norm(c.apolice)) or re.search(r"([A-Z]*\d+)\s*/\s*(\d+)", norm(c.cliente))
+    return f"{m[1]}/{m[2]}" if m else None
+
+
+def _cotas_da_base(db, eid: int, acordos, cons) -> None:
+    """Grupo/cota de cada consórcio dos parceiros conforme a base: acordo sem grupo/cota (ou com um que a base não
+    conhece) pega o do cliente quando ele tem uma só cota; lançamento de consórcio mostra o grupo/cota."""
+    por_cli: dict[str, dict[tuple, str]] = defaultdict(dict)
+    for gc, c in cons:
+        k = _nome_chave(c.cliente)
+        if k:
+            por_cli[k].setdefault(gc, _texto_gc(c))
+
+    def cota_do(cliente) -> tuple[tuple, str] | None:
+        k = _nome_chave(cliente)
+        if not k:
+            return None
+        achados: dict[tuple, str] = {}
+        for kc, gcs in por_cli.items():
+            if nomes_batem(k, kc):
+                achados.update(gcs)
+        return next(iter(achados.items())) if len(achados) == 1 else None
+
+    for a in acordos:
+        gc = _gc_acordo(a)
+        if gc and any(_gc_bate(g, gc) for g, _c in cons):
+            continue
+        achou = cota_do(a.cliente)
+        if achou and achou[1]:
+            a.grupo, a.cota = achou[1].split("/", 1)
+    for a in acordos:  # o grupo/cota do acordo (planilha/cadastro) também identifica os lançamentos do cliente
+        gc, k = _gc_acordo(a), _nome_chave(a.cliente)
+        if gc and k:
+            por_cli[k].setdefault(gc, f"{a.grupo}/{a.cota}")
+    for r in db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid)):
+        if not (r.tipo in ("consorcio", "mensal", "indicacao") or cat_ramo(r.ramo) == "CONSORCIO"):
+            continue
+        if any(re.search(r"[A-Z]*\d{3,}\s*/\s*\d+", norm(x)) for x in (r.parcela, r.cliente)):
+            continue  # já mostra (3/12 é parcela, não cota)
+        achou = cota_do(r.cliente)
+        if achou and achou[1]:
+            r.parcela = f"{achou[1]} · {r.parcela}"[:60] if r.parcela else achou[1]
+
+
 def _parcelas(a: AcordoParceiro, cons) -> dict[int, Comissao]:
     """Parcelas do grupo/cota já recebidas na base (nº da parcela do extrato; sem nº, a ordem)."""
     gc = _gc_acordo(a)
@@ -348,10 +393,11 @@ def sincronizar_acordos(db: Session, eid: int, hoje: date, inicio_reg: date) -> 
     for r in rs:  # acordo apagado: o que não foi pago sai
         if r.acordo_id is None and r.situacao != "quitado" and not r.manual:
             db.delete(r)
+    cons = _consorcios(db, eid)
+    _cotas_da_base(db, eid, acordos, cons)
     if not acordos:
         db.flush()
         return []
-    cons = _consorcios(db, eid)
     por: dict[int, dict[int, RepasseParceiro]] = defaultdict(dict)
     for r in rs:
         if r.acordo_id:
