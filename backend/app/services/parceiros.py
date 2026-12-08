@@ -1,6 +1,6 @@
 """Comissões dos parceiros (planilha PARCEIROS): cada comissão da base com PARCEIRO preenchido vira um repasse
-calculado pela regra do parceiro — sempre % direto sobre a comissão bruta (30%, 50%, 70%...; sem descontar
-encargos). TRUST tem regra por tipo: SCC a corretora paga; CCC é cocorretagem (a seguradora já paga a parte dela),
+calculado pela regra do parceiro — % direto sobre a comissão bruta (30%, 50%, 70%...). Só regra diferenciada
+desconta encargos antes: TRUST SCC = (bruta - 15%) / 2. TRUST tem regra por tipo: SCC a corretora paga; CCC é cocorretagem (a seguradora já paga a parte dela),
 só acompanha.
 
 A regra só vale para as comissões recentes (depois do que a planilha PARCEIROS já trouxe). As antigas ficam como
@@ -38,8 +38,11 @@ def norm(t: str | None) -> str:
     return " ".join(t.upper().split())
 
 
-def calcular(bruta: Decimal, pct: Decimal) -> Decimal:
-    return (Decimal(bruta) * Decimal(pct)).quantize(C2, ROUND_HALF_UP)
+def calcular(bruta: Decimal, pct: Decimal, encargos: Decimal | None = None) -> Decimal:
+    return (Decimal(bruta) * (1 - Decimal(encargos or 0)) * Decimal(pct)).quantize(C2, ROUND_HALF_UP)
+
+
+TRUST_ENCARGOS = Decimal("0.15")  # regra diferenciada da TRUST: (bruta - 15%) x %
 
 
 def _apelidos(p: Parceiro) -> list[tuple[str, dict | None]]:
@@ -60,10 +63,10 @@ class Casador:
             return None
         for a, p, regra in self.lista:
             if t == a or t.startswith(a + " "):
-                r = {"pct": p.pct, "repassa": p.repassa}
+                r = {"pct": p.pct, "encargos": p.encargos or Decimal("0"), "repassa": p.repassa}
                 if regra:
                     r.update({k: (Decimal(str(regra[k])) if k != "repassa" else bool(regra[k]))
-                              for k in ("pct", "repassa") if regra.get(k) is not None})
+                              for k in ("pct", "encargos", "repassa") if regra.get(k) is not None})
                 m = _PCT_NO_TEXTO.search(t)  # "FABI ANJOS 50% COMISSÃO": vale o % escrito na linha
                 if m:
                     r["pct"] = Decimal(m.group(1).replace(",", ".")) / 100
@@ -80,8 +83,8 @@ def _indicacoes_das_produtoras(db, eid) -> set[str]:
 
 
 def _aplicar_regra(r: RepasseParceiro, regra: dict) -> None:
-    r.pct = regra["pct"]
-    r.valor = calcular(r.bruta, r.pct)
+    r.pct, r.encargos = regra["pct"], regra["encargos"] or None
+    r.valor = calcular(r.bruta, r.pct, r.encargos)
     if not regra["repassa"]:
         r.situacao = "sem_repasse"
         return
@@ -104,9 +107,14 @@ def inicio_regras(db, eid: int, hoje: date | None = None) -> date:
 
 def _limpar_versao_anterior(db, eid: int) -> int:
     """Cartão Porto (campanha encerrada) e parceiros que só existiam por ele saem."""
-    for p in db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid)):  # regra por tipo sem "encargos"
-        if any("encargos" in x for x in p.regras or []):
-            p.regras = [{k: v for k, v in x.items() if k != "encargos"} for x in p.regras]
+    for p in db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid)):  # TRUST: versão anterior tirou os 15%
+        if p.trust_ajustado:
+            continue
+        if norm(p.nome).startswith("TRUST") and not p.encargos:
+            p.encargos = TRUST_ENCARGOS
+        p.regras = [{**x, "encargos": float(TRUST_ENCARGOS)} if norm(x.get("apelido")).startswith("TRUST")
+                    and not x.get("encargos") else x for x in p.regras or []]
+        p.trust_ajustado = True
     n = 0
     for r in db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid, RepasseParceiro.tipo == "campanha",
                                                       RepasseParceiro.origem == "planilha")):
@@ -339,10 +347,10 @@ def achar_ou_criar(db, eid: int, nome: str, cache: list[Parceiro] | None = None)
             p.apelidos = [*(p.apelidos or []), n]
         return p, False
     if base == "TRUST":
-        p = Parceiro(entidade_id=eid, nome="TRUST", apelidos=[], pct=Decimal("0.5"),
-                     repassa=True, ativo=True, regras=[
-                         {"apelido": "TRUST SCC", "pct": 0.5, "repassa": True},
-                         {"apelido": "TRUST CCC", "pct": 0.5, "repassa": False}],
+        p = Parceiro(entidade_id=eid, nome="TRUST", apelidos=[], pct=Decimal("0.5"), encargos=TRUST_ENCARGOS,
+                     repassa=True, ativo=True, trust_ajustado=True, regras=[
+                         {"apelido": "TRUST SCC", "pct": 0.5, "encargos": 0.15, "repassa": True},
+                         {"apelido": "TRUST CCC", "pct": 0.5, "encargos": 0.15, "repassa": False}],
                      observacao="SCC: a corretora repassa. CCC: cocorretagem, a seguradora paga direto.")
     else:
         p = Parceiro(entidade_id=eid, nome=n, apelidos=[], pct=Decimal("0.7"), repassa=True,
@@ -393,7 +401,7 @@ def resumo(db, eid: int, hoje: date | None = None) -> dict:
         mais_antigo = min((r.data for r in pend), default=None)
         atrasado = sum(_f(r.valor) for r in pend if (hoje - r.data).days > 30)
         c = {
-            "id": p.id, "nome": p.nome, "ativo": p.ativo, "pct": _f(p.pct),
+            "id": p.id, "nome": p.nome, "ativo": p.ativo, "pct": _f(p.pct), "encargos": _f(p.encargos),
             "repassa": p.repassa, "regras": p.regras or [], "apelidos": p.apelidos or [], "pix": p.pix,
             "observacao": p.observacao, "contraparte_id": p.contraparte_id,
             "a_pagar": round(sum(_f(r.valor) for r in pend), 2), "pendentes": len(pend),
@@ -415,7 +423,7 @@ def resumo(db, eid: int, hoje: date | None = None) -> dict:
 
 def _linha(r: RepasseParceiro) -> dict:
     return {k: getattr(r, k) for k in ("id", "parceiro_id", "comissao_id", "data", "seguradora", "ramo", "cliente",
-                                       "parcela", "tipo", "bruta", "pct", "valor", "manual", "situacao",
+                                       "parcela", "tipo", "bruta", "pct", "encargos", "valor", "manual", "situacao",
                                        "pago_em", "observacao", "origem", "titulo_id", "pago_auto")}
 
 
@@ -672,8 +680,10 @@ def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
         else:
             rs = [x for x in (p.regras or []) if norm(x.get("apelido")) != nome]
             velho = next((x for x in (p.regras or []) if norm(x.get("apelido")) == nome), {})
-            p.regras = [*rs, {"apelido": nome, "pct": float(pct), "repassa": velho.get("repassa", True)}]
-        regras.append(f"{nome}: {pct * 100:.0f}% da bruta")
+            p.regras = [*rs, {"apelido": nome, "pct": float(pct), "encargos": velho.get("encargos", 0),
+                              "repassa": velho.get("repassa", True)}]
+        enc = next((x.get("encargos") for x in p.regras or [] if norm(x.get("apelido")) == nome), None) or p.encargos
+        regras.append(f"{nome}: {pct * 100:.0f}%" + (f" após {float(enc) * 100:.0f}% de encargos" if enc else " da bruta"))
     for p in lista:  # parceiro novo fica com o nome mais usado (WILLIAM, não o WILLIAN digitado uma vez)
         if p.id in antes or p.nome == "TRUST":
             continue
@@ -717,7 +727,7 @@ def buscar(db, eid: int, q: str, limite: int = 200) -> list[dict]:
             continue
         out.append({"id": None, "comissao_id": c.id, "data": c.data, "seguradora": c.seguradora,
                     "ramo": c.ramo_detalhe or c.ramo, "cliente": c.cliente, "parcela": c.parcela_texto,
-                    "tipo": "comissao", "bruta": c.bruta, "pct": None, "valor": None, "manual": False,
+                    "tipo": "comissao", "bruta": c.bruta, "pct": None, "encargos": None, "valor": None, "manual": False,
                     "situacao": "historico", "pago_em": None, "observacao": c.observacao, "origem": "base",
                     "parceiro": c.parceiro, "fonte": "base"})
     out.sort(key=lambda x: x["data"], reverse=True)

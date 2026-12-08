@@ -11,6 +11,7 @@ import { Perfil } from '../core/perfil';
 interface RegraTipo {
   apelido: string;
   pct: number;
+  encargos: number;
   repassa: boolean;
 }
 interface CartaoParceiro {
@@ -18,6 +19,7 @@ interface CartaoParceiro {
   nome: string;
   ativo: boolean;
   pct: number;
+  encargos: number;
   repassa: boolean;
   regras: RegraTipo[];
   apelidos: string[];
@@ -127,9 +129,11 @@ const TIPO: Record<string, string> = {
   avulso: 'Avulso',
 };
 
-export function textoRegra(pct: number, repassa = true): string {
+export function textoRegra(pct: number, repassa = true, encargos = 0): string {
   const p = Math.round(Number(pct) * 1000) / 10;
-  return repassa ? `${p}% da comissão bruta` : 'só acompanha (não repassa)';
+  const e = Math.round(Number(encargos || 0) * 1000) / 10;
+  if (!repassa) return 'só acompanha (não repassa)';
+  return e ? `(comissão bruta − ${e}%) × ${p}%` : `${p}% da comissão bruta`;
 }
 
 @Component({
@@ -345,7 +349,7 @@ export function textoRegra(pct: number, repassa = true): string {
             <p class="sutil pequeno">
               {{ regra(c) }}
               @for (r of c.regras; track r.apelido) {
-                · {{ r.apelido }}: {{ textoRegra(r.pct, r.repassa) }}
+                · {{ r.apelido }}: {{ textoRegra(r.pct, r.repassa, r.encargos) }}
               }
               @if (c.pix) {
                 · Pix {{ c.pix }}
@@ -542,6 +546,10 @@ export function textoRegra(pct: number, repassa = true): string {
                     >% do parceiro
                     <input type="number" step="1" [(ngModel)]="f.pctTela" [disabled]="!perfil.admin()"
                   /></label>
+                  <label
+                    >Desconto antes da % (só regra diferenciada)
+                    <input type="number" step="1" [(ngModel)]="f.encTela" [disabled]="!perfil.admin()"
+                  /></label>
                   <label class="check"
                     ><input type="checkbox" [(ngModel)]="f.repassa" [disabled]="!perfil.admin()" />
                     A corretora paga comissão a ele</label
@@ -555,8 +563,8 @@ export function textoRegra(pct: number, repassa = true): string {
                 }
                 <p class="sutil pequeno">
                   Ex.: comissão de R$ 1.000,00 →
-                  {{ exemplo(f.pctTela, f.repassa) | brl }} para o parceiro ({{
-                    textoRegra(f.pctTela / 100, f.repassa)
+                  {{ exemplo(f.pctTela, f.repassa, f.encTela) | brl }} para o parceiro ({{
+                    textoRegra(f.pctTela / 100, f.repassa, f.encTela / 100)
                   }}).
                 </p>
                 <h3>Regras por tipo (opcional)</h3>
@@ -568,6 +576,7 @@ export function textoRegra(pct: number, repassa = true): string {
                     <tr>
                       <th>Nome na base</th>
                       <th>%</th>
+                      <th>Desconto antes %</th>
                       <th>Repassa</th>
                       <th></th>
                     </tr>
@@ -577,6 +586,7 @@ export function textoRegra(pct: number, repassa = true): string {
                       <tr>
                         <td><input [(ngModel)]="r.apelido" [disabled]="!perfil.admin()" /></td>
                         <td><input type="number" class="curto" [(ngModel)]="r.pctTela" [disabled]="!perfil.admin()" /></td>
+                        <td><input type="number" class="curto" [(ngModel)]="r.encTela" [disabled]="!perfil.admin()" /></td>
                         <td><input type="checkbox" [(ngModel)]="r.repassa" [disabled]="!perfil.admin()" /></td>
                         <td>
                           @if (perfil.admin()) {
@@ -588,7 +598,7 @@ export function textoRegra(pct: number, repassa = true): string {
                   </tbody>
                 </table>
                 @if (perfil.admin()) {
-                  <button type="button" class="link" (click)="f.regras.push({ apelido: '', pctTela: f.pctTela, repassa: true })">
+                  <button type="button" class="link" (click)="f.regras.push({ apelido: '', pctTela: f.pctTela, encTela: f.encTela, repassa: true })">
                     + Regra por tipo
                   </button>
                 }
@@ -1051,8 +1061,9 @@ export class Parceiros {
     nome: string;
     apelidos: string[];
     pctTela: number;
+    encTela: number;
     repassa: boolean;
-    regras: { apelido: string; pctTela: number; repassa: boolean }[];
+    regras: { apelido: string; pctTela: number; encTela: number; repassa: boolean }[];
     pix: string;
     observacao: string;
     ativo: boolean;
@@ -1093,7 +1104,7 @@ export class Parceiros {
   }
 
   protected regra(c: CartaoParceiro) {
-    return textoRegra(c.pct, c.repassa);
+    return textoRegra(c.pct, c.repassa, c.encargos);
   }
 
   protected data(iso: string | null) {
@@ -1104,8 +1115,8 @@ export class Parceiros {
     return (v / this.maxMes()) * 100;
   }
 
-  protected exemplo(pct: number, repassa: boolean) {
-    return repassa ? Math.round(1000 * ((pct || 0) / 100) * 100) / 100 : 0;
+  protected exemplo(pct: number, repassa: boolean, enc = 0) {
+    return repassa ? Math.round(1000 * (1 - (enc || 0) / 100) * ((pct || 0) / 100) * 100) / 100 : 0;
   }
 
   protected lista(t: string) {
@@ -1174,8 +1185,9 @@ export class Parceiros {
       nome: c.nome,
       apelidos: [...c.apelidos],
       pctTela: p(c.pct),
+      encTela: p(c.encargos),
       repassa: c.repassa,
-      regras: c.regras.map((r) => ({ apelido: r.apelido, pctTela: p(r.pct), repassa: r.repassa })),
+      regras: c.regras.map((r) => ({ apelido: r.apelido, pctTela: p(r.pct), encTela: p(r.encargos ?? 0), repassa: r.repassa })),
       pix: c.pix ?? '',
       observacao: c.observacao ?? '',
       ativo: c.ativo,
@@ -1279,10 +1291,11 @@ export class Parceiros {
       nome: f.nome,
       apelidos: f.apelidos,
       pct: (f.pctTela || 0) / 100,
+      encargos: (f.encTela || 0) / 100,
       repassa: f.repassa,
       regras: f.regras
         .filter((r) => r.apelido.trim())
-        .map((r) => ({ apelido: r.apelido, pct: (r.pctTela || 0) / 100, repassa: r.repassa })),
+        .map((r) => ({ apelido: r.apelido, pct: (r.pctTela || 0) / 100, encargos: (r.encTela || 0) / 100, repassa: r.repassa })),
       pix: f.pix,
       observacao: f.observacao,
       ativo: f.ativo,
@@ -1335,6 +1348,7 @@ export class Parceiros {
       nome: c.nome,
       apelidos: [...c.apelidos, texto],
       pct: c.pct,
+      encargos: c.encargos,
       repassa: c.repassa,
       regras: c.regras,
       pix: c.pix,

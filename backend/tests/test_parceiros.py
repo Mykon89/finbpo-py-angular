@@ -44,7 +44,7 @@ def test_regras_e_sincronizacao(client, corretora):
     rs = {r.cliente: r for r in _db().scalars(select(RepasseParceiro))}
     assert rs["CLIENTE ALFA"].valor == Decimal("70.00")
     assert rs["CLIENTE BETA"].valor == Decimal("100.00")
-    assert rs["CLIENTE GAMA"].valor == Decimal("500.00") and rs["CLIENTE GAMA"].situacao == "pendente"
+    assert rs["CLIENTE GAMA"].valor == Decimal("425.00")  # TRUST SCC: (1000 - 15%) / 2 and rs["CLIENTE GAMA"].situacao == "pendente"
     assert rs["CLIENTE DELTA"].situacao == "sem_repasse"  # cocorretagem: a seguradora paga direto
 
     # regra muda: pendente recalcula
@@ -148,7 +148,7 @@ def test_importar_planilha(client, corretora):
     r = client.post(f"/api/entidades/{eid}/parceiros/importar-planilha", files=arq).json()
     assert r["linhas"] == 5 and r["ligados_base"] == 1  # aba de cartões fica de fora (sem campanha)
     assert "DORA TESTE: 40% da bruta" in r["regras"]
-    assert "TRUST SCC: 50% da bruta" in r["regras"]
+    assert "TRUST SCC: 50% após 15% de encargos" in r["regras"]
     rs = {x.cliente: x for x in _db().scalars(select(RepasseParceiro))}
     assert rs["CLIENTE ALFA"].comissao_id == alfa.id and rs["CLIENTE ALFA"].situacao == "quitado"
     assert rs["CLIENTE ZETA"].situacao == "pendente" and rs["CLIENTE ZETA"].observacao.startswith("ESTORNO")
@@ -225,3 +225,25 @@ def test_parceiro_so_registro(client, corretora):
     t = client.post(base, json={"tipo": "pagar", "descricao": "COMISSAO AMIGO FICTICIO", "valor": "150", "vencimento": RECENTE.isoformat()}).json()[0]
     client.post(f"{base}/{t['id']}/baixar", json={"data": RECENTE.isoformat(), "valor": "150"})
     assert not any(r.titulo_id for r in _db().scalars(select(RepasseParceiro)))
+
+
+def test_trust_scc_criado_pela_versao_anterior_volta_aos_15(client, corretora):
+    eid = corretora["id"]
+    db = _db()
+    _com(db, eid, "CLIENTE GAMA", "1000.00", "TRUST SCC")
+    db.commit()
+    tid = _parceiro(client, eid, nome="TRUST SCC", pct=0.5)  # pela tela "Cadastrar": sem informar encargos
+    assert _db().scalar(select(RepasseParceiro.valor)) == Decimal("425.00")
+    # parceiro gravado pela versão anterior (sem encargos e sem a marca de ajuste) é corrigido sozinho
+    from app.models import Parceiro
+    db = _db()
+    p = db.get(Parceiro, tid)
+    p.encargos, p.trust_ajustado = Decimal("0"), False
+    db.commit()
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    assert _db().get(Parceiro, tid).encargos == Decimal("0.15")
+    assert _db().scalar(select(RepasseParceiro.valor)) == Decimal("425.00")
+    # se a pessoa salvar outra regra, vale a dela
+    client.put(f"/api/entidades/{eid}/parceiros/{tid}", json={"nome": "TRUST SCC", "pct": 0.5, "encargos": 0})
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    assert _db().scalar(select(RepasseParceiro.valor)) == Decimal("500.00")

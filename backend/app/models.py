@@ -665,8 +665,10 @@ class Parceiro(Base):
     nome: Mapped[str] = mapped_column(String(80))
     apelidos: Mapped[list] = mapped_column(JSON, default=list)  # como aparece no PARCEIRO da base (WILLIAN, TRUST SCC...)
     pct: Mapped[Decimal] = mapped_column(Numeric(7, 4), default=Decimal("0.7"))  # 0,70 = 70% da comissão bruta
+    encargos: Mapped[Decimal] = mapped_column(Numeric(7, 4), default=Decimal("0"))  # só regra diferenciada (TRUST 0,15)
+    trust_ajustado: Mapped[bool] = mapped_column(default=False)  # correção da TRUST já aplicada (não refaz se mudarem)
     repassa: Mapped[bool] = mapped_column(default=True)  # False: só acompanha (ex.: cocorretagem, a seguradora paga)
-    regras: Mapped[list] = mapped_column(JSON, default=list)  # [{apelido, pct, repassa}] regra por tipo
+    regras: Mapped[list] = mapped_column(JSON, default=list)  # [{apelido, pct, encargos, repassa}] regra por tipo
     ativo: Mapped[bool] = mapped_column(default=True)
     pix: Mapped[str | None] = mapped_column(String(120))
     observacao: Mapped[str | None] = mapped_column(String(255))
@@ -691,6 +693,7 @@ class RepasseParceiro(Base):
     tipo: Mapped[str] = mapped_column(String(20), default="comissao")  # comissao / consorcio / avulso
     bruta: Mapped[Decimal] = mapped_column(Dinheiro, default=Decimal("0"))
     pct: Mapped[Decimal | None] = mapped_column(Numeric(7, 4))
+    encargos: Mapped[Decimal | None] = mapped_column(Numeric(7, 4))
     valor: Mapped[Decimal] = mapped_column(Dinheiro, default=Decimal("0"))  # o que cabe ao parceiro
     manual: Mapped[bool] = mapped_column(default=False)  # valor digitado: a regra não recalcula
     situacao: Mapped[str] = mapped_column(String(12), default="pendente")  # pendente / quitado / sem_repasse

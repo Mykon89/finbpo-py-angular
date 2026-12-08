@@ -17,6 +17,7 @@ router = APIRouter(prefix="/entidades/{entidade_id}", tags=["parceiros"])
 class Regra(BaseModel):
     apelido: str
     pct: float = Field(ge=0, le=1)
+    encargos: float = Field(0, ge=0, lt=1)
     repassa: bool = True
 
 
@@ -24,6 +25,7 @@ class ParceiroDados(BaseModel):
     nome: str = Field(min_length=2, max_length=80)
     apelidos: list[str] = []
     pct: Decimal = Field(Decimal("0.7"), ge=0, le=1)
+    encargos: Decimal = Field(Decimal("0"), ge=0, lt=1)  # só regra diferenciada (TRUST: 15%)
     repassa: bool = True
     regras: list[Regra] = []
     ativo: bool = True
@@ -35,7 +37,8 @@ class ParceiroDados(BaseModel):
 def _gravar(p: Parceiro, d: ParceiroDados) -> None:
     p.nome = svc.norm(d.nome)
     p.apelidos = sorted({svc.norm(a) for a in d.apelidos if svc.norm(a) and svc.norm(a) != p.nome})
-    p.pct, p.repassa, p.ativo = d.pct, d.repassa, d.ativo
+    p.pct, p.encargos, p.repassa, p.ativo = d.pct, d.encargos, d.repassa, d.ativo
+    p.trust_ajustado = True  # o que a pessoa salvou vale
     p.regras = [{**r.model_dump(), "apelido": svc.norm(r.apelido)} for r in d.regras if svc.norm(r.apelido)]
     p.pix, p.observacao, p.contraparte_id = d.pix or None, d.observacao or None, d.contraparte_id
 
@@ -66,6 +69,8 @@ def criar(dados: ParceiroDados, entidade: EntidadeDep, db: DB):
         raise HTTPException(409, "Já existe um parceiro com esse nome")
     p = Parceiro(entidade_id=entidade.id)
     _gravar(p, dados)
+    if "encargos" not in dados.model_fields_set and p.nome.startswith("TRUST"):
+        p.encargos = svc.TRUST_ENCARGOS  # regra diferenciada: (bruta - 15%) / 2
     db.add(p)
     db.flush()
     svc.sincronizar(db, entidade.id)
