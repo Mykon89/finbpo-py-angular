@@ -703,6 +703,33 @@ class RepasseParceiro(Base):
     chave_planilha: Mapped[str | None] = mapped_column(String(120), index=True)  # não importa a mesma linha 2x
     titulo_id: Mapped[int | None] = mapped_column(ForeignKey("titulo.id", ondelete="SET NULL"), index=True)  # conta paga
     pago_auto: Mapped[bool] = mapped_column(default=False)  # quitado pela conta a pagar (desfaz se a conta reabrir)
+    acordo_id: Mapped[int | None] = mapped_column(ForeignKey("acordo_parceiro.id", ondelete="SET NULL"), index=True)
+    seq: Mapped[int | None] = mapped_column()  # acordo: 0 = indicação; N = parcela/mês N
+
+
+class AcordoParceiro(Base):
+    """Valor fixo combinado com o parceiro: por indicação (R$ 250 por cota de consórcio) ou mensal, ligado ao
+    grupo/cota do consórcio para saber de que contrato se trata."""
+
+    __tablename__ = "acordo_parceiro"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entidade_id: Mapped[int] = mapped_column(ForeignKey("entidade.id", ondelete="CASCADE"), index=True)
+    parceiro_id: Mapped[int] = mapped_column(ForeignKey("parceiro.id", ondelete="CASCADE"), index=True)
+    tipo: Mapped[str] = mapped_column(String(12), default="indicacao")  # indicacao / mensal
+    grupo: Mapped[str | None] = mapped_column(String(20))
+    cota: Mapped[str | None] = mapped_column(String(20))
+    cliente: Mapped[str | None] = mapped_column(String(200))
+    valor: Mapped[Decimal] = mapped_column(Dinheiro, default=Decimal("0"))
+    inicio: Mapped[date] = mapped_column(Date)  # contratação (indicação) / 1º mês (mensal)
+    meses: Mapped[int | None] = mapped_column()  # mensal: quantos meses/parcelas (vazio = sem fim)
+    # indicação: imediato / mes_seguinte / apos_parcela; mensal: calendario (todo mês) / por_parcela (a cada parcela recebida)
+    condicao: Mapped[str] = mapped_column(String(16), default="apos_parcela")
+    parcela_n: Mapped[int] = mapped_column(default=2)
+    pagos: Mapped[list] = mapped_column(JSON, default=list)  # parcelas pagas antes do sistema (PG da planilha): não geram lançamento
+    origem: Mapped[str] = mapped_column(String(12), default="manual")  # manual / planilha
+    observacao: Mapped[str | None] = mapped_column(String(255))
+    ativo: Mapped[bool] = mapped_column(default=True)
 
 
 @event.listens_for(Comissao, "before_insert")

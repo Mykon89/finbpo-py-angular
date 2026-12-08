@@ -8,7 +8,7 @@ from decimal import Decimal
 import openpyxl
 from sqlalchemy import select
 
-from app.models import Comissao, RepasseParceiro
+from app.models import AcordoParceiro, Comissao, RepasseParceiro
 from tests.test_lgpd_decisoes import _db
 
 
@@ -156,11 +156,17 @@ def test_importar_planilha(client, corretora):
     assert "CLIENTE CARTAO" not in rs and "CLIENTE ANTIGO" not in rs
     # depois do último lançamento da planilha a regra vale, % direto da bruta
     assert rs["CLIENTE DEPOIS"].comissao_id == depois.id and rs["CLIENTE DEPOIS"].valor == Decimal("200.00")
-    assert rs["CLIENTE CONSORCIO"].tipo == "consorcio" and rs["CLIENTE CONSORCIO"].situacao == "pendente"
-    assert len(rs) == 6  # 5 da planilha (sem duplicar a ligada à base) + 1 depois dela
+    # resumo do consórcio (1ª..3ª) vira acordo mensal ligado ao grupo/cota; PG = mês já pago
+    assert r["acordos"] == 1
+    ac = _db().scalars(select(AcordoParceiro)).one()
+    assert (ac.tipo, ac.grupo, ac.cota, ac.valor, ac.meses, ac.pagos) == ("mensal", "AF1", "1", Decimal("212.50"), 3, [1, 2])
+    cons = [x for x in _db().scalars(select(RepasseParceiro)) if x.acordo_id]
+    assert all(x.seq == 3 and x.situacao == "pendente" for x in cons)  # 1ª e 2ª PG: pagas na planilha
+    assert len([x for x in _db().scalars(select(RepasseParceiro)) if not x.acordo_id]) == 5  # 4 da planilha + 1 depois
     # importar de novo não duplica
+    total = len(_db().scalars(select(RepasseParceiro)).all())
     r2 = client.post(f"/api/entidades/{eid}/parceiros/importar-planilha", files=arq).json()
-    assert r2["ja_importados"] == 5 and len(_db().scalars(select(RepasseParceiro)).all()) == 6
+    assert r2["ja_importados"] == 4 and r2["acordos"] == 0 and len(_db().scalars(select(RepasseParceiro)).all()) == total
 
 
 def test_conta_paga_abate_repasses(client, corretora):
@@ -247,3 +253,57 @@ def test_trust_scc_criado_pela_versao_anterior_volta_aos_15(client, corretora):
     client.put(f"/api/entidades/{eid}/parceiros/{tid}", json={"nome": "TRUST SCC", "pct": 0.5, "encargos": 0})
     client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
     assert _db().scalar(select(RepasseParceiro.valor)) == Decimal("500.00")
+
+
+def _cota(db, eid, n, data, parceiro="NINA TESTE"):
+    c = Comissao(entidade_id=eid, data=data, seguradora="PORTO", ramo="CONSÓRCIO", apolice="I0999/136",
+                 cliente=f"I0999/136 - {n}ª - CLIENTE COTA", parcela_texto=f"{n}/12", bruta=Decimal("300"),
+                 imposto=Decimal("0"), liquida=Decimal("300"), origem="KETTE", parceiro=parceiro, hash=f"cota-{n}")
+    db.add(c)
+    db.commit()
+
+
+def test_acordo_fixo_por_cota_e_mensal(client, corretora):
+    eid = corretora["id"]
+    hoje = RECENTE
+    _cota(_db(), eid, 1, hoje - timedelta(days=5))
+    nina = _parceiro(client, eid, nome="Nina Teste", pct=0.7)
+    assert len(_db().scalars(select(RepasseParceiro)).all()) == 1  # antes do acordo: % da comissão
+    url = f"/api/entidades/{eid}/parceiros/{nina}/acordos"
+    r = client.post(url, json={"tipo": "indicacao", "grupo": "i0999", "cota": "0136", "valor": "250",
+                               "inicio": (hoje - timedelta(days=40)).isoformat(), "condicao": "apos_parcela", "parcela_n": 2})
+    assert r.status_code == 201, r.text
+    rs = _db().scalars(select(RepasseParceiro)).all()
+    # cota com acordo: valor fixo no lugar da %; espera a 2ª parcela
+    assert [(x.tipo, x.situacao, x.valor) for x in rs] == [("indicacao", "aguardando", Decimal("250.00"))]
+    p = next(x for x in client.get(f"/api/entidades/{eid}/parceiros").json()["parceiros"] if x["id"] == nina)
+    assert p["a_pagar"] == 0 and p["aguardando"] == 250
+    _cota(_db(), eid, 2, hoje - timedelta(days=1))
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    r = _db().scalars(select(RepasseParceiro)).one()
+    assert r.situacao == "pendente" and r.data == hoje - timedelta(days=1) and r.parcela == "Indicação I0999/0136"
+    assert r.cliente == "CLIENTE COTA"
+    # mensal fixo, 2 meses, começando 3 meses atrás: 2 lançamentos e para
+    ini = date(hoje.year - (hoje.month <= 3), (hoje.month - 4) % 12 + 1, 10)
+    m = client.post(url, json={"tipo": "mensal", "cliente": "Cliente Mensal", "valor": "100", "inicio": ini.isoformat(),
+                               "meses": 2, "condicao": "calendario"}).json()["id"]
+    mensais = [x for x in _db().scalars(select(RepasseParceiro)) if x.acordo_id == m]
+    assert sorted(x.seq for x in mensais) == [1, 2] and all(x.situacao == "pendente" for x in mensais)
+    # apagar o acordo: o que não foi pago sai
+    client.post(f"/api/entidades/{eid}/parceiros/repasses/pagar", json={"ids": [mensais[0].id]})
+    assert client.delete(f"/api/entidades/{eid}/parceiros/acordos/{m}").status_code == 204
+    sobra = [x for x in _db().scalars(select(RepasseParceiro)) if x.tipo == "mensal"]
+    assert [(x.situacao, x.acordo_id) for x in sobra] == [("quitado", None)]
+    ex = client.get(f"/api/entidades/{eid}/parceiros/{nina}/extrato", params={"ano": hoje.year}).json()
+    assert [a["tipo"] for a in ex["acordos"]] == ["indicacao"]
+
+
+def test_resumo_de_consorcio_da_versao_anterior_sai(client, corretora):
+    eid = corretora["id"]
+    nina = _parceiro(client, eid, nome="Nina Teste")
+    db = _db()
+    db.add(RepasseParceiro(entidade_id=eid, parceiro_id=nina, data=date(2026, 8, 1), cliente="CLIENTE COTA", tipo="consorcio",
+                           origem="planilha", parcela="1ª PG · 2ª PG · 3ª —", valor=Decimal("212.5"), situacao="pendente"))
+    db.commit()
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    assert _db().scalars(select(RepasseParceiro)).all() == []

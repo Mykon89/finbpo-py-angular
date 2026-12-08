@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.deps import DB, EntidadeDep, obter_do_escopo
-from app.models import Parceiro, RepasseParceiro
+from app.models import AcordoParceiro, Parceiro, RepasseParceiro
 from app.services import parceiros as svc
 
 router = APIRouter(prefix="/entidades/{entidade_id}", tags=["parceiros"])
@@ -122,7 +122,7 @@ def _repasses(db, eid: int, ids: list[int]) -> list[RepasseParceiro]:
 def pagar(dados: Pagar, entidade: EntidadeDep, db: DB):
     n = 0
     for r in _repasses(db, entidade.id, dados.ids):
-        if r.situacao == "pendente":
+        if r.situacao in ("pendente", "aguardando"):
             r.situacao, r.pago_em = "quitado", dados.pago_em or date.today()
             n += 1
     db.commit()
@@ -158,7 +158,7 @@ def ajustar(repasse_id: int, dados: Ajuste, entidade: EntidadeDep, db: DB):
         r.manual = True
     if dados.valor is not None:
         r.valor, r.manual = dados.valor.quantize(Decimal("0.01")), True
-    elif dados.sem_repasse is None and r.comissao_id:
+    elif dados.sem_repasse is None and (r.comissao_id or r.acordo_id):
         r.manual = False  # volta a seguir a regra
     db.flush()
     svc.sincronizar(db, entidade.id)
@@ -193,7 +193,76 @@ def apagar_repasse(repasse_id: int, entidade: EntidadeDep, db: DB):
     r = obter_do_escopo(db, RepasseParceiro, repasse_id, entidade.id)
     if r.comissao_id and r.origem == "sistema":
         raise HTTPException(409, "Repasse vem da base de comissões: marque 'sem repasse' em vez de apagar")
+    if r.origem == "acordo":
+        raise HTTPException(409, "Repasse vem de um acordo fixo: marque 'sem repasse' ou desative o acordo")
     db.delete(r)
+    db.commit()
+
+
+class AcordoDados(BaseModel):
+    tipo: str = Field(pattern="^(indicacao|mensal)$")
+    grupo: str | None = Field(None, max_length=20)
+    cota: str | None = Field(None, max_length=20)
+    cliente: str | None = Field(None, max_length=200)
+    valor: Decimal = Field(gt=0)
+    inicio: date
+    meses: int | None = Field(None, ge=1, le=360)
+    condicao: str = Field("apos_parcela", pattern="^(imediato|mes_seguinte|apos_parcela|calendario|por_parcela)$")
+    parcela_n: int = Field(2, ge=1, le=360)
+    pagos: list[int] = []
+    observacao: str | None = Field(None, max_length=255)
+    ativo: bool = True
+
+
+def _gravar_acordo(a: AcordoParceiro, d: AcordoDados) -> None:
+    for k, v in d.model_dump().items():
+        setattr(a, k, v.strip() if isinstance(v, str) else v)
+    a.grupo, a.cota = (a.grupo or "").upper() or None, (a.cota or "") or None
+    a.cliente = (a.cliente or "").upper() or None
+    if a.tipo == "indicacao" and a.condicao in ("calendario", "por_parcela"):
+        a.condicao = "apos_parcela"
+    if a.tipo == "mensal" and a.condicao not in ("calendario", "por_parcela"):
+        a.condicao = "por_parcela" if a.grupo and a.cota else "calendario"
+    if a.condicao == "por_parcela" and not (a.grupo and a.cota):
+        raise HTTPException(422, "A cada parcela recebida precisa do grupo/cota do consórcio")
+    if a.condicao == "apos_parcela" and not (a.grupo and a.cota):
+        raise HTTPException(422, "Após a parcela recebida precisa do grupo/cota do consórcio")
+    a.valor = d.valor.quantize(Decimal("0.01"))
+
+
+@router.post("/parceiros/{parceiro_id}/acordos", status_code=201)
+def criar_acordo(parceiro_id: int, dados: AcordoDados, entidade: EntidadeDep, db: DB):
+    """Valor fixo combinado: por indicação (R$ 250 por cota) ou mensal, ligado ao grupo/cota do consórcio."""
+    obter_do_escopo(db, Parceiro, parceiro_id, entidade.id)
+    a = AcordoParceiro(entidade_id=entidade.id, parceiro_id=parceiro_id, origem="manual")
+    _gravar_acordo(a, dados)
+    db.add(a)
+    db.flush()
+    svc.sincronizar(db, entidade.id)
+    db.commit()
+    return {"id": a.id}
+
+
+@router.put("/parceiros/acordos/{acordo_id}")
+def atualizar_acordo(acordo_id: int, dados: AcordoDados, entidade: EntidadeDep, db: DB):
+    a = obter_do_escopo(db, AcordoParceiro, acordo_id, entidade.id)
+    _gravar_acordo(a, dados)
+    a.origem = "manual"  # editado à mão: a planilha não sobrescreve mais
+    db.flush()
+    svc.sincronizar(db, entidade.id)
+    db.commit()
+    return {"id": a.id}
+
+
+@router.delete("/parceiros/acordos/{acordo_id}", status_code=204)
+def apagar_acordo(acordo_id: int, entidade: EntidadeDep, db: DB):
+    """Pendentes do acordo saem; os já pagos ficam no extrato."""
+    a = obter_do_escopo(db, AcordoParceiro, acordo_id, entidade.id)
+    for r in db.scalars(select(RepasseParceiro).where(RepasseParceiro.acordo_id == a.id)):
+        r.acordo_id = None
+    db.delete(a)
+    db.flush()
+    svc.sincronizar(db, entidade.id)
     db.commit()
 
 
