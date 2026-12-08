@@ -658,6 +658,18 @@ def _abater_acordos(db, t: Titulo, d: date, p: Parceiro, resta: Decimal, acordos
     return n
 
 
+def _dica_sobra(t: Titulo, p: Parceiro, acordos: list) -> str | None:
+    """Por que a conta não casou: ajuda a resolver sem adivinhar."""
+    consorcio = re.search(r"COTA|CONSORC|\d+\s*/\s*12\b", norm(t.descricao))
+    if consorcio and not acordos:
+        return (f"Cita cota de consórcio, mas {p.nome} não tem acordo de consórcio: reimporte a planilha PARCEIROS "
+                "(aba PARC. CONSÓRCIO) ou cadastre em Acordos fixos")
+    if consorcio:
+        vals = ", ".join(f"{a.cliente or a.grupo}: {a.valor}" for a in acordos[:6])
+        return f"Os valores fixos de {p.nome} ({vals}) não fecham com o pago"
+    return None
+
+
 def registrar_sobra(db: Session, eid: int, titulo_id: int, observacao: str | None) -> RepasseParceiro | None:
     """Pagamento ao parceiro que não é comissão da base (ex.: a seguradora pagou à corretora a parte dele e ela só
     repassou; adiantamento): vira lançamento avulso pago por essa conta, no extrato do parceiro."""
@@ -792,7 +804,8 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
             abatidos += _abater_acordos(db, t, d, p, pago - usado[t.id], acordos_p[p.id], por_parc[p.id], usado)
         if pago - usado[t.id] > TOL:
             sobras.append({"titulo_id": t.id, "parceiro_id": p.id, "parceiro": p.nome, "descricao": t.descricao, "data": d,
-                           "pago": float(pago), "sem_repasse": float(pago - usado[t.id])})
+                           "pago": float(pago), "sem_repasse": float(pago - usado[t.id]),
+                           "dica": _dica_sobra(t, p, acordos_p.get(p.id, []))})
     db.flush()
     return {"abatidos": abatidos, "desfeitos": desfeitos, "sobras": sobras}
 

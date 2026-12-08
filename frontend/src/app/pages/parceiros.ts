@@ -106,6 +106,7 @@ interface Sobra {
   data: string;
   pago: number;
   sem_repasse: number;
+  dica?: string | null;
 }
 interface MesExtrato {
   mes: number;
@@ -311,6 +312,9 @@ export function textoRegra(pct: number, repassa = true, encargos = 0): string {
                 <strong>{{ x.parceiro }}</strong>
                 <span>{{ x.descricao }} · {{ data(x.data) }} · pago {{ x.pago | brl }}</span>
                 <span class="pend-txt">{{ x.sem_repasse | brl }} sem repasse</span>
+                @if (x.dica) {
+                  <span class="sutil pequeno">{{ x.dica }}</span>
+                }
                 <button type="button" class="botao" title="Ex.: a seguradora pagou à corretora a parte do parceiro e ela só repassou; adiantamento"
                   (click)="registrarSobra(x)">Pago fora da base</button>
               </li>
@@ -1730,14 +1734,17 @@ export class Parceiros {
         ja_importados: number;
         parceiros_novos: string[];
         regras: string[];
-        sincronizacao: { sem_cadastro: SemCadastro[] };
+        acordos: number;
+        sincronizacao: { sem_cadastro: SemCadastro[]; pagamentos: { sobras: Sobra[] } };
       }>(this.url('/importar-planilha'), fd)
       .subscribe({
         next: (r) => {
           this.ocupado.set(false);
           this.semCadastro.set(r.sincronizacao.sem_cadastro);
+          this.sobras.set(r.sincronizacao.pagamentos.sobras);
           this.feito(
             `Planilha: ${r.linhas} linha(s), ${r.criados} nova(s), ${r.atualizados} atualizada(s), ` +
+              (r.acordos ? `${r.acordos} consórcio(s) viraram acordo fixo, ` : '') +
               `${r.ligados_base} ligada(s) à base, ${r.ja_importados} já importada(s).` +
               (r.parceiros_novos.length ? ` Parceiros novos: ${r.parceiros_novos.join(', ')}.` : '') +
               (r.regras.length ? ` Regras: ${r.regras.join('; ')}.` : ''),
