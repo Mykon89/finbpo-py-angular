@@ -45,7 +45,8 @@ def _gravar(p: Parceiro, d: ParceiroDados) -> None:
 
 @router.get("/parceiros")
 def painel(entidade: EntidadeDep, db: DB, hoje: date | None = None):
-    return {**svc.resumo(db, entidade.id, hoje), "inicio_regras": svc.inicio_regras(db, entidade.id, hoje)}
+    return {**svc.resumo(db, entidade.id, hoje), "inicio_regras": svc.inicio_regras(db, entidade.id, hoje),
+            "parceiros_desde": entidade.parceiros_desde}
 
 
 @router.post("/parceiros/sincronizar")
@@ -67,6 +68,8 @@ def criar_da_base(entidade: EntidadeDep, db: DB):
 def criar(dados: ParceiroDados, entidade: EntidadeDep, db: DB):
     if db.scalar(select(Parceiro).where(Parceiro.entidade_id == entidade.id, Parceiro.nome == svc.norm(dados.nome))):
         raise HTTPException(409, "Já existe um parceiro com esse nome")
+    if svc.norm(dados.nome) in svc._produtoras(db, entidade.id)[0]:
+        raise HTTPException(409, "É produtora: a comissão dela está em Comissão das produtoras")
     p = Parceiro(entidade_id=entidade.id)
     _gravar(p, dados)
     if "encargos" not in dados.model_fields_set and p.nome.startswith("TRUST"):

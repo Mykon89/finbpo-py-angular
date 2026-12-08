@@ -21,9 +21,9 @@ from decimal import ROUND_HALF_UP, Decimal
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.models import (AcordoParceiro, Categoria, Comissao, Contraparte, Parceiro, PlanoComissao, RepasseParceiro,
+from app.models import (AcordoParceiro, Categoria, Comissao, Contraparte, Entidade, Parceiro, PlanoComissao, RepasseParceiro,
                         StatusTitulo, TipoTitulo, Titulo)
-from app.services.comissoes import _nome_chave, cat_ramo, nomes_batem
+from app.services.comissoes import PRODUTORES_VALIDOS, _nome_chave, cat_ramo, nomes_batem
 
 C2 = Decimal("0.01")
 MESES = {"JANEIRO": 1, "FEVEREIRO": 2, "MARCO": 3, "ABRIL": 4, "MAIO": 5, "JUNHO": 6, "JULHO": 7, "AGOSTO": 8,
@@ -120,6 +120,24 @@ def _limpar_versao_anterior(db, eid: int) -> int:
                                                       RepasseParceiro.origem == "planilha", RepasseParceiro.acordo_id.is_(None),
                                                       RepasseParceiro.parcela.like("1ª %"))):
         db.delete(r)
+    # produtora (FABIANA, GIOVANNA) não é parceira: a comissão dela é do plano dela
+    nomes_prod = set(_produtoras(db, eid)[0])
+    for p in db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid)):
+        if any(norm(a) in nomes_prod for a in p.apelidos or []):
+            p.apelidos = [a for a in p.apelidos if norm(a) not in nomes_prod]
+        if norm(p.nome) not in nomes_prod:
+            continue
+        pagos = 0
+        for r in db.scalars(select(RepasseParceiro).where(RepasseParceiro.parceiro_id == p.id)):
+            if r.situacao == "quitado":
+                pagos += 1
+            else:
+                db.delete(r)
+        if pagos:
+            p.ativo = False
+        else:
+            db.delete(p)
+    db.flush()
     n = 0
     for r in db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid, RepasseParceiro.tipo == "campanha",
                                                       RepasseParceiro.origem == "planilha")):
@@ -143,7 +161,7 @@ def sincronizar(db: Session, eid: int, hoje: date | None = None) -> dict:
     com_acordo = sincronizar_acordos(db, eid, hoje or date.today(), inicio)
     parceiros = db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid, Parceiro.ativo.is_(True))).all()
     casar = Casador(parceiros)
-    produtoras = _indicacoes_das_produtoras(db, eid)
+    produtoras = _indicacoes_das_produtoras(db, eid) | set(_produtoras(db, eid)[0])
     existentes = db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid,
                                                           RepasseParceiro.tipo == "comissao")).all()
     por_comissao = {r.comissao_id: r for r in existentes if r.comissao_id}
@@ -434,6 +452,7 @@ def _inicio_consorcio(mtxt: str, ano: int | None, mes_bloco: int | None, n_pg: i
 # ------------------------------------------------------------------------------------------------ contas a pagar
 
 _CAT_REPASSE = re.compile(r"PARCEIR|REPASSE|COMISS|INDICA")
+_NAO_REPASSE = re.compile(r"REEMBOLS|\bUBER\b|SALARI|ADIANTAMENT|COMBUSTIV|GASOLINA|PASSAGE|DIARIA|ALIMENTAC|TREINAMENT")
 TOL = Decimal("0.05")
 
 
@@ -455,6 +474,8 @@ def _tem_nome(texto: str, apelido: str) -> bool:
 def parceiro_da_conta(t: Titulo, parceiros: list[Parceiro], cats: dict[int, str], contrapartes: dict[int, str]) -> Parceiro | None:
     """Conta a pagar de repasse a parceiro: contraparte ligada ao parceiro, ou nome do parceiro na descrição/
     contraparte de uma conta de repasse/comissão (categoria ou texto)."""
+    if _NAO_REPASSE.search(norm(t.descricao)):
+        return None  # reembolso (uber do treinamento), salário, adiantamento: não é comissão
     por_cp = [p for p in parceiros if p.contraparte_id and p.contraparte_id == t.contraparte_id]
     if len(por_cp) == 1:
         return por_cp[0]
@@ -465,6 +486,23 @@ def parceiro_da_conta(t: Titulo, parceiros: list[Parceiro], cats: dict[int, str]
     return next(iter(achados.values())) if len(achados) == 1 else None
 
 
+def _produtoras(db, eid: int) -> tuple[list[str], set[int], set[int]]:
+    """Nomes, contrapartes e categorias das produtoras (FABIANA, GIOVANNA): a conta paga a elas (por volta do dia 20)
+    é a comissão do plano delas, nunca repasse de parceiro."""
+    nomes, cps, cats = set(), set(), set()
+    for pl in db.scalars(select(PlanoComissao).where(PlanoComissao.entidade_id == eid)):
+        nomes |= {norm(pl.produtor), norm(pl.nome), *(norm(a) for a in pl.aliases_indicacao or [])}
+        cps |= {pl.contraparte_id} if pl.contraparte_id else set()
+        cats |= {pl.categoria_id} if pl.categoria_id else set()
+    nomes |= set(re.findall(r"[A-Z]{3,}", PRODUTORES_VALIDOS.pattern))
+    return sorted(x for x in nomes if x), cps, cats
+
+
+def _conta_da_produtora(t: Titulo, texto: str, prod: tuple) -> bool:
+    nomes, cps, cats = prod
+    return t.contraparte_id in cps or t.categoria_id in cats or any(_tem_nome(texto, n) for n in nomes)
+
+
 def abater_pagamentos(db: Session, eid: int) -> dict:
     """As contas a pagar já pagas ao parceiro quitam os repasses dele: primeiro reconhece os que já estavam
     quitados naquela data (planilha / marcados à mão); depois abate os pendentes mais antigos até o valor pago
@@ -472,6 +510,22 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
     rs = db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid)).all()
     titulos = {t.id: t for t in db.scalars(select(Titulo).options(selectinload(Titulo.baixas)).where(
         Titulo.entidade_id == eid, Titulo.tipo == TipoTitulo.PAGAR))}
+    cats = dict(db.execute(select(Categoria.id, Categoria.nome).where(Categoria.entidade_id == eid)).all())
+    cps = dict(db.execute(select(Contraparte.id, Contraparte.nome).where(Contraparte.entidade_id == eid)).all())
+    prod = _produtoras(db, eid)
+    desde = db.scalar(select(Entidade.parceiros_desde).where(Entidade.id == eid))
+    fora = set()  # conta das produtoras / paga antes do controle começar: não é repasse
+    for t in titulos.values():
+        pg = _pagamento(t)
+        if pg and (desde and pg[1] < desde or _conta_da_produtora(t, norm(f"{t.descricao} {cps.get(t.contraparte_id, '')}"), prod)):
+            fora.add(t.id)
+    parceiros = db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid)).all()
+    for p in parceiros:  # versão anterior pode ter aprendido a contraparte de uma produtora
+        if p.contraparte_id and (p.contraparte_id in prod[1] or any(_tem_nome(norm(cps.get(p.contraparte_id, "")), n)
+                                                                    for n in prod[0])):
+            p.contraparte_id = None
+    for tid in fora:
+        titulos.pop(tid)
     desfeitos = 0
     for r in rs:
         t = titulos.get(r.titulo_id) if r.titulo_id else None
@@ -483,9 +537,6 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
         elif r.pago_auto and not r.titulo_id:
             r.situacao, r.pago_em, r.pago_auto = "pendente", None, False
             desfeitos += 1
-    parceiros = db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid)).all()
-    cats = dict(db.execute(select(Categoria.id, Categoria.nome).where(Categoria.entidade_id == eid)).all())
-    cps = dict(db.execute(select(Contraparte.id, Contraparte.nome).where(Contraparte.entidade_id == eid)).all())
     usado: dict[int, Decimal] = defaultdict(Decimal)
     for r in rs:
         if r.titulo_id:
@@ -590,7 +641,7 @@ def achar_ou_criar(db, eid: int, nome: str, cache: list[Parceiro] | None = None)
 
 def criar_da_base(db, eid: int) -> list[str]:
     """Cadastra os parceiros que aparecem na base e ainda não existem (regra padrão 70% da bruta)."""
-    produtoras = _indicacoes_das_produtoras(db, eid)
+    produtoras = _indicacoes_das_produtoras(db, eid) | set(_produtoras(db, eid)[0])
     lista = db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid)).all()
     casar = Casador(lista)
     criados = []
@@ -795,6 +846,7 @@ def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
     usos: Counter = Counter()
     res = {"linhas": 0, "criados": 0, "atualizados": 0, "ligados_base": 0, "ja_importados": 0, "acordos": 0, "abas": []}
     acordos_db = list(db.scalars(select(AcordoParceiro).where(AcordoParceiro.entidade_id == eid)))
+    nomes_prod = set(_produtoras(db, eid)[0])
 
     def ligar(cliente, bruta, d) -> Comissao | None:
         if not cliente or bruta is None or not d:
@@ -848,8 +900,8 @@ def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
             if not isinstance(nome, str) or not norm(nome):
                 nome = f"TRUST {tipo_trust}" if aba.startswith("TRUST") and tipo_trust in ("SCC", "CCC") else aba
             nome = norm(nome)
-            if not re.search(r"[A-Z]{2}", nome) or _NAO_NOME.search(nome):
-                continue
+            if not re.search(r"[A-Z]{2}", nome) or _NAO_NOME.search(nome) or nome in nomes_prod:
+                continue  # produtora: comissão do plano dela
             res["linhas"] += 1
             n_aba += 1
             if consorcio:  # resumo do contrato (1ª..12ª): valor fixo por mês ligado ao grupo/cota

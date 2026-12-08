@@ -129,6 +129,7 @@ class Entidade(Base):
     telefone: Mapped[str | None] = mapped_column(String(30))
     ativo: Mapped[bool] = mapped_column(default=True)
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    parceiros_desde: Mapped[date | None] = mapped_column(Date)  # contas a pagar de parceiros controladas a partir daqui
 
     # Dados cadastrais (Receita Federal, para PJ)
     razao_social: Mapped[str | None] = mapped_column(String(200))

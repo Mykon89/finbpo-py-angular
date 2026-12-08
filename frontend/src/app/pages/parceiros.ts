@@ -62,6 +62,7 @@ interface Painel {
   totais: { a_pagar: number; pago_mes: number; pago_ano: number; atrasado: number; aguardando: number };
   parceiros: CartaoParceiro[];
   inicio_regras: string;
+  parceiros_desde: string | null;
 }
 interface Achado {
   id: number | null;
@@ -218,6 +219,10 @@ export function textoRegra(pct: number, repassa = true, encargos = 0): string {
       <p class="sutil pequeno">
         A regra gera repasse para as comissões a partir de <strong>{{ data(p.inicio_regras) }}</strong>. As
         anteriores ficam como histórico: use a busca.
+        @if (p.parceiros_desde) {
+          Contas a pagar abatem repasses a partir de <strong>{{ data(p.parceiros_desde) }}</strong>.
+        }
+        Contas das produtoras (Fabiana, Giovanna) ficam em Comissão das produtoras.
       </p>
       <section class="cartao busca">
         <input

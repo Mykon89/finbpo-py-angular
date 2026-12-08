@@ -307,3 +307,30 @@ def test_resumo_de_consorcio_da_versao_anterior_sai(client, corretora):
     db.commit()
     client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
     assert _db().scalars(select(RepasseParceiro)).all() == []
+
+
+def test_conta_da_produtora_e_antes_do_controle_nao_abatem(client, corretora):
+    from app.models import Entidade, Parceiro
+
+    eid = corretora["id"]
+    hoje = RECENTE
+    db = _db()
+    _com(db, eid, "CLIENTE UM", "100.00", "BETO FICTICIO", data=hoje - timedelta(days=5))
+    _com(db, eid, "CLIENTE DOIS", "100.00", "GIOVANNA", data=hoje - timedelta(days=5))  # indicação da produtora
+    db.get(Entidade, eid).parceiros_desde = hoje - timedelta(days=3)
+    db.commit()
+    beto = _parceiro(client, eid, nome="Beto Ficticio", pct=0.5)
+    assert client.post(f"/api/entidades/{eid}/parceiros", json={"nome": "Giovanna"}).status_code == 409
+    base = f"/api/entidades/{eid}/titulos"
+
+    def paga(desc, dia):
+        t = client.post(base, json={"tipo": "pagar", "descricao": desc, "valor": "50", "vencimento": dia.isoformat()}).json()[0]
+        client.post(f"{base}/{t['id']}/baixar", json={"data": dia.isoformat(), "valor": "50"})
+
+    paga("COMISSAO FABIANA BETO FICTICIO", hoje)  # comissão da produtora (cita o cliente/parceiro): não é repasse
+    paga("COMISSAO PARCEIRO BETO FICTICIO", hoje - timedelta(days=4))  # antes do controle
+    paga("REEMBOLSO UBER TREINAMENTO PARCEIRO BETO FICTICIO", hoje)  # reembolso não é repasse
+    r = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()
+    rs = _db().scalars(select(RepasseParceiro)).all()
+    assert [(x.cliente, x.situacao) for x in rs] == [("CLIENTE UM", "pendente")] and r["pagamentos"]["sobras"] == []
+    assert [p.nome for p in _db().scalars(select(Parceiro))] == ["BETO FICTICIO"] and beto
