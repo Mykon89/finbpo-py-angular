@@ -38,6 +38,9 @@ export const routes: Routes = [
       pagina('comissao-produtoras', 'comissao_produtoras', () =>
         import('./pages/comissao-produtoras').then((m) => m.ComissaoProdutoras),
       ),
+      pagina('parceiros', 'parceiros', () =>
+        import('./pages/parceiros').then((m) => m.Parceiros),
+      ),
       pagina('minha-comissao', 'minha_comissao', () =>
         import('./pages/minha-comissao').then((m) => m.MinhaComissao),
       ),

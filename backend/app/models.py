@@ -654,6 +654,54 @@ class ConsultaEmail(Base):
     consultado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class Parceiro(Base):
+    """Parceiro que indica clientes e recebe parte da comissão (planilha PARCEIROS)."""
+
+    __tablename__ = "parceiro"
+    __table_args__ = (UniqueConstraint("entidade_id", "nome", name="uq_parceiro_nome"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entidade_id: Mapped[int] = mapped_column(ForeignKey("entidade.id", ondelete="CASCADE"), index=True)
+    nome: Mapped[str] = mapped_column(String(80))
+    apelidos: Mapped[list] = mapped_column(JSON, default=list)  # como aparece no PARCEIRO da base (WILLIAN, TRUST SCC...)
+    pct: Mapped[Decimal] = mapped_column(Numeric(7, 4), default=Decimal("0.7"))  # 0,70 = 70% da base
+    encargos: Mapped[Decimal] = mapped_column(Numeric(7, 4), default=Decimal("0"))  # 0,15 = base é a bruta - 15%
+    repassa: Mapped[bool] = mapped_column(default=True)  # False: só acompanha (ex.: cocorretagem, a seguradora paga)
+    regras: Mapped[list] = mapped_column(JSON, default=list)  # [{apelido, pct, encargos, repassa}] regra por tipo
+    ativo: Mapped[bool] = mapped_column(default=True)
+    pix: Mapped[str | None] = mapped_column(String(120))
+    observacao: Mapped[str | None] = mapped_column(String(255))
+    contraparte_id: Mapped[int | None] = mapped_column(ForeignKey("contraparte.id", ondelete="SET NULL"))
+
+
+class RepasseParceiro(Base):
+    """O que cabe ao parceiro por uma comissão recebida (ou lançamento avulso: campanha, consórcio)."""
+
+    __tablename__ = "repasse_parceiro"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entidade_id: Mapped[int] = mapped_column(ForeignKey("entidade.id", ondelete="CASCADE"), index=True)
+    parceiro_id: Mapped[int] = mapped_column(ForeignKey("parceiro.id", ondelete="CASCADE"), index=True)
+    comissao_id: Mapped[int | None] = mapped_column(ForeignKey("comissao.id", ondelete="SET NULL"), index=True)
+    comissao_hash: Mapped[str | None] = mapped_column(String(64), index=True)  # religa depois de reimportar o extrato
+    data: Mapped[date] = mapped_column(Date, index=True)  # data do extrato (competência)
+    seguradora: Mapped[str | None] = mapped_column(String(60))
+    ramo: Mapped[str | None] = mapped_column(String(60))
+    cliente: Mapped[str | None] = mapped_column(String(200))
+    parcela: Mapped[str | None] = mapped_column(String(60))
+    tipo: Mapped[str] = mapped_column(String(20), default="comissao")  # comissao / campanha / consorcio / avulso
+    bruta: Mapped[Decimal] = mapped_column(Dinheiro, default=Decimal("0"))
+    pct: Mapped[Decimal | None] = mapped_column(Numeric(7, 4))
+    encargos: Mapped[Decimal | None] = mapped_column(Numeric(7, 4))
+    valor: Mapped[Decimal] = mapped_column(Dinheiro, default=Decimal("0"))  # o que cabe ao parceiro
+    manual: Mapped[bool] = mapped_column(default=False)  # valor digitado: a regra não recalcula
+    situacao: Mapped[str] = mapped_column(String(12), default="pendente")  # pendente / quitado / sem_repasse
+    pago_em: Mapped[date | None] = mapped_column(Date)
+    observacao: Mapped[str | None] = mapped_column(String(255))
+    origem: Mapped[str] = mapped_column(String(12), default="sistema")  # sistema / planilha / manual
+    chave_planilha: Mapped[str | None] = mapped_column(String(120), index=True)  # não importa a mesma linha 2x
+
+
 @event.listens_for(Comissao, "before_insert")
 @event.listens_for(Comissao, "before_update")
 def _vinculo_valido(_mapper, _conn, c: "Comissao") -> None:

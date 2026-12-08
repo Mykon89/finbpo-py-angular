@@ -257,6 +257,7 @@ export class Shell implements OnInit {
           rotulo: 'Comissões das produtoras',
           area: 'comissao_produtoras',
         },
+        { link: '/parceiros', rotulo: 'Comissões dos parceiros', area: 'parceiros' },
         { link: '/minha-comissao', rotulo: 'Minha comissão', area: 'minha_comissao' },
       ],
     },

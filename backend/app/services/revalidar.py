@@ -109,6 +109,9 @@ def revalidar(db: Session, entidade_id: int) -> int:
 
     documentos_pagar.desfazer_anexos_errados(db, entidade_id)  # documento que caiu na conta errada (versão anterior)
     documentos_pagar.completar_codigos(db, entidade_id)  # boletos anexados por versão anterior: código de barras
+    from app.services import parceiros
+
+    parceiros.sincronizar(db, entidade_id)  # repasses dos parceiros acompanham reimportações e vínculos novos
     vinculadas = set(db.scalars(select(ExtratoComissao.transacao_id).where(ExtratoComissao.transacao_id.is_not(None))))
     fechadas = 0
     for p in db.scalars(select(Pendencia).where(Pendencia.entidade_id == entidade_id, Pendencia.status == "aberta")).all():

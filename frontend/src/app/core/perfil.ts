@@ -46,6 +46,7 @@ export const ROTAS_POR_AREA: [string, string][] = [
   ['comissoes', '/comissoes'],
   ['comissao_produtoras', '/comissao-produtoras'],
   ['minha_comissao', '/minha-comissao'],
+  ['parceiros', '/parceiros'],
   ['previsao', '/previsao'],
   ['pagar', '/titulos/pagar'],
   ['receber', '/titulos/receber'],

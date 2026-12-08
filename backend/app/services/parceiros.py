@@ -1,0 +1,524 @@
+"""Comissões dos parceiros (planilha PARCEIROS): cada comissão da base com PARCEIRO preenchido vira um repasse
+calculado pela regra do parceiro — % sobre a comissão bruta, com ou sem encargos descontados antes
+(ex.: 70% da bruta; 50% depois de 15% de encargos). TRUST tem regra por tipo: SCC a corretora paga; CCC é
+cocorretagem (a seguradora já paga a parte dela), só acompanha.
+
+`sincronizar` é idempotente e roda na revisão geral: comissão nova gera repasse, reimportada religa (pelo hash),
+apagada ou com parceiro trocado some se ainda estava pendente. Repasse quitado ou com valor digitado não muda.
+"""
+
+import difflib
+import io
+import re
+import unicodedata
+from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import Comissao, Parceiro, PlanoComissao, RepasseParceiro
+from app.services.comissoes import _nome_chave, nomes_batem
+
+C2 = Decimal("0.01")
+MESES = {"JANEIRO": 1, "FEVEREIRO": 2, "MARCO": 3, "ABRIL": 4, "MAIO": 5, "JUNHO": 6, "JULHO": 7, "AGOSTO": 8,
+         "SETEMBRO": 9, "OUTUBRO": 10, "NOVEMBRO": 11, "DEZEMBRO": 12}
+# texto no PARCEIRO que é anotação, não nome de parceiro
+_NAO_NOME = re.compile(r"\d|%|ENDOSSO|CANCEL|RECUP|VENDEU|PARCELA|COMISS|VITALIC|CARTEIRA|^-+$|^\?+$|ESTORNO")
+_PCT_NO_TEXTO = re.compile(r"(\d{1,3}(?:[.,]\d+)?)\s*%\s*(?:DA\s+|DE\s+)?COMISS")
+
+
+def norm(t: str | None) -> str:
+    t = "".join(c for c in unicodedata.normalize("NFD", t or "") if unicodedata.category(c) != "Mn")
+    return " ".join(t.upper().split())
+
+
+def calcular(bruta: Decimal, pct: Decimal, encargos: Decimal) -> Decimal:
+    return (Decimal(bruta) * (1 - Decimal(encargos)) * Decimal(pct)).quantize(C2, ROUND_HALF_UP)
+
+
+def _apelidos(p: Parceiro) -> list[tuple[str, dict | None]]:
+    """Todos os nomes que levam ao parceiro, com a regra específica (ou None = regra geral)."""
+    r = [(norm(p.nome), None)] + [(norm(a), None) for a in (p.apelidos or []) if norm(a)]
+    r += [(norm(x.get("apelido")), x) for x in (p.regras or []) if norm(x.get("apelido"))]
+    return r
+
+
+class Casador:
+    def __init__(self, parceiros: list[Parceiro]):
+        self.lista = [(a, p, regra) for p in parceiros for a, regra in _apelidos(p)]
+        self.lista.sort(key=lambda x: -len(x[0]))  # "TRUST SCC" antes de "TRUST"
+
+    def __call__(self, texto: str | None) -> tuple[Parceiro, dict] | None:
+        t = norm(texto)
+        if not t:
+            return None
+        for a, p, regra in self.lista:
+            if t == a or t.startswith(a + " "):
+                r = {"pct": p.pct, "encargos": p.encargos, "repassa": p.repassa}
+                if regra:
+                    r.update({k: (Decimal(str(regra[k])) if k != "repassa" else bool(regra[k]))
+                              for k in ("pct", "encargos", "repassa") if regra.get(k) is not None})
+                m = _PCT_NO_TEXTO.search(t)  # "FABI ANJOS 50% COMISSÃO": vale o % escrito na linha
+                if m:
+                    r["pct"] = Decimal(m.group(1).replace(",", ".")) / 100
+                return p, r
+        return None
+
+
+def _indicacoes_das_produtoras(db, eid) -> set[str]:
+    """Nomes no PARCEIRO que são indicação da própria produtora (contam no plano dela, não aqui)."""
+    s = set()
+    for pl in db.scalars(select(PlanoComissao).where(PlanoComissao.entidade_id == eid)):
+        s |= {norm(pl.produtor)} | {norm(a) for a in (pl.aliases_indicacao or [])}
+    return {x for x in s if x}
+
+
+def _aplicar_regra(r: RepasseParceiro, regra: dict) -> None:
+    r.pct, r.encargos = regra["pct"], regra["encargos"]
+    if not regra["repassa"]:
+        r.valor, r.situacao = calcular(r.bruta, r.pct, r.encargos), "sem_repasse"
+        return
+    r.valor = calcular(r.bruta, r.pct, r.encargos)
+    if r.situacao == "sem_repasse":
+        r.situacao = "pendente"
+
+
+def sincronizar(db: Session, eid: int) -> dict:
+    parceiros = db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid, Parceiro.ativo.is_(True))).all()
+    casar = Casador(parceiros)
+    produtoras = _indicacoes_das_produtoras(db, eid)
+    existentes = db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid,
+                                                          RepasseParceiro.tipo == "comissao")).all()
+    por_comissao = {r.comissao_id: r for r in existentes if r.comissao_id}
+    orfaos: dict[str, list[RepasseParceiro]] = defaultdict(list)
+    for r in existentes:
+        if not r.comissao_id and r.comissao_hash:
+            orfaos[r.comissao_hash].append(r)
+    novos = religados = removidos = 0
+    sem_cadastro: dict[str, dict] = {}
+    for c in db.scalars(select(Comissao).where(Comissao.entidade_id == eid, Comissao.parceiro.is_not(None))):
+        achou = None if norm(c.parceiro) in produtoras else casar(c.parceiro)  # indicação da produtora: plano dela
+        r = por_comissao.get(c.id)
+        if not r and orfaos.get(c.hash):
+            r = orfaos[c.hash].pop(0)
+            r.comissao_id = c.id
+            religados += 1
+        if not achou:
+            t = norm(c.parceiro)
+            if t not in produtoras and not _NAO_NOME.search(t):
+                s = sem_cadastro.setdefault(t, {"texto": t, "linhas": 0, "bruta": Decimal("0")})
+                s["linhas"] += 1
+                s["bruta"] += c.bruta or 0
+            if r and r.situacao != "quitado" and not r.manual:
+                db.delete(r)  # parceiro tirado da comissão
+                removidos += 1
+            continue
+        p, regra = achou
+        if not r:
+            r = RepasseParceiro(entidade_id=eid, parceiro_id=p.id, comissao_id=c.id, tipo="comissao", origem="sistema",
+                                situacao="pendente", manual=False)
+            db.add(r)
+            novos += 1
+        r.comissao_hash = c.hash
+        r.data, r.seguradora, r.ramo, r.cliente = c.data, c.seguradora, c.ramo_detalhe or c.ramo, c.cliente
+        r.parcela = c.parcela_texto or (str(c.parcela) if c.parcela else None)
+        if r.situacao != "quitado" and not r.manual:
+            r.parceiro_id, r.bruta = p.id, c.bruta
+            _aplicar_regra(r, regra)
+    # comissão apagada e não reimportada: pendente sai; quitado fica (é histórico de pagamento)
+    for lst in orfaos.values():
+        for r in lst:
+            if r.situacao != "quitado" and not r.manual and r.origem == "sistema":
+                db.delete(r)
+                removidos += 1
+    db.flush()
+    return {"novos": novos, "religados": religados, "removidos": removidos,
+            "sem_cadastro": sorted(({**s, "bruta": float(s["bruta"])} for s in sem_cadastro.values()),
+                                   key=lambda s: -s["linhas"])}
+
+
+# ------------------------------------------------------------------------------------------------ cadastro
+
+
+def achar_ou_criar(db, eid: int, nome: str, cache: list[Parceiro] | None = None) -> tuple[Parceiro, bool]:
+    """Parceiro pelo nome/apelido; nome parecido (WILLIAN x WILLIAM, FABY x FABI) vira apelido do existente."""
+    n = norm(nome)
+    lista = cache if cache is not None else db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid)).all()
+    base = re.sub(r"^TRUST\s+(SCC|CCC)$", "TRUST", n)
+    for p in lista:
+        nomes = [a for a, _ in _apelidos(p)]
+        if n in nomes or base in nomes:
+            return p, False
+    for p in lista:
+        if any(difflib.SequenceMatcher(None, base, a).ratio() >= 0.85 for a, _ in _apelidos(p)):
+            p.apelidos = [*(p.apelidos or []), n]
+            return p, False
+    # só o primeiro nome (HUGO x HUGO HENRIQUE), quando não há outro parceiro com o mesmo primeiro nome
+    mesmos = [p for p in lista if any(a.split()[0] == base.split()[0] and (" " not in a or " " not in base)
+                                      for a, _ in _apelidos(p))]
+    if len(mesmos) == 1 and base != "TRUST":
+        p = mesmos[0]
+        if " " in base and " " not in norm(p.nome):
+            p.apelidos, p.nome = [*(p.apelidos or []), norm(p.nome)], base  # fica o nome completo
+        else:
+            p.apelidos = [*(p.apelidos or []), n]
+        return p, False
+    if base == "TRUST":
+        p = Parceiro(entidade_id=eid, nome="TRUST", apelidos=[], pct=Decimal("0.5"), encargos=Decimal("0.15"),
+                     repassa=True, ativo=True, regras=[
+                         {"apelido": "TRUST SCC", "pct": 0.5, "encargos": 0.15, "repassa": True},
+                         {"apelido": "TRUST CCC", "pct": 0.5, "encargos": 0.15, "repassa": False}],
+                     observacao="SCC: a corretora repassa. CCC: cocorretagem, a seguradora paga direto.")
+    else:
+        p = Parceiro(entidade_id=eid, nome=n, apelidos=[], pct=Decimal("0.7"), encargos=Decimal("0"), repassa=True,
+                     ativo=True, regras=[])
+    db.add(p)
+    db.flush()
+    lista.append(p)
+    return p, True
+
+
+def criar_da_base(db, eid: int) -> list[str]:
+    """Cadastra os parceiros que aparecem na base e ainda não existem (regra padrão 70% da bruta)."""
+    produtoras = _indicacoes_das_produtoras(db, eid)
+    lista = db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid)).all()
+    casar = Casador(lista)
+    criados = []
+    textos = Counter(norm(t) for t in db.scalars(select(Comissao.parceiro).where(
+        Comissao.entidade_id == eid, Comissao.parceiro.is_not(None))))
+    for t, _n in textos.most_common():
+        if not t or t in produtoras or _NAO_NOME.search(t) or len(t) > 40 or casar(t):
+            continue
+        p, novo = achar_ou_criar(db, eid, t, lista)
+        if novo:
+            criados.append(p.nome)
+        casar = Casador(lista)
+    return criados
+
+
+# ------------------------------------------------------------------------------------------------ painel
+
+
+def _f(v) -> float:
+    return float(v or 0)
+
+
+def resumo(db, eid: int, hoje: date | None = None) -> dict:
+    hoje = hoje or date.today()
+    ps = db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid).order_by(Parceiro.nome)).all()
+    rs = db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid)).all()
+    por: dict[int, list[RepasseParceiro]] = defaultdict(list)
+    for r in rs:
+        por[r.parceiro_id].append(r)
+    cartoes, tot = [], {"a_pagar": 0.0, "pago_mes": 0.0, "pago_ano": 0.0, "atrasado": 0.0}
+    for p in ps:
+        lst = por.get(p.id, [])
+        pend = [r for r in lst if r.situacao == "pendente"]
+        pagos = [r for r in lst if r.situacao == "quitado"]
+        mais_antigo = min((r.data for r in pend), default=None)
+        atrasado = sum(_f(r.valor) for r in pend if (hoje - r.data).days > 30)
+        c = {
+            "id": p.id, "nome": p.nome, "ativo": p.ativo, "pct": _f(p.pct), "encargos": _f(p.encargos),
+            "repassa": p.repassa, "regras": p.regras or [], "apelidos": p.apelidos or [], "pix": p.pix,
+            "observacao": p.observacao, "contraparte_id": p.contraparte_id,
+            "a_pagar": round(sum(_f(r.valor) for r in pend), 2), "pendentes": len(pend),
+            "atrasado": round(atrasado, 2), "pendente_desde": mais_antigo,
+            "pago_mes": round(sum(_f(r.valor) for r in pagos if r.pago_em and (r.pago_em.year, r.pago_em.month) == (hoje.year, hoje.month)), 2),
+            "pago_ano": round(sum(_f(r.valor) for r in pagos if r.pago_em and r.pago_em.year == hoje.year), 2),
+            "ultimo_pagamento": max((r.pago_em for r in pagos if r.pago_em), default=None),
+            "clientes": len({_nome_chave(r.cliente) for r in lst if r.data.year == hoje.year and r.cliente}),
+            "linhas": len(lst),
+        }
+        for k in tot:
+            tot[k] += c[k]
+        cartoes.append(c)
+    cartoes.sort(key=lambda c: (not c["ativo"], -c["a_pagar"], -c["pago_ano"], c["nome"]))
+    return {"totais": {k: round(v, 2) for k, v in tot.items()}, "parceiros": cartoes}
+
+
+def _linha(r: RepasseParceiro) -> dict:
+    return {k: getattr(r, k) for k in ("id", "parceiro_id", "comissao_id", "data", "seguradora", "ramo", "cliente",
+                                       "parcela", "tipo", "bruta", "pct", "encargos", "valor", "manual", "situacao",
+                                       "pago_em", "observacao", "origem")}
+
+
+def extrato(db, eid: int, parceiro_id: int, ano: int) -> dict:
+    """Repasses do parceiro no ano, por mês (competência = data do extrato) e, dentro do mês, por cliente."""
+    rs = db.scalars(select(RepasseParceiro).where(
+        RepasseParceiro.entidade_id == eid, RepasseParceiro.parceiro_id == parceiro_id,
+        RepasseParceiro.data >= date(ano, 1, 1), RepasseParceiro.data <= date(ano, 12, 31))
+        .order_by(RepasseParceiro.data, RepasseParceiro.cliente)).all()
+    # pendentes de anos anteriores também aparecem (ninguém esquece)
+    antigos = db.scalars(select(RepasseParceiro).where(
+        RepasseParceiro.entidade_id == eid, RepasseParceiro.parceiro_id == parceiro_id,
+        RepasseParceiro.data < date(ano, 1, 1), RepasseParceiro.situacao == "pendente")).all()
+    meses = []
+    for m in range(1, 13):
+        lst = [r for r in rs if r.data.month == m]
+        if not lst:
+            continue
+        grupos: dict[str, list] = defaultdict(list)
+        for r in lst:
+            grupos[_nome_chave(r.cliente) or "—"].append(r)
+        meses.append({
+            "mes": m, "total": round(sum(_f(r.valor) for r in lst if r.situacao != "sem_repasse"), 2),
+            "pendente": round(sum(_f(r.valor) for r in lst if r.situacao == "pendente"), 2),
+            "pago": round(sum(_f(r.valor) for r in lst if r.situacao == "quitado"), 2),
+            "bruta": round(sum(_f(r.bruta) for r in lst), 2),
+            "clientes": [{"cliente": g[0].cliente, "total": round(sum(_f(r.valor) for r in g), 2),
+                          "linhas": [_linha(r) for r in g]} for g in grupos.values()],
+        })
+    return {"ano": ano, "meses": meses, "anteriores_pendentes": [_linha(r) for r in antigos]}
+
+
+# ------------------------------------------------------------------------------------------------ planilha
+
+_COLS = {
+    "data_ext": ("DT EXT", "DATA EXT.", "DATA EXT", "DATA EXTRATO", "EXTRATO"),
+    "vigencia": ("VIGÊNCIA", "VIGENCIA", "VIG. INI."),
+    "mes": ("MÊS", "MES"),
+    "seguradora": ("SEGURADORA", "SEG", "SEG.", "ADM"),
+    "ramo": ("RAMO", "PRODUTO"),
+    "cliente": ("CLIENTE",),
+    "bruta": ("VALOR RECEBIDO", "C. BRUTA", "COMISSÃO BRUTA"),
+    "valor": ("COMISSÃO PARCEIRO", "C. PARCEIRO", "C. LÍQUIDA", "C. LÍQ", "VALOR PARCEIRO"),
+    "valor_fixo": ("COMISSÃO",),
+    "parceiro": ("PARCEIRO", "PRODUTORA"),
+    "tipo": ("TIPO",),
+    "resp": ("RESP. PAG.",),
+    "parcela": ("PARCELA", "GRUPO/COTA"),
+    "situacao": ("SITUAÇÃO", "SITUACAO"),
+    "pago_em": ("DATA PAG.", "DT PAG.", "DATA DE PAG.", "DATA PAG"),
+    "p1": ("1ª",), "p2": ("2ª",), "p3": ("3ª",),
+}
+_PULAR_ABAS = re.compile(r"_PAG|_BASE|BASE_|PAGAMENTO", re.I)  # abas montadas a partir das outras
+
+
+def _cab(row) -> dict[str, int] | None:
+    txt = [norm(str(x)) if isinstance(x, str) else "" for x in row]
+    if "CLIENTE" not in txt:
+        return None
+    m = {}
+    for k, nomes in _COLS.items():
+        for n in nomes:
+            if norm(n) in txt:
+                m[k] = txt.index(norm(n))
+                break
+    if "valor" not in m and "valor_fixo" not in m:
+        return None
+    # coluna sem título logo depois da data de pagamento = observação
+    if "pago_em" in m and m["pago_em"] + 1 < len(txt) and not txt[m["pago_em"] + 1]:
+        m["obs"] = m["pago_em"] + 1
+    return m
+
+
+def _dec(v) -> Decimal | None:
+    if v is None or v == "":
+        return None
+    if isinstance(v, (int, float, Decimal)):
+        return Decimal(str(v))
+    s = str(v).strip().replace("R$", "").replace(" ", "")
+    if re.fullmatch(r"-?\d{1,3}(\.\d{3})*,\d+|-?\d+,\d+", s):
+        s = s.replace(".", "").replace(",", ".")
+    try:
+        return Decimal(s)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _data(v) -> date | None:
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    if isinstance(v, str):
+        m = re.match(r"(\d{1,2})/(\d{1,2})/(\d{2,4})", v.strip())
+        if m:
+            d, mo, a = map(int, m.groups())
+            return date(a + 2000 if a < 100 else a, mo, d)
+    return None
+
+
+def _inferir(pares: list[tuple[Decimal, Decimal]]) -> tuple[Decimal, Decimal] | None:
+    """% e encargos que explicam os valores da planilha (múltiplos de 5%; sem encargos tem preferência)."""
+    votos = Counter()
+    for bruta, valor in pares:
+        if not bruta or not valor or bruta <= 0 or valor <= 0:
+            continue
+        for enc in (Decimal("0"), Decimal("0.15")):
+            ratio = valor / (bruta * (1 - enc))
+            pct = (ratio * 20).quantize(Decimal("1"), ROUND_HALF_UP) / 20
+            if 0 < pct <= 1 and abs(calcular(bruta, pct, enc) - valor) <= Decimal("0.02"):
+                votos[(pct, enc)] += 1
+                break
+    return votos.most_common(1)[0][0] if votos else None
+
+
+def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
+    import openpyxl
+
+    wb = openpyxl.load_workbook(io.BytesIO(conteudo), data_only=True, read_only=True)
+    lista = db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid)).all()
+    antes = {p.id for p in lista}
+    ja = {k for k in db.scalars(select(RepasseParceiro.chave_planilha).where(
+        RepasseParceiro.entidade_id == eid, RepasseParceiro.chave_planilha.is_not(None)))}
+    usados = {i for i in db.scalars(select(RepasseParceiro.comissao_id).where(
+        RepasseParceiro.entidade_id == eid, RepasseParceiro.comissao_id.is_not(None), RepasseParceiro.origem != "sistema"))}
+    comissoes = db.scalars(select(Comissao).where(Comissao.entidade_id == eid)).all()
+    por_nome: dict[str, list[Comissao]] = defaultdict(list)
+    for c in comissoes:
+        por_nome[_nome_chave(c.cliente)[:6]].append(c)
+    pares: dict[str, list] = defaultdict(list)  # apelido da planilha -> [(bruta, valor)]
+    alvo: dict[str, Parceiro] = {}
+    repetida: Counter = Counter()
+    usos: Counter = Counter()
+    res = {"linhas": 0, "criados": 0, "atualizados": 0, "ligados_base": 0, "ja_importados": 0, "abas": []}
+
+    def ligar(cliente, bruta, d) -> Comissao | None:
+        if not cliente or bruta is None or not d:
+            return None
+        k = _nome_chave(cliente)
+        cands = [c for c in por_nome.get(k[:6], []) if c.id not in usados and nomes_batem(k, _nome_chave(c.cliente))
+                 and abs((c.bruta or 0) - bruta) <= Decimal("0.02") and abs((c.data - d).days) <= 120]
+        return min(cands, key=lambda c: abs((c.data - d).days)) if cands else None
+
+    for ws in wb.worksheets:
+        if _PULAR_ABAS.search(ws.title):
+            continue
+        aba = norm(ws.title)
+        ano, mes_bloco, cab, n_aba = None, None, None, 0
+        for row in ws.iter_rows(values_only=True):
+            row = list(row)
+            primeiro = next((x for x in row if x not in (None, "")), None)
+            if isinstance(primeiro, str):
+                t = norm(primeiro)
+                m = re.search(r"\b(20\d\d)\b", t)
+                if m and ano is None:
+                    ano = int(m.group(1))
+                if t in MESES and sum(x not in (None, "") for x in row) == 1:
+                    mes_bloco = MESES[t]
+                    continue
+            novo = _cab(row)
+            if novo:
+                cab = novo
+                continue
+            if not cab:
+                continue
+            g = lambda k: row[cab[k]] if k in cab and cab[k] < len(row) else None  # noqa: E731
+            cliente = g("cliente")
+            if not isinstance(cliente, str) or not cliente.strip() or norm(cliente) == "CLIENTE":
+                continue
+            consorcio = "p1" in cab
+            campanha = "valor" not in cab
+            valor = _dec(g("valor") if not campanha else g("valor_fixo"))
+            if valor is None:
+                continue
+            bruta = _dec(g("bruta"))
+            d = _data(g("data_ext")) or _data(g("vigencia"))
+            mtxt = norm(str(g("mes") or ""))
+            if not d and (MESES.get(mtxt) or mes_bloco):
+                d = date(ano or date.today().year, MESES.get(mtxt) or mes_bloco, 1)
+            if not d:
+                d = date(ano or date.today().year, 1, 1)
+            nome = g("parceiro")
+            tipo_trust = norm(str(g("tipo") or ""))
+            if not isinstance(nome, str) or not norm(nome):
+                nome = f"TRUST {tipo_trust}" if aba.startswith("TRUST") and tipo_trust in ("SCC", "CCC") else aba
+            nome = norm(nome)
+            if not re.search(r"[A-Z]{2}", nome) or _NAO_NOME.search(nome):
+                continue
+            res["linhas"] += 1
+            n_aba += 1
+            base_chave = "|".join([aba, nome, d.isoformat(), _nome_chave(cliente)[:40], str(bruta), str(valor),
+                                   str(g("parcela") or "")])[:110]
+            repetida[base_chave] += 1  # linha igual repetida na planilha é outra parcela, não duplicata
+            chave = f"{base_chave}|{repetida[base_chave]}"
+            if chave in ja:
+                res["ja_importados"] += 1
+                continue
+            ja.add(chave)
+            p, novo_p = achar_ou_criar(db, eid, nome, lista)
+            usos[nome] += 1
+            alvo[nome] = p
+            if bruta and not consorcio and not campanha:
+                pares[nome].append((bruta, valor))
+            sit_txt = norm(str(g("situacao") or ""))
+            pago_em = _data(g("pago_em"))
+            if consorcio:
+                pgs = [norm(str(g(k) or "")) for k in ("p1", "p2", "p3")]
+                situacao = "quitado" if all(x == "PG" for x in pgs) else "pendente"
+                parcela = " · ".join(f"{i + 1}ª {'PG' if x == 'PG' else '—'}" for i, x in enumerate(pgs))
+            else:
+                parcela = str(g("parcela")) if g("parcela") not in (None, "") else None
+                if tipo_trust == "CCC" and not pago_em:
+                    situacao = "sem_repasse"
+                elif sit_txt == "QUITADO" or pago_em:
+                    situacao = "quitado"
+                else:
+                    situacao = "pendente"
+            obs = g("obs") if isinstance(g("obs"), str) and len(g("obs").strip()) >= 12 else None
+            c = None if (consorcio or campanha) else ligar(cliente, bruta, d)
+            r = None
+            if c:
+                usados.add(c.id)
+                res["ligados_base"] += 1
+                r = db.scalar(select(RepasseParceiro).where(RepasseParceiro.comissao_id == c.id))
+            if r:
+                res["atualizados"] += 1
+            else:
+                r = RepasseParceiro(entidade_id=eid, tipo="consorcio" if consorcio else "campanha" if campanha else "comissao")
+                db.add(r)
+                res["criados"] += 1
+            r.parceiro_id, r.origem, r.chave_planilha, r.manual = p.id, "planilha", chave, True
+            r.comissao_id, r.comissao_hash = (c.id, c.hash) if c else (r.comissao_id, r.comissao_hash)
+            r.data = c.data if c else d
+            r.seguradora = (str(g("seguradora") or "").strip() or (c.seguradora if c else None) or "")[:60] or None
+            r.ramo = str(g("ramo") or (c.ramo if c else "") or "")[:60] or None
+            r.cliente, r.parcela = cliente.strip()[:200], (parcela or "")[:60] or None
+            r.bruta, r.valor = bruta or Decimal("0"), valor.quantize(C2, ROUND_HALF_UP)
+            r.situacao, r.pago_em = situacao, pago_em if situacao == "quitado" else None
+            r.observacao = (obs or "")[:255] or None
+        if n_aba:
+            res["abas"].append({"aba": ws.title, "linhas": n_aba})
+    # regra de cada parceiro deduzida dos valores da planilha
+    regras = []
+    for nome, lst in pares.items():
+        inf = _inferir(lst)
+        if not inf:
+            continue
+        p = alvo[nome]
+        pct, enc = inf
+        if norm(p.nome) == nome or nome in [norm(a) for a in p.apelidos or []]:
+            if p.id not in antes:
+                p.pct, p.encargos = pct, enc
+        else:
+            rs = [x for x in (p.regras or []) if norm(x.get("apelido")) != nome]
+            velho = next((x for x in (p.regras or []) if norm(x.get("apelido")) == nome), {})
+            p.regras = [*rs, {"apelido": nome, "pct": float(pct), "encargos": float(enc),
+                              "repassa": velho.get("repassa", True)}]
+        regras.append(f"{nome}: {pct * 100:.0f}%" + (f" após {enc * 100:.0f}% de encargos" if enc else " da bruta"))
+    for p in lista:  # parceiro novo fica com o nome mais usado (WILLIAM, não o WILLIAN digitado uma vez)
+        if p.id in antes or p.nome == "TRUST":
+            continue
+        nomes = [norm(p.nome), *(norm(a) for a in p.apelidos or [])]
+        top = max(nomes, key=lambda x: (usos[x], len(x)))
+        top = next((x for x in nomes if x.startswith(top + " ")), top)  # HUGO → HUGO HENRIQUE
+        if top != norm(p.nome) and not any(norm(o.nome) == top for o in lista if o is not p):
+            p.apelidos = [a for a in [*(p.apelidos or []), p.nome] if norm(a) != top]
+            p.nome = top
+    res["parceiros_novos"] = [p.nome for p in lista if p.id not in antes]
+    res["regras"] = regras
+    db.flush()
+    return res
+
+
+def ano_padrao(db, eid: int) -> int:
+    d = db.scalar(select(RepasseParceiro.data).where(RepasseParceiro.entidade_id == eid).order_by(RepasseParceiro.data.desc()))
+    return (d or date.today()).year
+
+
+def vencidos(rs, dias=30, hoje=None) -> list:
+    hoje = hoje or date.today()
+    return [r for r in rs if r.situacao == "pendente" and r.data < hoje - timedelta(days=dias)]
