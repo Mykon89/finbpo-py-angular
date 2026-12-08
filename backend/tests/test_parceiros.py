@@ -466,9 +466,14 @@ def test_acordo_sai_da_base_sem_reimportar_planilha(client, corretora):
                            pago_em=d0 - timedelta(days=40)))
     db.commit()
     base = f"/api/entidades/{eid}/titulos"
-    t = client.post(base, json={"tipo": "pagar", "descricao": "PARCEIRA NINA TESTE 04/12 E 05/05 COTA ZULMIRA E BETO",
+    t = client.post(base, json={"tipo": "pagar", "descricao": "PARCEIRA NINA TESTE 04/12 E 03/12 COTA ZULMIRA E BETO",
                                 "valor": "350", "vencimento": hoje.isoformat()}).json()[0]
     client.post(f"{base}/{t['id']}/baixar", json={"data": hoje.isoformat(), "valor": "350"})
+    r = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()
+    # depois só a cota da Zulmira aparece nas contas: a do Beto terminou no último pagamento citado (5ª da base)
+    t2 = client.post(base, json={"tipo": "pagar", "descricao": "PARCEIRA NINA TESTE 05/12 COTA ZULMIRA",
+                                 "valor": "300", "vencimento": (hoje + timedelta(days=1)).isoformat()}).json()[0]
+    client.post(f"{base}/{t2['id']}/baixar", json={"data": (hoje + timedelta(days=1)).isoformat(), "valor": "300"})
     for _ in range(2):
         r = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()
     acs = sorted((a.grupo, a.cota, a.tipo, a.valor, a.meses, a.origem)

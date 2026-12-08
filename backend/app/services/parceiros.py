@@ -466,23 +466,25 @@ def _derivar_acordos(db: Session, eid: int, cons) -> int:
     if not grupos:
         return 0
 
-    def tem_acordo(pid, gc, k) -> bool:
+    def tem_acordo(pid, gc, k) -> AcordoParceiro | None:
         for a in acordos:
             if a.parceiro_id != pid:
                 continue
             ga = _gc_acordo(a)
             if ga and _gc_bate(ga, gc):
-                return True
+                return a
             # planilha/cadastro sem a cota (ou com uma que a base não tem): o nome do cliente identifica
             if k and a.cliente and nomes_batem(k, _nome_chave(a.cliente)) and not (ga and any(_gc_bate(ga, x) for x, _c in cons)):
-                return True
-        return False
+                return a
+        return None
 
     pend = []
     for (pid, _g, _c), g in grupos.items():
         g["cliente"] = _cliente_limpo(g["cs"][0].cliente)
         g["k"] = _nome_chave(g["cliente"])
-        if not tem_acordo(pid, g["gc"], g["k"]):
+        a = tem_acordo(pid, g["gc"], g["k"])
+        if not a or a.origem == "base":  # o da base (não editado) se atualiza com as contas novas
+            g["acordo"] = a
             pend.append(g)
     if not pend:
         return 0
@@ -491,7 +493,10 @@ def _derivar_acordos(db: Session, eid: int, cons) -> int:
         RepasseParceiro.entidade_id == eid, RepasseParceiro.origem.in_(("planilha", "manual")),
         RepasseParceiro.comissao_id.is_(None), RepasseParceiro.valor > 0)).all()
     for g in pend:
-        g["tipo"], g["meses"] = "mensal", None
+        g["tipo"], g["meses"], g["fim"] = "mensal", None, None
+        if g["acordo"]:
+            g["tipo"], g["valor"] = g["acordo"].tipo, g["acordo"].valor
+            continue
         g["valor"] = next((x for x in map(_valor_escrito, g["cs"]) if x), None)
         if g["valor"]:
             g["tipo"] = "indicacao"  # valor escrito na base junto do parceiro: indicação
@@ -503,7 +508,7 @@ def _derivar_acordos(db: Session, eid: int, cons) -> int:
     conhecidos: dict[int, list[tuple[str, Decimal]]] = defaultdict(list)
     for a in acordos:
         n = _primeiro_nome(a.cliente)
-        if n and a.valor:
+        if n and a.valor and a.origem != "base":
             conhecidos[a.parceiro_id].append((n, a.valor))
     for g in pend:
         n = _primeiro_nome(g["cliente"])
@@ -516,6 +521,7 @@ def _derivar_acordos(db: Session, eid: int, cons) -> int:
         cats = dict(db.execute(select(Categoria.id, Categoria.nome).where(Categoria.entidade_id == eid)).all())
         cps = dict(db.execute(select(Contraparte.id, Contraparte.nome).where(Contraparte.entidade_id == eid)).all())
         sugest: dict[int, Counter] = defaultdict(Counter)
+        citacoes: dict[int, list[tuple[date, set]]] = defaultdict(list)  # parceiro -> (data, cotas citadas)
         for t in db.scalars(select(Titulo).options(selectinload(Titulo.baixas)).where(
                 Titulo.entidade_id == eid, Titulo.tipo == TipoTitulo.PAGAR, Titulo.descricao.ilike("%COTA%"))):
             pg = _pagamento(t)
@@ -526,6 +532,7 @@ def _derivar_acordos(db: Session, eid: int, cons) -> int:
             # '05/05 E 07/12 COTA JESLISSA E DANILO': cada N/M é da cota citada na mesma ordem (M = total de parcelas)
             nomes = {n for n, _v in conhecidos[p.id]} | {g["nome"] for g in mensais if g["p"].id == p.id}
             ordem = sorted((texto.find(n), n) for n in nomes if _tem_nome(texto, n))
+            citacoes[p.id].append((pg[1], {n for _pos, n in ordem}))
             pares = re.findall(r"(?<!\d)(\d{1,2})\s*/\s*(\d{1,2})(?!\d)", antes)
             if ordem and len(pares) == len(ordem):
                 for (_pos, n), (_x, tot) in zip(ordem, pares):
@@ -542,8 +549,22 @@ def _derivar_acordos(db: Session, eid: int, cons) -> int:
         for g in faltam:
             if sugest.get(id(g)):
                 g["valor"] = sugest[id(g)].most_common(1)[0][0]
+        # cota que some das contas enquanto o parceiro segue recebendo as outras: terminou no último pagamento dela
+        # ('5/12 E 3/12 COTA MAYRON E ANA CAROLINA' em 06/03 e depois só 'COTA MAYRON': Ana fechou ali)
+        for g in mensais:
+            cit = citacoes.get(g["p"].id, [])
+            ult = max((d for d, ns in cit if g["nome"] in ns), default=None)
+            if ult and any(d > ult and ns and g["nome"] not in ns for d, ns in cit):
+                nums = [_parcela_num(c) for gc2, c in cons if _gc_bate(gc2, g["gc"]) and c.data <= ult]
+                if any(nums):
+                    g["meses"] = max(n for n in nums if n)
     novos = 0
     for g in pend:
+        a = g["acordo"]
+        if a:
+            if a.tipo == "mensal" and g["meses"] and a.meses != g["meses"]:
+                a.meses = g["meses"]
+            continue
         if not g["valor"]:
             continue  # sem como saber o valor: segue na % do parceiro
         grupo, cota = (g["texto"] or f"{g['gc'][0]}{g['gc'][1]}/{g['gc'][2]}").split("/", 1)
