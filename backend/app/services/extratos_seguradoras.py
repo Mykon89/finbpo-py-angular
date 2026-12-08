@@ -10,7 +10,7 @@ from collections import defaultdict
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 Z = Decimal("0")
@@ -56,6 +56,7 @@ class Extrato:
     divergencias: list[str] = field(default_factory=list)
     avisos: list[str] = field(default_factory=list)
     linhas: int = 0
+    resumo_mes: bool = False  # demonstrativo mensal sem segurados (MAG): só acerta o total do mês, as linhas vêm dos outros
 
 
 def decodificar(conteudo: bytes) -> str:
@@ -612,7 +613,43 @@ def ler_mag(texto: str, arquivo: str = "") -> list[Extrato]:
     fim = max(datas)
     e = Extrato(f"MAG-{fim:%d%m%Y}", "MAG", fim, "EXTRATO MAG", soma, Z, soma,
                 grupos=sorted(grupos.values(), key=lambda g: g.data), linhas=qtd)
-    e.avisos.append("MAG: o CSV não traz a taxa administrativa VGBL nem o ISS; ajuste o recebido se necessário.")
+    e.avisos.append("MAG: o CSV não traz a taxa administrativa VGBL nem o ISS; importe também o Demonstrativo de "
+                    "Pagamento de Comissões do mês (PDF) para o bruto e o ISS da nota fiscal.")
+    return [e]
+
+
+def _desdobrar(t: str) -> str:
+    """Título em negrito que o PDF extrai com letra dobrada ("CCoommppeettêênncciiaa" → "Competência")."""
+    return re.sub(r"(\S)\1", r"\1", t)
+
+
+def ler_mag_demonstrativo(texto: str, arquivo: str = "") -> list[Extrato]:
+    """Demonstrativo de Pagamento de Comissões (PDF mensal da MAG): não tem os segurados, mas tem o bruto da nota fiscal
+    (inclui a taxa administrativa VGBL, que o CSV não traz) e o ISS retido. Vira o ajuste do mês: a diferença para a
+    soma dos extratos CSV do mês (comissoes.ajustar_demonstrativos)."""
+    m = re.search(r"Compet\S*ncia:\s*([A-Z]{3})-(\d{4})", _desdobrar(texto), re.I)
+    if not m or not _MESES.get(_sem_acento(m.group(1)).lower()):
+        raise ValueError("MAG demonstrativo: não achei a competência (MMM-AAAA)")
+    mes, ano = _MESES[_sem_acento(m.group(1)).lower()], int(m.group(2))
+
+    def val(rx):
+        x = re.search(rx + r"\s*R\$\s*(-?[\d.]+,\d{2})", texto, re.I)
+        return _br(x.group(1)) if x else None
+
+    bruto, iss, liquido = val(r"TOTAIS:"), val(r"TOTAL - IMPOSTOS:"), val(r"VALOR L.QUIDO BRUTO:")
+    if bruto is None:
+        raise ValueError("MAG demonstrativo: não achei o total bruto (TOTAIS)")
+    iss = iss or Z
+    nf_seg, nf_prev = val(r"NOTA FISCAL SEGURO") or Z, val(r"NOTA FISCAL PREVID\S*NCIA") or Z
+    fim = (date(ano + (mes == 12), mes % 12 + 1, 1) - timedelta(days=1))
+    e = Extrato(f"MAG-NF-{mes:02d}{ano}", "MAG", fim,
+                f"DEMONSTRATIVO MAG {mes:02d}/{ano} · NF seguro {_brl(nf_seg)} · NF previdência {_brl(nf_prev)}",
+                bruto, iss, liquido if liquido is not None else bruto - iss, resumo_mes=True)
+    for d, v in re.findall(r"^([A-Z][A-Z ]+?)\s+(-?[\d.]+,\d{2})\s+-?[\d.]+,\d{2}\s+-?[\d.]+,\d{2}\s*$", texto, re.M):
+        e.grupos.append(Grupo("", "VIDA", d.strip(), _br(v), data=fim))
+    e.linhas = len(e.grupos)
+    if e.grupos and abs(sum((g.bruta for g in e.grupos), Z) - bruto) > Decimal("0.05"):
+        e.divergencias.append(f"Soma das linhas {_brl(sum((g.bruta for g in e.grupos), Z))} x TOTAIS {_brl(bruto)}")
     return [e]
 
 
@@ -1686,7 +1723,8 @@ FORMATOS: list[dict] = [
      "obs": "Use o CSV (não o PDF) do Relatório de Comissões Geradas; data do pagamento no nome do arquivo"},
     {"seguradora": "CNU", "nomes": ["CNU"], "arquivos": ["XLSX"], "exemplos": ["CNU_EXTRATO_27-11-2026.xlsx"],
      "obs": "Comissão vitalícia por contrato e competência; data do pagamento no nome do arquivo"},
-    {"seguradora": "MAG", "nomes": ["MAG"], "arquivos": ["CSV"], "exemplos": ["MAG_EXTRATO_30-10-2026.csv"], "obs": ""},
+    {"seguradora": "MAG", "nomes": ["MAG"], "arquivos": ["CSV", "PDF"], "exemplos": ["MAG_EXTRATO_30-10-2026.csv"],
+     "obs": "PDF: Demonstrativo de Pagamento de Comissões do mês (acerta o bruto da nota fiscal e o ISS)"},
     {"seguradora": "Allianz", "nomes": ["ALLIANZ"], "arquivos": ["PDF"], "exemplos": ["ALLIANZ_EXTRATO_03-11-2026.pdf"], "obs": ""},
     {"seguradora": "AKAD", "nomes": ["AKAD"], "arquivos": ["PDF"], "exemplos": ["AKAD_EXTRATO_04-11-2026.pdf"],
      "obs": "Se o PDF não trouxer a data, ela vem do nome do arquivo"},
@@ -1766,6 +1804,8 @@ def ler_texto(texto: str, nome_arquivo: str = "") -> list[Extrato]:
         return ler_unity(texto, nome_arquivo)
     if re.match(r"CPF/CNPJ do Produtor;C.digo do produtor;Tipo de cliente;", inicio, re.I):
         return ler_mag(texto, nome_arquivo)
+    if re.search(r"DEMONSTRATIVO DE PAGAMENTO DE COMISS", _desdobrar(texto), re.I) and re.search(r"MONGERAL|MAG\.COM", texto, re.I):
+        return ler_mag_demonstrativo(texto, nome_arquivo)
     if re.search(r"^Nome do Segurado\tCPF do Segurado\t", texto, re.M) and re.search(r"Comiss.o Bruta", texto, re.I):
         return ler_azos(texto, nome_arquivo)
     if re.search(r"Extrato de Pagamento de Comiss", texto, re.I) and re.search(r"CB-Comiss.o de Corretagem", texto, re.I):

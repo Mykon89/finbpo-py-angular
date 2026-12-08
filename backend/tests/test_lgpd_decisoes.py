@@ -431,3 +431,54 @@ def test_porto_com_debito_portoseg_concilia_pelo_a_pagar(client, corretora):
     assert decisoes.conciliar_receber(db, eid)["conciliados"] == 1
     db.refresh(ext)
     assert (ext.liquido, ext.recebido_valor) == (Decimal("1802.15"), Decimal("1802.15"))
+
+
+DEMONSTRATIVO_MAG = """DDEEMMOONNSSTTRRAATTIIVVOO DDEE PPAAGGAAMMEENNTTOO DDEE CCOOMMIISSSSÕÕEESS
+CCoommppeettêênncciiaa:: NNOOVV--22002266
+Nome do Produtor: MONGERAL AEGON SEGUROS E PREVIDENCIA S/A
+VALOR BRUTO NOTA FISCAL SEGURO R$ 110,00
+VALOR BRUTO NOTA FISCAL PREVIDÊNCIA R$ 10,00
+CARTEIRA GRUPAL 98,00 0,00 0,00
+CARTEIRA RENDA 12,00 0,00 0,00
+TAXA ADMINISTRATIVA VGBL MA 10,00 0,00 0,00
+TOTAIS: R$ 120,00 R$ 0,00 R$ 0,00
+IRFF - MÊS ANTERIOR: R$ 0,00 TOTAL - IMPOSTOS: R$ 3,00
+VALOR LIQUIDO BRUTO: R$ 117,00
+"""
+
+
+def test_demonstrativo_mag_completa_bruto_e_iss_do_mes(client, corretora):
+    """O CSV da MAG não traz a taxa VGBL nem o ISS: o demonstrativo do mês (PDF) acerta o total da nota fiscal."""
+    from datetime import date
+    from decimal import Decimal
+
+    from sqlalchemy import select
+
+    from app.models import Comissao, ExtratoComissao
+    from app.services import comissoes, decisoes, extratos_seguradoras
+
+    eid = corretora["id"]
+    db = _db()
+    e1 = ExtratoComissao(entidade_id=eid, codigo="MAG-06112026", seguradora="MAG", data=date(2026, 11, 6),
+                         bruto=Decimal("40.00"), iss=Decimal("1.00"), liquido=Decimal("39.00"))
+    e2 = ExtratoComissao(entidade_id=eid, codigo="MAG-30112026", seguradora="MAG", data=date(2026, 11, 30),
+                         bruto=Decimal("70.00"), iss=Decimal("0"), liquido=Decimal("70.00"))
+    db.add_all([e1, e2])
+    db.commit()
+    lidos = extratos_seguradoras.ler_texto(DEMONSTRATIVO_MAG, "demo.pdf")
+    assert lidos[0].resumo_mes and lidos[0].codigo == "MAG-NF-112026" and "110,00" in lidos[0].documento
+    comissoes.gravar(db, eid, lidos, "demo.pdf", DEMONSTRATIVO_MAG)
+    aj = db.scalar(select(ExtratoComissao).where(ExtratoComissao.codigo == "MAG-NF-112026"))
+    assert (aj.bruto, aj.iss, aj.data) == (Decimal("10.00"), Decimal("2.00"), date(2026, 11, 30))
+    assert aj.recebido_valor == aj.liquido  # o dinheiro veio nos créditos dos outros extratos
+    [c] = db.scalars(select(Comissao).where(Comissao.extrato_id == aj.id)).all()
+    assert c.origem == "KETTE" and "TAXA ADMINISTRATIVA" in c.cliente and c.bruta == Decimal("10.00")
+    mes = db.scalars(select(ExtratoComissao).where(ExtratoComissao.seguradora == "MAG")).all()
+    assert sum(x.bruto for x in mes) == Decimal("120.00") and sum(x.iss for x in mes) == Decimal("3.00")
+    # ISS do extrato acertado depois (conciliação): a diferença se refaz; reimportar não duplica
+    e2.iss, e2.liquido = Decimal("1.50"), Decimal("68.50")
+    db.commit()
+    decisoes.conciliar_receber(db, eid)
+    comissoes.gravar(db, eid, extratos_seguradoras.ler_texto(DEMONSTRATIVO_MAG, "demo.pdf"), "demo.pdf", DEMONSTRATIVO_MAG)
+    db.refresh(aj)
+    assert aj.iss == Decimal("0.50") and len(db.scalars(select(Comissao).where(Comissao.extrato_id == aj.id)).all()) == 1
