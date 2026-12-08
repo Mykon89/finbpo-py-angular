@@ -658,6 +658,30 @@ def _abater_acordos(db, t: Titulo, d: date, p: Parceiro, resta: Decimal, acordos
     return n
 
 
+def registrar_sobra(db: Session, eid: int, titulo_id: int, observacao: str | None) -> RepasseParceiro | None:
+    """Pagamento ao parceiro que não é comissão da base (ex.: a seguradora pagou à corretora a parte dele e ela só
+    repassou; adiantamento): vira lançamento avulso pago por essa conta, no extrato do parceiro."""
+    abater_pagamentos(db, eid)
+    t = db.get(Titulo, titulo_id)
+    pg = _pagamento(t) if t and t.entidade_id == eid else None
+    if not pg:
+        return None
+    parceiros = db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid)).all()
+    cats = dict(db.execute(select(Categoria.id, Categoria.nome).where(Categoria.entidade_id == eid)).all())
+    cps = dict(db.execute(select(Contraparte.id, Contraparte.nome).where(Contraparte.entidade_id == eid)).all())
+    p = parceiro_da_conta(t, parceiros, cats, cps)
+    usado = sum((r.valor for r in db.scalars(select(RepasseParceiro).where(RepasseParceiro.titulo_id == t.id))), Decimal("0"))
+    resta = pg[0] - usado
+    if not p or resta <= TOL:
+        return None
+    r = RepasseParceiro(entidade_id=eid, parceiro_id=p.id, tipo="avulso", origem="conta", manual=True, bruta=Decimal("0"),
+                        cliente=(t.descricao or "")[:200], data=pg[1], valor=resta, situacao="quitado", pago_em=pg[1],
+                        titulo_id=t.id, pago_auto=True, observacao=(observacao or "Pago fora da base de comissões")[:255])
+    db.add(r)
+    db.flush()
+    return r
+
+
 def abater_pagamentos(db: Session, eid: int) -> dict:
     """As contas a pagar já pagas ao parceiro quitam os repasses dele: primeiro reconhece os que já estavam
     quitados naquela data (planilha / marcados à mão); depois abate os pendentes mais antigos até o valor pago
@@ -767,7 +791,7 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
         if pago - usado[t.id] > TOL and acordos_p.get(p.id):
             abatidos += _abater_acordos(db, t, d, p, pago - usado[t.id], acordos_p[p.id], por_parc[p.id], usado)
         if pago - usado[t.id] > TOL:
-            sobras.append({"titulo_id": t.id, "parceiro": p.nome, "descricao": t.descricao, "data": d,
+            sobras.append({"titulo_id": t.id, "parceiro_id": p.id, "parceiro": p.nome, "descricao": t.descricao, "data": d,
                            "pago": float(pago), "sem_repasse": float(pago - usado[t.id])})
     db.flush()
     return {"abatidos": abatidos, "desfeitos": desfeitos, "sobras": sobras}

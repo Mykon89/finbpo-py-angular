@@ -431,3 +431,17 @@ def test_conta_do_parceiro_na_categoria_das_produtoras_abate(client, corretora):
                                 "vencimento": RECENTE.isoformat()}).json()[0]
     client.post(f"{base}/{t['id']}/baixar", json={"data": RECENTE.isoformat(), "valor": "50"})
     assert _db().scalars(select(RepasseParceiro)).one().situacao == "quitado"
+
+
+def test_pagamento_fora_da_base_vira_avulso_pago(client, corretora):
+    eid = corretora["id"]
+    beto = _parceiro(client, eid, nome="Beto Ficticio")
+    base = f"/api/entidades/{eid}/titulos"
+    t = client.post(base, json={"tipo": "pagar", "descricao": "PARCEIRO BETO FICTICIO 70% ADESAO", "valor": "300",
+                                "vencimento": RECENTE.isoformat()}).json()[0]
+    client.post(f"{base}/{t['id']}/baixar", json={"data": RECENTE.isoformat(), "valor": "300"})
+    assert client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()["pagamentos"]["sobras"][0]["parceiro_id"] == beto
+    r = client.post(f"/api/entidades/{eid}/parceiros/sobras/{t['id']}", json={"observacao": "seguradora pagou à corretora"})
+    assert r.status_code == 201 and r.json()["situacao"] == "quitado"
+    assert client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()["pagamentos"]["sobras"] == []
+    assert client.post(f"/api/entidades/{eid}/parceiros/sobras/{t['id']}", json={}).status_code == 409

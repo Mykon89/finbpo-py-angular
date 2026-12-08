@@ -269,6 +269,20 @@ def apagar_acordo(acordo_id: int, entidade: EntidadeDep, db: DB):
     db.commit()
 
 
+class Sobra(BaseModel):
+    observacao: str | None = Field(None, max_length=255)
+
+
+@router.post("/parceiros/sobras/{titulo_id}", status_code=201)
+def registrar_sobra(titulo_id: int, dados: Sobra, entidade: EntidadeDep, db: DB):
+    """Conta paga ao parceiro sem comissão na base (repasse direto do que a seguradora pagou à corretora, adiantamento)."""
+    r = svc.registrar_sobra(db, entidade.id, titulo_id, dados.observacao)
+    if not r:
+        raise HTTPException(409, "Essa conta já está toda abatida ou não é de parceiro")
+    db.commit()
+    return svc._linha(r)
+
+
 @router.post("/parceiros/importar-planilha")
 async def importar(arquivo: UploadFile, entidade: EntidadeDep, db: DB):
     if not (arquivo.filename or "").lower().endswith((".xlsx", ".xlsm")):

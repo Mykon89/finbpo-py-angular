@@ -311,6 +311,8 @@ export function textoRegra(pct: number, repassa = true, encargos = 0): string {
                 <strong>{{ x.parceiro }}</strong>
                 <span>{{ x.descricao }} · {{ data(x.data) }} · pago {{ x.pago | brl }}</span>
                 <span class="pend-txt">{{ x.sem_repasse | brl }} sem repasse</span>
+                <button type="button" class="botao" title="Ex.: a seguradora pagou à corretora a parte do parceiro e ela só repassou; adiantamento"
+                  (click)="registrarSobra(x)">Pago fora da base</button>
               </li>
             }
           </ul>
@@ -1332,6 +1334,22 @@ export class Parceiros {
 
   protected visiveis() {
     return (this.painel()?.parceiros ?? []).filter((p) => p.ativo || this.verInativos);
+  }
+
+  protected registrarSobra(x: Sobra) {
+    const obs = prompt(
+      `${x.parceiro}: ${x.descricao}\nO que foi esse pagamento? (fica no extrato do parceiro como pago)`,
+      'Seguradora pagou à corretora a parte do parceiro; repassado',
+    );
+    if (obs === null) return;
+    this.http.post(this.url(`/sobras/${x.titulo_id}`), { observacao: obs }).subscribe({
+      next: () => {
+        this.sobras.set(this.sobras().filter((s) => s.titulo_id !== x.titulo_id));
+        this.feito('Registrado no extrato do parceiro.');
+        this.recarregar();
+      },
+      error: (e) => this.falhou(e),
+    });
   }
 
   protected nomeDe(id: number) {
