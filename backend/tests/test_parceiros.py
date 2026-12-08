@@ -514,3 +514,26 @@ def test_parceiro_que_recebe_no_mes_seguinte_nao_quita_comissao_do_mes(client, c
     assert (x.situacao, x.titulo_id) == ("pendente", None)
     assert [s["sem_repasse"] for s in r["pagamentos"]["sobras"]] == [80.0]
     assert len(_db().scalars(select(RepasseParceiro).where(RepasseParceiro.titulo_id == t["id"])).all()) == 5
+
+
+def test_parcelas_da_planilha_completas_e_ano_errado(client, corretora):
+    """Planilha com 01/03, 02/03, 03/03 pagas: comissões seguintes do cliente (vitalício) não geram repasse;
+    data '22/12' com ano depois do pagamento é do ano anterior."""
+    eid = corretora["id"]
+    nina = _parceiro(client, eid, nome="Nina Teste", pct=0.5)
+    db = _db()
+    for n, d, pg in ((1, date(2026, 12, 22), date(2026, 2, 5)), (2, date(2026, 1, 17), date(2026, 3, 10)),
+                     (3, date(2026, 1, 17), date(2026, 4, 17))):
+        db.add(RepasseParceiro(entidade_id=eid, parceiro_id=nina, data=d, cliente="EMPRESA TESTE LTDA", parcela=f"0{n}/03",
+                               tipo="comissao", origem="planilha", manual=True, valor=Decimal("1000"), situacao="quitado",
+                               pago_em=pg))
+    for i, (d, parc) in enumerate(((RECENTE, "9"), (RECENTE - timedelta(days=3), None))):
+        db.add(Comissao(entidade_id=eid, data=d, seguradora="PORTO", ramo="SAUDE", cliente="EMPRESA TESTE LTDA",
+                        bruta=Decimal("80"), imposto=Decimal("0"), liquida=Decimal("80"), origem="KETTE",
+                        parceiro="NINA TESTE - Comissão: 100% 1ª, 2ª e 3ª parcelas, 2,5% vitalício", parcela_texto=parc,
+                        hash=f"vit-{i}"))
+    db.commit()
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    rs = _db().scalars(select(RepasseParceiro).where(RepasseParceiro.parceiro_id == nina)).all()
+    assert all(r.origem == "planilha" for r in rs)
+    assert sorted(r.data for r in rs)[0] == date(2025, 12, 22)

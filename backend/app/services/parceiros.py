@@ -92,6 +92,52 @@ def _aplicar_regra(r: RepasseParceiro, regra: dict) -> None:
         r.situacao = "pendente"
 
 
+def _data_corrigida(d: date, pago_em: date | None) -> date:
+    """'22/12/2026' pago em 05/02/2026: a comissão é de 22/12/2025 (ano digitado errado na planilha)."""
+    if d and pago_em and d > pago_em + timedelta(days=31):
+        try:
+            ant = d.replace(year=d.year - 1)
+        except ValueError:
+            ant = d - timedelta(days=365)
+        if ant <= pago_em:
+            return ant
+    return d
+
+
+_NM = re.compile(r"^\s*0*(\d{1,2})\s*/\s*0*(\d{1,2})\s*$")
+
+
+def _clientes_encerrados(db, eid: int) -> list[tuple[int, str, int, date]]:
+    """(parceiro, cliente, M, 1ª data) cujas parcelas da planilha '01/03', '02/03', '03/03' estão todas lá: o combinado
+    terminou e a planilha já tem tudo. Comissões seguintes do cliente (ex.: saúde 2,5% vitalício) não geram repasse."""
+    grupos: dict[tuple[int, str], list] = defaultdict(list)
+    for r in db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid, RepasseParceiro.origem == "planilha",
+                                                      RepasseParceiro.parcela.is_not(None), RepasseParceiro.comissao_id.is_(None))):
+        m = _NM.match(r.parcela or "")
+        k = _nome_chave(r.cliente)
+        if m and k:
+            grupos[(r.parceiro_id, k)].append((int(m[1]), int(m[2]), r.data))
+    out = []
+    for (pid, k), lst in grupos.items():
+        for tot in {t for _n, t, _d in lst}:
+            ns = {n for n, t, _d in lst if t == tot}
+            if 1 < tot <= 24 and set(range(1, tot + 1)) <= ns:
+                out.append((pid, k, tot, min(d for _n, t, d in lst if t == tot)))
+    return out
+
+
+def _do_encerrado(c, pid: int, encerrados) -> bool:
+    k = _nome_chave(c.cliente)
+    if not k:
+        return False
+    for p2, k2, tot, ini in encerrados:
+        if p2 == pid and nomes_batem(k, k2):
+            n = _parcela_num(c)
+            if n and n > tot or not n and c.data < mais_meses(ini, 13):
+                return True
+    return False
+
+
 def inicio_regras(db, eid: int, hoje: date | None = None) -> date:
     """Data a partir da qual a regra gera repasse: o dia seguinte ao último lançamento trazido da planilha
     (o que veio antes já está lá, pago ou não). Sem planilha: começo do mês anterior."""
@@ -107,6 +153,10 @@ def inicio_regras(db, eid: int, hoje: date | None = None) -> date:
 
 def _limpar_versao_anterior(db, eid: int) -> int:
     """Cartão Porto (campanha encerrada) e parceiros que só existiam por ele saem."""
+    for r in db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid, RepasseParceiro.origem == "planilha",
+                                                      RepasseParceiro.comissao_id.is_(None), RepasseParceiro.pago_em.is_not(None),
+                                                      RepasseParceiro.data > RepasseParceiro.pago_em)):
+        r.data = _data_corrigida(r.data, r.pago_em)  # ano digitado errado na planilha
     for p in db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid)):  # TRUST: versão anterior tirou os 15%
         if p.trust_ajustado:
             continue
@@ -159,6 +209,7 @@ def sincronizar(db: Session, eid: int, hoje: date | None = None) -> dict:
     _limpar_versao_anterior(db, eid)
     inicio = inicio_regras(db, eid, hoje)
     com_acordo = sincronizar_acordos(db, eid, hoje or date.today(), inicio)
+    encerrados = _clientes_encerrados(db, eid)
     parceiros = db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid, Parceiro.ativo.is_(True))).all()
     casar = Casador(parceiros)
     produtoras = _indicacoes_das_produtoras(db, eid) | set(_produtoras(db, eid)[0])
@@ -192,6 +243,12 @@ def sincronizar(db: Session, eid: int, hoje: date | None = None) -> dict:
                 removidos += 1
             continue
         p, regra = achou
+        if encerrados and _do_encerrado(c, p.id, encerrados):
+            if r and not r.manual and (r.situacao != "quitado" or r.pago_auto):
+                db.delete(r)  # já pago pela planilha (parcelas N/M completas); o resto não é do parceiro
+                apagados.add(r.id)
+                removidos += 1
+            continue
         if com_acordo and _cota_com_acordo(c, p.id, com_acordo):
             if r and r.situacao != "quitado" and not r.manual:
                 db.delete(r)  # o parceiro recebe o valor fixo do acordo, não a % dessa cota
@@ -1398,7 +1455,7 @@ def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
                 res["criados"] += 1
             r.parceiro_id, r.origem, r.chave_planilha, r.manual = p.id, "planilha", chave, True
             r.comissao_id, r.comissao_hash = (c.id, c.hash) if c else (r.comissao_id, r.comissao_hash)
-            r.data = c.data if c else d
+            r.data = c.data if c else _data_corrigida(d, pago_em)
             r.seguradora = (str(g("seguradora") or "").strip() or (c.seguradora if c else None) or "")[:60] or None
             r.ramo = str(g("ramo") or (c.ramo if c else "") or "")[:60] or None
             r.cliente, r.parcela = cliente.strip()[:200], (parcela or "")[:60] or None
