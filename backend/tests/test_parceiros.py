@@ -351,3 +351,17 @@ def test_grupo_cota_da_base_nos_consorcios_dos_parceiros(client, corretora):
     assert (ac.grupo, ac.cota) == ("I0999", "136")  # sem grupo/cota: veio da base pelo cliente
     soltos = [r for r in _db().scalars(select(RepasseParceiro)) if r.origem == "planilha"]
     assert all(r.parcela.startswith("I0999/136") for r in soltos)
+
+
+def test_sugere_parceiro_para_nome_da_base(client, corretora):
+    eid = corretora["id"]
+    db = _db()
+    _com(db, eid, "CLIENTE UM", "100.00", "TINA")
+    _com(db, eid, "CLIENTE DOIS", "100.00", "TINAMARA")  # apelido curto no começo do nome
+    _com(db, eid, "CLIENTE TRES", "100.00", "ZULEICA")  # é a própria parceira, cliente da cota dela
+    db.commit()
+    tina = _parceiro(client, eid, nome="Tina")
+    client.post(f"/api/entidades/{eid}/parceiros/{tina}/acordos", json={
+        "tipo": "mensal", "cliente": "Zuleica Tinamara Souza", "valor": "50", "inicio": RECENTE.isoformat(), "condicao": "calendario"})
+    r = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()
+    assert {s["texto"]: s["sugestao"] for s in r["sem_cadastro"]} == {"TINAMARA": tina, "ZULEICA": tina}

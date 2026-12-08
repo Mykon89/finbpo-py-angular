@@ -232,8 +232,28 @@ def sincronizar(db: Session, eid: int, hoje: date | None = None) -> dict:
     pag = abater_pagamentos(db, eid)
     return {"novos": novos, "religados": religados, "removidos": removidos, "inicio_regras": inicio,
             "pagamentos": pag,
-            "sem_cadastro": sorted(({**s, "bruta": float(s["bruta"])} for s in sem_cadastro.values()),
+            "sem_cadastro": sorted(({**s, "bruta": float(s["bruta"])} for s in _sugerir(db, eid, sem_cadastro, parceiros)),
                                    key=lambda s: -s["linhas"])}
+
+
+def _sugerir(db, eid: int, sem_cadastro: dict, parceiros) -> list[dict]:
+    """Nome sem cadastro que provavelmente é de um parceiro: apelido curto que começa o nome (MANU → MANUELA) ou
+    nome do próprio parceiro como cliente da cota dele (consórcio do parceiro)."""
+    clientes = defaultdict(set)
+    for a in db.scalars(select(AcordoParceiro).where(AcordoParceiro.entidade_id == eid)):
+        clientes[a.parceiro_id] |= set(_nome_chave(a.cliente).split())
+    out = []
+    for item in sem_cadastro.values():
+        palavras = item["texto"].split()
+        cands = set()
+        for p in parceiros:
+            nomes = [a for a, _r in _apelidos(p) if " " not in a and len(a) >= 4]
+            if palavras and any(palavras[0].startswith(n) for n in nomes):
+                cands.add(p.id)
+            elif palavras and len(palavras[0]) >= 4 and palavras[0] in clientes[p.id]:
+                cands.add(p.id)
+        out.append({**item, "sugestao": next(iter(cands)) if len(cands) == 1 else None})
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ acordos fixos

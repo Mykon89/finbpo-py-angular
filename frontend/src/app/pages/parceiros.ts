@@ -124,6 +124,7 @@ interface SemCadastro {
   texto: string;
   linhas: number;
   bruta: number;
+  sugestao: number | null;
 }
 
 interface AcordoForm {
@@ -336,13 +337,16 @@ export function textoRegra(pct: number, repassa = true, encargos = 0): string {
                 >
                   Só registro
                 </button>
+                @if (s.sugestao && nomeDe(s.sugestao); as n) {
+                  <button type="button" class="primario" (click)="apelidoDe(s.texto, '' + s.sugestao)">É {{ n }}</button>
+                }
                 <select
                   aria-label="É apelido de"
                   (change)="apelidoDe(s.texto, $any($event.target).value)"
                 >
                   <option value="">É o mesmo que…</option>
                   @for (c of p.parceiros; track c.id) {
-                    <option [value]="c.id">{{ c.nome }}</option>
+                    <option [value]="c.id">{{ c.nome }}{{ c.id === s.sugestao ? ' (provável)' : '' }}</option>
                   }
                 </select>
               </li>
@@ -1320,6 +1324,10 @@ export class Parceiros {
 
   protected visiveis() {
     return (this.painel()?.parceiros ?? []).filter((p) => p.ativo || this.verInativos);
+  }
+
+  protected nomeDe(id: number) {
+    return this.painel()?.parceiros.find((c) => c.id === id)?.nome ?? '';
   }
 
   protected regra(c: CartaoParceiro) {
