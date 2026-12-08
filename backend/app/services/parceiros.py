@@ -420,7 +420,7 @@ def sincronizar_acordos(db: Session, eid: int, hoje: date, inicio_reg: date) -> 
         return []
     por: dict[int, dict[int, RepasseParceiro]] = defaultdict(dict)
     for r in rs:
-        if r.acordo_id:
+        if r.acordo_id and r.origem != "conta":
             if r.seq in por[r.acordo_id] and r.situacao != "quitado" and r.origem == "acordo":
                 db.delete(r)  # duplicado
                 continue
@@ -569,6 +569,42 @@ def _conta_da_produtora(t: Titulo, texto: str, prod: tuple) -> bool:
     return t.contraparte_id in cps or t.categoria_id in cats or any(_tem_nome(texto, n) for n in nomes)
 
 
+def _abater_acordos(db, t: Titulo, d: date, p: Parceiro, resta: Decimal, acordos: list, rs: list, usado) -> int:
+    from itertools import combinations
+
+    vals = [a for a in acordos if a.valor and a.valor > 0][:16]
+    escolha = None
+    for n in range(1, min(4, len(vals)) + 1):
+        escolha = next((c for c in combinations(vals, n) if abs(sum(a.valor for a in c) - resta) <= TOL), None)
+        if escolha:
+            break
+    if not escolha:
+        return 0
+    n = 0
+    for a in escolha:
+        k = _nome_chave(a.cliente)
+        cands = [r for r in rs if not r.titulo_id and r.situacao != "sem_repasse" and abs(r.valor - a.valor) <= TOL
+                 and abs((r.data - d).days) <= 45 and (r.acordo_id == a.id or (
+                     r.acordo_id is None and k and nomes_batem(k, _nome_chave(r.cliente))))]
+        cands.sort(key=lambda r: (r.situacao != "pendente", abs((r.data - d).days)))
+        if cands:
+            r = cands[0]
+            if r.situacao != "quitado":
+                r.situacao, r.pago_em, r.pago_auto = "quitado", d, True
+            r.titulo_id = t.id
+        else:
+            gc = f"{a.grupo}/{a.cota}" if a.grupo and a.cota else ""
+            r = RepasseParceiro(entidade_id=t.entidade_id, parceiro_id=p.id, acordo_id=a.id, tipo=a.tipo, origem="conta",
+                                cliente=a.cliente, data=d, valor=a.valor, bruta=Decimal("0"), manual=True,
+                                ramo="CONSÓRCIO" if gc else None, parcela=f"{gc} · pago pela conta".strip(" ·")[:60],
+                                situacao="quitado", pago_em=d, titulo_id=t.id, pago_auto=True)
+            db.add(r)
+            rs.append(r)
+        usado[t.id] += r.valor
+        n += 1
+    return n
+
+
 def abater_pagamentos(db: Session, eid: int) -> dict:
     """As contas a pagar já pagas ao parceiro quitam os repasses dele: primeiro reconhece os que já estavam
     quitados naquela data (planilha / marcados à mão); depois abate os pendentes mais antigos até o valor pago
@@ -593,8 +629,14 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
     for tid in fora:
         titulos.pop(tid)
     desfeitos = 0
+    vivos = []
     for r in rs:
         t = titulos.get(r.titulo_id) if r.titulo_id else None
+        if r.origem == "conta" and (not t or not _pagamento(t)):
+            db.delete(r)  # parcela do acordo reconhecida por uma conta que reabriu/sumiu
+            desfeitos += 1
+            continue
+        vivos.append(r)
         if r.titulo_id and (not t or not _pagamento(t)):
             if r.pago_auto:
                 r.situacao, r.pago_em = "pendente", None
@@ -603,6 +645,10 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
         elif r.pago_auto and not r.titulo_id:
             r.situacao, r.pago_em, r.pago_auto = "pendente", None, False
             desfeitos += 1
+    rs = vivos
+    acordos_p: dict[int, list[AcordoParceiro]] = defaultdict(list)
+    for a in db.scalars(select(AcordoParceiro).where(AcordoParceiro.entidade_id == eid)):
+        acordos_p[a.parceiro_id].append(a)
     usado: dict[int, Decimal] = defaultdict(Decimal)
     for r in rs:
         if r.titulo_id:
@@ -657,6 +703,9 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
             r.situacao, r.pago_em, r.titulo_id, r.pago_auto = "quitado", d, t.id, True
             abatidos += 1
         usado[t.id] += soma
+        # 3) pagamento conjunto de valores fixos (ex.: R$ 212,50 + R$ 495,83 de duas cotas): reconhece as parcelas
+        if pago - usado[t.id] > TOL and acordos_p.get(p.id):
+            abatidos += _abater_acordos(db, t, d, p, pago - usado[t.id], acordos_p[p.id], por_parc[p.id], usado)
         if pago - usado[t.id] > TOL:
             sobras.append({"titulo_id": t.id, "parceiro": p.nome, "descricao": t.descricao, "data": d,
                            "pago": float(pago), "sem_repasse": float(pago - usado[t.id])})
@@ -913,6 +962,7 @@ def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
     res = {"linhas": 0, "criados": 0, "atualizados": 0, "ligados_base": 0, "ja_importados": 0, "acordos": 0, "abas": []}
     acordos_db = list(db.scalars(select(AcordoParceiro).where(AcordoParceiro.entidade_id == eid)))
     nomes_prod = set(_produtoras(db, eid)[0])
+    inicios: list = []
 
     def ligar(cliente, bruta, d) -> Comissao | None:
         if not cliente or bruta is None or not d:
@@ -926,7 +976,7 @@ def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
         if _PULAR_ABAS.search(ws.title):
             continue
         aba = norm(ws.title)
-        ano, mes_bloco, cab, n_aba = None, None, None, 0
+        ano, mes_bloco, cab, n_aba, min_det = None, None, None, 0, None
         for row in ws.iter_rows(values_only=True):
             row = list(row)
             primeiro = next((x for x in row if x not in (None, "")), None)
@@ -970,6 +1020,9 @@ def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
                 continue  # produtora: comissão do plano dela
             res["linhas"] += 1
             n_aba += 1
+            dd = None if consorcio else next((_data(x) for x in row if isinstance(x, datetime)), None)
+            if dd:
+                min_det = min(min_det or dd, dd)
             if consorcio:  # resumo do contrato (1ª..12ª): valor fixo por mês ligado ao grupo/cota
                 p, _novo = achar_ou_criar(db, eid, nome, lista)
                 usos[nome] += 1
@@ -980,7 +1033,7 @@ def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
                 gtxt = str(g("parcela") or "")
                 gc = grupo_cota(gtxt)
                 grupo, cota = ([x.strip() for x in gtxt.split("/", 1)] if gc else (None, None))
-                ini = _inicio_consorcio(mtxt, ano, mes_bloco, len(pgs), date.today())
+                ini = (mtxt, ano, mes_bloco, len(pgs))  # resolvido no fim da aba
                 a = next((x for x in acordos_db if x.parceiro_id == p.id and x.tipo == "mensal" and (
                     _gc_bate(_gc_acordo(x), gc) if gc else not _gc_acordo(x) and nomes_batem(
                         _nome_chave(x.cliente), _nome_chave(cliente)))), None)
@@ -992,7 +1045,8 @@ def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
                     res["acordos"] += 1
                 if a.origem == "planilha":
                     a.grupo, a.cota, a.cliente = grupo, cota, cliente.strip()[:200]
-                    a.valor, a.inicio, a.pagos = valor.quantize(C2, ROUND_HALF_UP), ini, pgs
+                    a.valor, a.pagos = valor.quantize(C2, ROUND_HALF_UP), pgs
+                    inicios.append((a, ini))
                     a.meses = (min(xs) - 1) if xs else (max(marcas) if marcas else None)
                 continue
             base_chave = "|".join([aba, nome, d.isoformat(), _nome_chave(cliente)[:40], str(bruta), str(valor),
@@ -1039,6 +1093,10 @@ def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
             r.bruta, r.valor = bruta or Decimal("0"), valor.quantize(C2, ROUND_HALF_UP)
             r.situacao, r.pago_em = situacao, pago_em if situacao == "quitado" else None
             r.observacao = (obs or "")[:255] or None
+        for a, (mt, an, mb, npg) in inicios:  # sem ano no MÊS: contrato anterior aos pagamentos detalhados da aba
+            a.inicio = (_inicio_consorcio(mt, an, mb, 1, min_det) if min_det and min_det <= date.today()
+                        else _inicio_consorcio(mt, an, mb, npg, date.today()))
+        inicios.clear()
         if n_aba:
             res["abas"].append({"aba": ws.title, "linhas": n_aba})
     # regra de cada parceiro deduzida dos valores da planilha

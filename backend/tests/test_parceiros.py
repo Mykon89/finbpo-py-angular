@@ -365,3 +365,29 @@ def test_sugere_parceiro_para_nome_da_base(client, corretora):
         "tipo": "mensal", "cliente": "Zuleica Tinamara Souza", "valor": "50", "inicio": RECENTE.isoformat(), "condicao": "calendario"})
     r = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()
     assert {s["texto"]: s["sugestao"] for s in r["sem_cadastro"]} == {"TINAMARA": tina, "ZULEICA": tina}
+
+
+def test_pagamento_conjunto_de_duas_cotas(client, corretora):
+    eid = corretora["id"]
+    hoje = RECENTE
+    nina = _parceiro(client, eid, nome="Nina Teste")
+    url = f"/api/entidades/{eid}/parceiros/{nina}/acordos"
+    ini = (hoje - timedelta(days=400)).isoformat()
+    for g, v in (("AF1", "212.50"), ("I0002", "495.83")):  # contratos antigos, já encerrados
+        client.post(url, json={"tipo": "mensal", "grupo": g, "cota": "1", "cliente": f"Cliente {g}", "valor": v,
+                               "inicio": ini, "meses": 1, "condicao": "calendario", "pagos": [1]})
+    base = f"/api/entidades/{eid}/titulos"
+    t = client.post(base, json={"tipo": "pagar", "descricao": "PARCEIRO NINA TESTE COTAS", "valor": "708.33",
+                                "vencimento": hoje.isoformat()}).json()[0]
+    client.post(f"{base}/{t['id']}/baixar", json={"data": hoje.isoformat(), "valor": "708.33"})
+    r = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()
+    rs = sorted(_db().scalars(select(RepasseParceiro)), key=lambda x: x.valor)
+    assert [(x.valor, x.situacao, x.titulo_id) for x in rs] == [(Decimal("212.50"), "quitado", t["id"]),
+                                                                (Decimal("495.83"), "quitado", t["id"])]
+    assert r["pagamentos"]["sobras"] == []
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    assert len(_db().scalars(select(RepasseParceiro)).all()) == 2  # idempotente
+    # conta estornada: as parcelas reconhecidas por ela saem
+    baixa = client.get(f"{base}/{t['id']}").json()["baixas"][0]["id"]
+    client.delete(f"{base}/{t['id']}/baixas/{baixa}")
+    assert _db().scalars(select(RepasseParceiro)).all() == []
