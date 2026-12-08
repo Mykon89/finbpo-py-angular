@@ -398,10 +398,9 @@ def _desejados(a: AcordoParceiro, parc: dict, hoje: date, inicio_reg: date) -> d
     for n, d in itens.items():
         if a.meses and n > a.meses or n in pagos:
             continue
-        if a.origem == "planilha" and d.replace(day=1) < corte:
-            continue  # antes do sistema: o que valia está na planilha
-        else:
-            out[n] = (d, "pendente")
+        if a.origem == "planilha" and not pagos and d.replace(day=1) < corte:
+            continue  # antes do sistema, sem as marcas PG: o que valia está na planilha
+        out[n] = (d, "pendente")  # parcela sem PG no resumo do consórcio: em aberto
     return out
 
 
@@ -498,7 +497,10 @@ def acordos(db, eid: int, parceiro_id: int) -> list[dict]:
                     "pago": round(sum(_f(r.valor) for r in lst if r.situacao == "quitado"), 2),
                     "pendente": round(sum(_f(r.valor) for r in lst if r.situacao == "pendente"), 2),
                     "aguardando": round(sum(_f(r.valor) for r in lst if r.situacao == "aguardando"), 2),
-                    "parcelas": len(lst)})
+                    "parcelas": len(lst),
+                    "finalizado": bool(a.tipo == "mensal" and a.meses and set(range(1, a.meses + 1)) <= (
+                        {int(x) for x in a.pagos or []} | {r.seq for r in lst if r.situacao == "quitado" and r.seq})
+                        or a.tipo == "indicacao" and any(r.situacao == "quitado" for r in lst))})
     return out
 
 
@@ -583,10 +585,12 @@ def _abater_acordos(db, t: Titulo, d: date, p: Parceiro, resta: Decimal, acordos
     n = 0
     for a in escolha:
         k = _nome_chave(a.cliente)
-        cands = [r for r in rs if not r.titulo_id and r.situacao != "sem_repasse" and abs(r.valor - a.valor) <= TOL
-                 and abs((r.data - d).days) <= 45 and (r.acordo_id == a.id or (
-                     r.acordo_id is None and k and nomes_batem(k, _nome_chave(r.cliente))))]
-        cands.sort(key=lambda r: (r.situacao != "pendente", abs((r.data - d).days)))
+        livres = [r for r in rs if not r.titulo_id and r.situacao != "sem_repasse" and abs(r.valor - a.valor) <= TOL]
+        # parcela em aberto do acordo (a mais antiga) ou linha da planilha do mesmo cliente perto da data
+        cands = sorted((r for r in livres if r.acordo_id == a.id and r.situacao == "pendente" and r.data <= d + timedelta(days=31)),
+                       key=lambda r: r.data)
+        cands += sorted((r for r in livres if abs((r.data - d).days) <= 45 and (r.acordo_id == a.id or (
+            r.acordo_id is None and k and nomes_batem(k, _nome_chave(r.cliente))))), key=lambda r: abs((r.data - d).days))
         if cands:
             r = cands[0]
             if r.situacao != "quitado":
@@ -594,9 +598,13 @@ def _abater_acordos(db, t: Titulo, d: date, p: Parceiro, resta: Decimal, acordos
             r.titulo_id = t.id
         else:
             gc = f"{a.grupo}/{a.cota}" if a.grupo and a.cota else ""
+            feitas = {r.seq for r in rs if r.acordo_id == a.id and r.seq}
+            livres_seq = sorted({int(x) for x in a.pagos or []} - feitas)  # parcela PG da planilha que esta conta pagou
+            seq = livres_seq[0] if livres_seq else None
+            txt = f"{gc} · {seq}ª{'/' + str(a.meses) if a.meses else ''}" if seq else gc
             r = RepasseParceiro(entidade_id=t.entidade_id, parceiro_id=p.id, acordo_id=a.id, tipo=a.tipo, origem="conta",
-                                cliente=a.cliente, data=d, valor=a.valor, bruta=Decimal("0"), manual=True,
-                                ramo="CONSÓRCIO" if gc else None, parcela=f"{gc} · pago pela conta".strip(" ·")[:60],
+                                cliente=a.cliente, data=d, valor=a.valor, bruta=Decimal("0"), manual=True, seq=seq,
+                                ramo="CONSÓRCIO" if gc else None, parcela=f"{txt} · pago pela conta".strip(" ·")[:60],
                                 situacao="quitado", pago_em=d, titulo_id=t.id, pago_auto=True)
             db.add(r)
             rs.append(r)
@@ -679,6 +687,13 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
                 r.titulo_id = t.id
             usado[t.id] += sum(r.valor for r in perto)
             continue
+        # valor fecha com as parcelas fixas do parceiro (consórcio): vale antes de abater comissões soltas
+        if acordos_p.get(p.id):
+            abatidos += _abater_acordos(db, t, d, p, resta, acordos_p[p.id], por_parc[p.id], usado)
+            resta = pago - usado[t.id]
+            if resta <= TOL:
+                continue
+            livres = [r for r in por_parc[p.id] if not r.titulo_id and r.situacao != "sem_repasse"]
         # 2) pendentes até a data do pagamento, mais antigos primeiro
         pend = sorted((r for r in livres if r.situacao in ("pendente", "aguardando") and r.data <= d),
                       key=lambda r: (r.situacao != "pendente", r.data, r.id))

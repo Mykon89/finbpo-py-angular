@@ -57,6 +57,7 @@ interface Acordo {
   pendente: number;
   aguardando: number;
   parcelas: number;
+  finalizado: boolean;
 }
 interface Painel {
   totais: { a_pagar: number; pago_mes: number; pago_ano: number; atrasado: number; aguardando: number };
@@ -623,7 +624,14 @@ export function textoRegra(pct: number, repassa = true, encargos = 0): string {
                 <tbody>
                   @for (a of ext()?.acordos ?? []; track a.id) {
                     <tr [class.apagada]="!a.ativo">
-                      <td>{{ a.tipo === 'indicacao' ? 'Por indicação' : 'Mensal' }}</td>
+                      <td>
+                        {{ a.tipo === 'indicacao' ? 'Por indicação' : 'Mensal' }}
+                        <div>
+                          <span class="situ" [attr.data-s]="a.finalizado ? 'quitado' : 'pendente'">{{
+                            a.finalizado ? 'Quitado' : 'Em aberto'
+                          }}</span>
+                        </div>
+                      </td>
                       <td>
                         @if (a.grupo) {
                           <span class="chip">{{ a.grupo }}/{{ a.cota }}</span>
