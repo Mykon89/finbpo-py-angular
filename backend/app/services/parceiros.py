@@ -812,6 +812,36 @@ def _paga_no_mes_seguinte(rs) -> set[int]:
     return out
 
 
+_CITA = re.compile(r"(?<!\d)0*(\d{1,2})\s*/\s*0*(\d{1,2})(?!\d)\s+([A-Z][A-Z0-9 .&]*?)(?=\s+E\s+\d|\s*$)")
+
+
+def _citados_na_conta(t, livres: list, resta: Decimal) -> list:
+    """'PARCEIRO RAMON 02/03 JC BOMBAS E 03/03 CM COMERCIO': cada 'N/M CLIENTE' é uma linha do parceiro com essa
+    parcela e esse cliente (pago ou em aberto). Vale quando todas são achadas e a soma fecha o valor."""
+    out = []
+    for n, tot, nome in _CITA.findall(norm(t.descricao)):
+        k = _nome_chave(nome)
+        if not k:
+            return []
+        achou = None
+        for r in livres:
+            m = _NM.match(r.parcela or "")
+            if r not in out and m and (int(m[1]), int(m[2])) == (int(n), int(tot)) and (
+                    nomes_batem(k, _nome_chave(r.cliente)) or norm(r.cliente).startswith(norm(nome))):
+                achou = r
+                break
+        if not achou:
+            return []
+        out.append(achou)
+    if not out or abs(sum((r.valor for r in out), Decimal("0")) - resta) > Decimal("1"):
+        return []
+    d = _pagamento(t)[1]
+    for r in out:
+        if r.situacao != "quitado":
+            r.situacao, r.pago_em, r.pago_auto = "quitado", d, True
+    return out
+
+
 def _quitados_do_pagamento(livres: list, d: date, resta: Decimal) -> list:
     """Quitados (planilha / à mão) que formam este pagamento: os do mesmo dia; senão, dias próximos (até 7) somados
     do mais perto para o mais longe, parando quando fecha o valor."""
@@ -1030,7 +1060,7 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
             continue
         livres = [r for r in por_parc[p.id] if not r.titulo_id and r.situacao != "sem_repasse"]
         # 1) já quitados por volta da data do pagamento (histórico da planilha, marcados à mão)
-        perto = _quitados_do_pagamento(livres, d, resta)
+        perto = _citados_na_conta(t, livres, resta) or _quitados_do_pagamento(livres, d, resta)
         if perto:
             for r in perto:
                 r.titulo_id = t.id

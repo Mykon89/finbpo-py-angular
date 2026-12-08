@@ -537,3 +537,28 @@ def test_parcelas_da_planilha_completas_e_ano_errado(client, corretora):
     rs = _db().scalars(select(RepasseParceiro).where(RepasseParceiro.parceiro_id == nina)).all()
     assert all(r.origem == "planilha" for r in rs)
     assert sorted(r.data for r in rs)[0] == date(2025, 12, 22)
+
+
+def test_conta_que_cita_parcela_e_cliente_vincula(client, corretora):
+    """'PARCEIRA NINA TESTE 02/03 ALFA BOMBAS E 03/03 BETA COMERCIO' liga as linhas dessas parcelas/clientes,
+    mesmo sem data de pagamento na planilha."""
+    eid = corretora["id"]
+    nina = _parceiro(client, eid, nome="Nina Teste")
+    db = _db()
+    ids = []
+    for cli, parc, v in (("ALFA BOMBAS INJETORAS LTDA", "02/03", "1095.95"), ("BETA COMERCIO E IMPORTACAO LTDA", "03/03", "1809.49"),
+                         ("ALFA BOMBAS INJETORAS", "03/03", "1095.95")):
+        r = RepasseParceiro(entidade_id=eid, parceiro_id=nina, data=date(2026, 1, 17), cliente=cli, parcela=parc, tipo="comissao",
+                            origem="planilha", manual=True, valor=Decimal(v), situacao="quitado")
+        db.add(r)
+        db.flush()
+        ids.append(r.id)
+    db.commit()
+    base = f"/api/entidades/{eid}/titulos"
+    t = client.post(base, json={"tipo": "pagar", "descricao": "PARCEIRA NINA TESTE 02/03 ALFA BOMBAS E 03/03 BETA COMERCIO",
+                                "valor": "2905.44", "vencimento": "2026-03-10"}).json()[0]
+    client.post(f"{base}/{t['id']}/baixar", json={"data": "2026-03-10", "valor": "2905.44"})
+    r = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()
+    assert r["pagamentos"]["sobras"] == []
+    ligados = {x.id for x in _db().scalars(select(RepasseParceiro).where(RepasseParceiro.titulo_id == t["id"]))}
+    assert ligados == {ids[0], ids[1]}
