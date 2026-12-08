@@ -354,7 +354,9 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
                               {"ids": [t.id], "nome": nome[:80]}, opcoes, f"seg:{provavel}" if provavel else None)
                     perguntas += 1
                 continue
-        cands = [e for e in por_seg.get(seg, []) if e.transacao_id is None and e.data - timedelta(days=3) <= t.data <= e.data + timedelta(days=20)]
+        cands = sorted((e for e in por_seg.get(seg, []) if e.transacao_id is None
+                        and e.data - timedelta(days=3) <= t.data <= e.data + timedelta(days=20)),
+                       key=lambda e: (abs((t.data - e.data).days), e.id))  # combinações entre os mais próximos
         par = _casar(t.valor, cands)
         if par:
             for e in par:

@@ -4,7 +4,7 @@ from typing import Annotated
 
 from pydantic import BaseModel
 from fastapi import APIRouter, Form, HTTPException, UploadFile
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.deps import DB, EntidadeDep, UsuarioAtual, obter_do_escopo
 from app.models import (
@@ -440,8 +440,10 @@ def extratos_para_credito(transacao_id: int, entidade: EntidadeDep, db: DB):
     from app.services.fechamento import norm_seguradora
 
     trn = obter_do_escopo(db, Transacao, transacao_id, entidade.id)
-    abertos = db.scalars(select(ExtratoComissao).where(ExtratoComissao.entidade_id == entidade.id,
-                                                       ExtratoComissao.recebido_valor.is_(None))).all()
+    # como na conciliação automática: os marcados recebidos só pela planilha (sem crédito do banco) também valem
+    abertos = db.scalars(select(ExtratoComissao).where(
+        ExtratoComissao.entidade_id == entidade.id, ExtratoComissao.transacao_id.is_(None),
+        or_(ExtratoComissao.recebido_valor.is_(None), ExtratoComissao.arquivo == "planilha"))).all()
     seg = decisoes.seguradora_do_credito(db, entidade.id, trn, {norm_seguradora(e.seguradora) for e in abertos})
     perto = [e for e in abertos if abs((trn.data - e.data).days) <= 90]
     da_seg = [e for e in perto if seg and norm_seguradora(e.seguradora) == seg]
@@ -470,7 +472,7 @@ def receber_extratos(dados: _ReceberExtratos, entidade: EntidadeDep, db: DB, usu
     exts = [obter_do_escopo(db, ExtratoComissao, i, entidade.id) for i in dict.fromkeys(dados.extrato_ids)]
     if not exts:
         raise HTTPException(422, "Escolha pelo menos um extrato")
-    if any(e.recebido_valor is not None for e in exts):
+    if any(e.transacao_id is not None or e.recebido_valor is not None and e.arquivo != "planilha" for e in exts):
         raise HTTPException(409, "Algum extrato já está marcado como recebido")
     soma = sum((e.liquido for e in exts), Decimal("0"))
     for e in exts:
