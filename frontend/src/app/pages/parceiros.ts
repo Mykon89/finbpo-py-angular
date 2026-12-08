@@ -10,7 +10,6 @@ import { Perfil } from '../core/perfil';
 interface RegraTipo {
   apelido: string;
   pct: number;
-  encargos: number;
   repassa: boolean;
 }
 interface CartaoParceiro {
@@ -18,7 +17,6 @@ interface CartaoParceiro {
   nome: string;
   ativo: boolean;
   pct: number;
-  encargos: number;
   repassa: boolean;
   regras: RegraTipo[];
   apelidos: string[];
@@ -37,6 +35,22 @@ interface CartaoParceiro {
 interface Painel {
   totais: { a_pagar: number; pago_mes: number; pago_ano: number; atrasado: number };
   parceiros: CartaoParceiro[];
+  inicio_regras: string;
+}
+interface Achado {
+  id: number | null;
+  data: string;
+  cliente: string | null;
+  seguradora: string | null;
+  ramo: string | null;
+  parcela: string | null;
+  bruta: string;
+  valor: string | null;
+  situacao: string;
+  pago_em: string | null;
+  parceiro: string | null;
+  observacao: string | null;
+  fonte: 'repasse' | 'base';
 }
 interface Repasse {
   id: number;
@@ -48,7 +62,6 @@ interface Repasse {
   tipo: string;
   bruta: string;
   pct: string | null;
-  encargos: string | null;
   valor: string;
   manual: boolean;
   situacao: 'pendente' | 'quitado' | 'sem_repasse';
@@ -93,19 +106,17 @@ const SITUACAO: Record<string, string> = {
   pendente: 'Pendente',
   quitado: 'Pago',
   sem_repasse: 'Sem repasse',
+  historico: 'Histórico da base',
 };
 const TIPO: Record<string, string> = {
   comissao: '',
-  campanha: 'Campanha',
   consorcio: 'Consórcio',
   avulso: 'Avulso',
 };
 
-export function textoRegra(pct: number, encargos: number, repassa = true): string {
-  if (!repassa) return 'só acompanha (não repassa)';
+export function textoRegra(pct: number, repassa = true): string {
   const p = Math.round(Number(pct) * 1000) / 10;
-  const e = Math.round(Number(encargos) * 1000) / 10;
-  return e ? `${p}% após ${e}% de encargos` : `${p}% da comissão bruta`;
+  return repassa ? `${p}% da comissão bruta` : 'só acompanha (não repassa)';
 }
 
 @Component({
@@ -134,6 +145,66 @@ export function textoRegra(pct: number, encargos: number, repassa = true): strin
     }
 
     @if (painel(); as p) {
+      <p class="sutil pequeno">
+        A regra gera repasse para as comissões a partir de <strong>{{ data(p.inicio_regras) }}</strong>. As
+        anteriores ficam como histórico: use a busca.
+      </p>
+      <section class="cartao busca">
+        <input
+          type="search"
+          placeholder="Buscar no histórico: cliente, parceiro ou seguradora…"
+          [ngModel]="q()"
+          (ngModelChange)="buscar($event)"
+          aria-label="Buscar no histórico"
+        />
+        @if (q().trim().length >= 2) {
+          @if (achados().length) {
+            <div class="tabela-rolagem">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Extrato</th>
+                    <th>Cliente</th>
+                    <th>Parceiro</th>
+                    <th>Seguradora · ramo</th>
+                    <th class="num">Comissão</th>
+                    <th class="num">Parceiro</th>
+                    <th>Situação</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (a of achados(); track $index) {
+                    <tr>
+                      <td>{{ data(a.data) }}</td>
+                      <td>
+                        <strong>{{ a.cliente }}</strong>
+                        @if (a.parcela) {
+                          <span class="chip">{{ a.parcela }}</span>
+                        }
+                        @if (a.observacao) {
+                          <div class="obs pequeno">{{ a.observacao }}</div>
+                        }
+                      </td>
+                      <td>{{ a.parceiro }}</td>
+                      <td class="pequeno">{{ a.seguradora }} · {{ a.ramo }}</td>
+                      <td class="num">{{ a.bruta | brl }}</td>
+                      <td class="num">{{ a.valor == null ? '—' : (a.valor | brl) }}</td>
+                      <td>
+                        <span class="situ" [attr.data-s]="a.situacao">{{ situacao[a.situacao] }}</span>
+                        @if (a.pago_em) {
+                          <div class="pequeno sutil">{{ data(a.pago_em) }}</div>
+                        }
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          } @else {
+            <p class="sutil pequeno">Nada encontrado.</p>
+          }
+        }
+      </section>
       <section class="numeros">
         <div class="numero destaque">
           <span>A pagar</span><strong>{{ p.totais.a_pagar | brl }}</strong>
@@ -228,7 +299,7 @@ export function textoRegra(pct: number, encargos: number, repassa = true): strin
             <p class="sutil pequeno">
               {{ regra(c) }}
               @for (r of c.regras; track r.apelido) {
-                · {{ r.apelido }}: {{ textoRegra(r.pct, r.encargos, r.repassa) }}
+                · {{ r.apelido }}: {{ textoRegra(r.pct, r.repassa) }}
               }
               @if (c.pix) {
                 · Pix {{ c.pix }}
@@ -385,7 +456,7 @@ export function textoRegra(pct: number, encargos: number, repassa = true): strin
 
               @if (perfil.admin()) {
                 <details class="avulso">
-                  <summary>Lançamento avulso (campanha, consórcio, acerto)</summary>
+                  <summary>Lançamento avulso (consórcio, acerto)</summary>
                   <div class="form-linha">
                     <label>Data <input type="date" [(ngModel)]="av.data" /></label>
                     <label>Cliente <input [(ngModel)]="av.cliente" /></label>
@@ -393,7 +464,6 @@ export function textoRegra(pct: number, encargos: number, repassa = true): strin
                     <label
                       >Tipo
                       <select [(ngModel)]="av.tipo">
-                        <option value="campanha">Campanha (ex.: cartão Porto)</option>
                         <option value="consorcio">Consórcio</option>
                         <option value="avulso">Acerto</option>
                       </select>
@@ -421,10 +491,6 @@ export function textoRegra(pct: number, encargos: number, repassa = true): strin
                     >% do parceiro
                     <input type="number" step="1" [(ngModel)]="f.pctTela" [disabled]="!perfil.admin()"
                   /></label>
-                  <label
-                    >Encargos descontados antes (%)
-                    <input type="number" step="1" [(ngModel)]="f.encTela" [disabled]="!perfil.admin()"
-                  /></label>
                   <label class="check"
                     ><input type="checkbox" [(ngModel)]="f.repassa" [disabled]="!perfil.admin()" />
                     A corretora repassa</label
@@ -432,8 +498,8 @@ export function textoRegra(pct: number, encargos: number, repassa = true): strin
                 </div>
                 <p class="sutil pequeno">
                   Ex.: comissão de R$ 1.000,00 →
-                  {{ exemplo(f.pctTela, f.encTela, f.repassa) | brl }} para o parceiro ({{
-                    textoRegra(f.pctTela / 100, f.encTela / 100, f.repassa)
+                  {{ exemplo(f.pctTela, f.repassa) | brl }} para o parceiro ({{
+                    textoRegra(f.pctTela / 100, f.repassa)
                   }}).
                 </p>
                 <h3>Regras por tipo (opcional)</h3>
@@ -445,7 +511,6 @@ export function textoRegra(pct: number, encargos: number, repassa = true): strin
                     <tr>
                       <th>Nome na base</th>
                       <th>%</th>
-                      <th>Encargos %</th>
                       <th>Repassa</th>
                       <th></th>
                     </tr>
@@ -455,7 +520,6 @@ export function textoRegra(pct: number, encargos: number, repassa = true): strin
                       <tr>
                         <td><input [(ngModel)]="r.apelido" [disabled]="!perfil.admin()" /></td>
                         <td><input type="number" class="curto" [(ngModel)]="r.pctTela" [disabled]="!perfil.admin()" /></td>
-                        <td><input type="number" class="curto" [(ngModel)]="r.encTela" [disabled]="!perfil.admin()" /></td>
                         <td><input type="checkbox" [(ngModel)]="r.repassa" [disabled]="!perfil.admin()" /></td>
                         <td>
                           @if (perfil.admin()) {
@@ -467,7 +531,7 @@ export function textoRegra(pct: number, encargos: number, repassa = true): strin
                   </tbody>
                 </table>
                 @if (perfil.admin()) {
-                  <button type="button" class="link" (click)="f.regras.push({ apelido: '', pctTela: f.pctTela, encTela: f.encTela, repassa: true })">
+                  <button type="button" class="link" (click)="f.regras.push({ apelido: '', pctTela: f.pctTela, repassa: true })">
                     + Regra por tipo
                   </button>
                 }
@@ -545,6 +609,12 @@ export function textoRegra(pct: number, encargos: number, repassa = true): strin
     }
     .valor.credito {
       color: var(--negativo);
+    }
+    .busca input {
+      width: 100%;
+    }
+    .busca table {
+      margin-top: 8px;
     }
     .numeros {
       display: grid;
@@ -904,17 +974,19 @@ export class Parceiros {
   protected msg = signal('');
   protected erro = signal('');
   protected ocupado = signal(false);
+  protected q = signal('');
+  protected achados = signal<Achado[]>([]);
+  private tBusca?: ReturnType<typeof setTimeout>;
   protected soPendentes = false;
   protected verInativos = false;
   protected pagoEm = hojeIso();
-  protected av = { data: hojeIso(), cliente: '', valor: null as number | null, tipo: 'campanha', observacao: '' };
+  protected av = { data: hojeIso(), cliente: '', valor: null as number | null, tipo: 'avulso', observacao: '' };
   protected form = signal<{
     nome: string;
     apelidos: string[];
     pctTela: number;
-    encTela: number;
     repassa: boolean;
-    regras: { apelido: string; pctTela: number; encTela: number; repassa: boolean }[];
+    regras: { apelido: string; pctTela: number; repassa: boolean }[];
     pix: string;
     observacao: string;
     ativo: boolean;
@@ -955,7 +1027,7 @@ export class Parceiros {
   }
 
   protected regra(c: CartaoParceiro) {
-    return textoRegra(c.pct, c.encargos, c.repassa);
+    return textoRegra(c.pct, c.repassa);
   }
 
   protected data(iso: string | null) {
@@ -966,8 +1038,8 @@ export class Parceiros {
     return (v / this.maxMes()) * 100;
   }
 
-  protected exemplo(pct: number, enc: number, repassa: boolean) {
-    return repassa ? Math.round(1000 * (1 - (enc || 0) / 100) * ((pct || 0) / 100) * 100) / 100 : 0;
+  protected exemplo(pct: number, repassa: boolean) {
+    return repassa ? Math.round(1000 * ((pct || 0) / 100) * 100) / 100 : 0;
   }
 
   protected lista(t: string) {
@@ -1035,9 +1107,8 @@ export class Parceiros {
       nome: c.nome,
       apelidos: [...c.apelidos],
       pctTela: p(c.pct),
-      encTela: p(c.encargos),
       repassa: c.repassa,
-      regras: c.regras.map((r) => ({ apelido: r.apelido, pctTela: p(r.pct), encTela: p(r.encargos), repassa: r.repassa })),
+      regras: c.regras.map((r) => ({ apelido: r.apelido, pctTela: p(r.pct), repassa: r.repassa })),
       pix: c.pix ?? '',
       observacao: c.observacao ?? '',
       ativo: c.ativo,
@@ -1047,6 +1118,20 @@ export class Parceiros {
   protected irPara(ev: Event, mes: number) {
     ev.preventDefault();
     document.getElementById('m' + mes)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  protected buscar(t: string) {
+    this.q.set(t);
+    clearTimeout(this.tBusca);
+    if (t.trim().length < 2) return this.achados.set([]);
+    this.tBusca = setTimeout(
+      () =>
+        this.http.get<Achado[]>(this.url('/buscar'), { params: { q: t } }).subscribe({
+          next: (r) => this.achados.set(r),
+          error: (e) => this.falhou(e),
+        }),
+      300,
+    );
   }
 
   protected limpar() {
@@ -1127,11 +1212,10 @@ export class Parceiros {
       nome: f.nome,
       apelidos: f.apelidos,
       pct: (f.pctTela || 0) / 100,
-      encargos: (f.encTela || 0) / 100,
       repassa: f.repassa,
       regras: f.regras
         .filter((r) => r.apelido.trim())
-        .map((r) => ({ apelido: r.apelido, pct: (r.pctTela || 0) / 100, encargos: (r.encTela || 0) / 100, repassa: r.repassa })),
+        .map((r) => ({ apelido: r.apelido, pct: (r.pctTela || 0) / 100, repassa: r.repassa })),
       pix: f.pix,
       observacao: f.observacao,
       ativo: f.ativo,
@@ -1180,7 +1264,6 @@ export class Parceiros {
       nome: c.nome,
       apelidos: [...c.apelidos, texto],
       pct: c.pct,
-      encargos: c.encargos,
       repassa: c.repassa,
       regras: c.regras,
       pix: c.pix,

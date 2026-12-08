@@ -1,8 +1,8 @@
-"""Comissões dos parceiros: regra (% da bruta, após encargos, TRUST SCC/CCC), sincronização com a base,
-reimportação, pagamento e importação da planilha PARCEIROS (dados fictícios)."""
+"""Comissões dos parceiros: regra (% direto da bruta, TRUST SCC/CCC), só comissões recentes geram repasse,
+reimportação, pagamento, busca no histórico e importação da planilha PARCEIROS (dados fictícios)."""
 
 import io
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import openpyxl
@@ -12,7 +12,10 @@ from app.models import Comissao, RepasseParceiro
 from tests.test_lgpd_decisoes import _db
 
 
-def _com(db, eid, cliente, bruta, parceiro, data=date(2026, 3, 10), h=None):
+RECENTE = date.today()
+
+
+def _com(db, eid, cliente, bruta, parceiro, data=RECENTE, h=None):
     c = Comissao(entidade_id=eid, data=data, seguradora="PORTO", ramo="AUTO", cliente=cliente, bruta=Decimal(bruta),
                  imposto=Decimal("0"), liquida=Decimal(bruta), origem="KETTE", parceiro=parceiro, hash=h or f"h-{cliente}-{bruta}")
     db.add(c)
@@ -41,25 +44,38 @@ def test_regras_e_sincronizacao(client, corretora):
     rs = {r.cliente: r for r in _db().scalars(select(RepasseParceiro))}
     assert rs["CLIENTE ALFA"].valor == Decimal("70.00")
     assert rs["CLIENTE BETA"].valor == Decimal("100.00")
-    assert rs["CLIENTE GAMA"].valor == Decimal("425.00") and rs["CLIENTE GAMA"].situacao == "pendente"
+    assert rs["CLIENTE GAMA"].valor == Decimal("500.00") and rs["CLIENTE GAMA"].situacao == "pendente"
     assert rs["CLIENTE DELTA"].situacao == "sem_repasse"  # cocorretagem: a seguradora paga direto
 
     # regra muda: pendente recalcula
     client.put(f"/api/entidades/{eid}/parceiros/{beto}", json={"nome": "Beto Ficticio", "apelidos": ["BETO FICTICO"],
-                                                                "pct": 0.5, "encargos": 0.15})
-    assert _db().get(RepasseParceiro, rs["CLIENTE ALFA"].id).valor == Decimal("42.50")
+                                                                "pct": 0.5})
+    assert _db().get(RepasseParceiro, rs["CLIENTE ALFA"].id).valor == Decimal("50.00")
 
     # paga; depois a regra muda de novo e o pago não mexe
-    client.post(f"/api/entidades/{eid}/parceiros/repasses/pagar", json={"ids": [rs["CLIENTE ALFA"].id], "pago_em": "2026-04-05"})
+    client.post(f"/api/entidades/{eid}/parceiros/repasses/pagar", json={"ids": [rs["CLIENTE ALFA"].id], "pago_em": RECENTE.isoformat()})
     client.put(f"/api/entidades/{eid}/parceiros/{beto}", json={"nome": "Beto Ficticio", "apelidos": ["BETO FICTICO"], "pct": 0.7})
     pago = _db().get(RepasseParceiro, rs["CLIENTE ALFA"].id)
-    assert pago.situacao == "quitado" and pago.valor == Decimal("42.50") and pago.pago_em == date(2026, 4, 5)
+    assert pago.situacao == "quitado" and pago.valor == Decimal("50.00") and pago.pago_em == RECENTE
 
-    painel = client.get(f"/api/entidades/{eid}/parceiros", params={"hoje": "2026-04-20"}).json()
+    painel = client.get(f"/api/entidades/{eid}/parceiros", params={"hoje": RECENTE.isoformat()}).json()
     b = next(p for p in painel["parceiros"] if p["nome"] == "BETO FICTICIO")
-    assert b["a_pagar"] == 100.0 and b["pago_mes"] == 42.5
-    ex = client.get(f"/api/entidades/{eid}/parceiros/{beto}/extrato", params={"ano": 2026}).json()
-    assert ex["meses"][0]["mes"] == 3 and ex["meses"][0]["pendente"] == 100.0
+    assert b["a_pagar"] == 100.0 and b["pago_mes"] == 50.0
+    ex = client.get(f"/api/entidades/{eid}/parceiros/{beto}/extrato", params={"ano": RECENTE.year}).json()
+    assert ex["meses"][0]["mes"] == RECENTE.month and ex["meses"][0]["pendente"] == 100.0
+
+
+def test_comissao_antiga_e_so_historico(client, corretora):
+    eid = corretora["id"]
+    db = _db()
+    _com(db, eid, "CLIENTE VELHO", "100.00", "BETO FICTICIO", data=RECENTE - timedelta(days=400))
+    _com(db, eid, "CLIENTE NOVO", "100.00", "BETO FICTICIO")
+    db.commit()
+    _parceiro(client, eid, nome="Beto Ficticio")
+    assert [r.cliente for r in _db().scalars(select(RepasseParceiro))] == ["CLIENTE NOVO"]
+    achou = client.get(f"/api/entidades/{eid}/parceiros/buscar", params={"q": "velho"}).json()
+    assert [(x["cliente"], x["fonte"], x["situacao"]) for x in achou] == [("CLIENTE VELHO", "base", "historico")]
+    assert len(client.get(f"/api/entidades/{eid}/parceiros/buscar", params={"q": "beto"}).json()) == 2
 
 
 def test_reimportacao_religa_e_parceiro_trocado_sai(client, corretora):
@@ -125,19 +141,23 @@ def test_importar_planilha(client, corretora):
     eid = corretora["id"]
     db = _db()
     alfa = _com(db, eid, "CLIENTE ALFA", "100.00", "DORA TESTE", data=date(2026, 3, 3))
+    _com(db, eid, "CLIENTE ANTIGO", "500.00", "DORA TESTE", data=date(2026, 2, 1))  # antes do fim da planilha
+    depois = _com(db, eid, "CLIENTE DEPOIS", "500.00", "DORA TESTE", data=date(2026, 3, 9))
     db.commit()
     arq = {"arquivo": ("PARCEIROS_2026.xlsx", _planilha(), "application/octet-stream")}
     r = client.post(f"/api/entidades/{eid}/parceiros/importar-planilha", files=arq).json()
-    assert r["linhas"] == 6 and r["ligados_base"] == 1
-    assert "DORA TESTE: 40% após 15% de encargos" in r["regras"]
-    assert "TRUST SCC: 50% após 15% de encargos" in r["regras"]
+    assert r["linhas"] == 5 and r["ligados_base"] == 1  # aba de cartões fica de fora (sem campanha)
+    assert "DORA TESTE: 40% da bruta" in r["regras"]
+    assert "TRUST SCC: 50% da bruta" in r["regras"]
     rs = {x.cliente: x for x in _db().scalars(select(RepasseParceiro))}
     assert rs["CLIENTE ALFA"].comissao_id == alfa.id and rs["CLIENTE ALFA"].situacao == "quitado"
     assert rs["CLIENTE ZETA"].situacao == "pendente" and rs["CLIENTE ZETA"].observacao.startswith("ESTORNO")
     assert rs["CLIENTE SIGMA"].situacao == "sem_repasse" and rs["CLIENTE OMEGA"].situacao == "quitado"
-    assert rs["CLIENTE CARTAO"].tipo == "campanha" and rs["CLIENTE CARTAO"].valor == Decimal("50.00")
+    assert "CLIENTE CARTAO" not in rs and "CLIENTE ANTIGO" not in rs
+    # depois do último lançamento da planilha a regra vale, % direto da bruta
+    assert rs["CLIENTE DEPOIS"].comissao_id == depois.id and rs["CLIENTE DEPOIS"].valor == Decimal("200.00")
     assert rs["CLIENTE CONSORCIO"].tipo == "consorcio" and rs["CLIENTE CONSORCIO"].situacao == "pendente"
-    assert len(rs) == 6  # o sistema não duplicou a linha que veio da planilha
+    assert len(rs) == 6  # 5 da planilha (sem duplicar a ligada à base) + 1 depois dela
     # importar de novo não duplica
     r2 = client.post(f"/api/entidades/{eid}/parceiros/importar-planilha", files=arq).json()
-    assert r2["ja_importados"] == 6 and len(_db().scalars(select(RepasseParceiro)).all()) == 6
+    assert r2["ja_importados"] == 5 and len(_db().scalars(select(RepasseParceiro)).all()) == 6

@@ -1,7 +1,10 @@
 """Comissões dos parceiros (planilha PARCEIROS): cada comissão da base com PARCEIRO preenchido vira um repasse
-calculado pela regra do parceiro — % sobre a comissão bruta, com ou sem encargos descontados antes
-(ex.: 70% da bruta; 50% depois de 15% de encargos). TRUST tem regra por tipo: SCC a corretora paga; CCC é
-cocorretagem (a seguradora já paga a parte dela), só acompanha.
+calculado pela regra do parceiro — sempre % direto sobre a comissão bruta (30%, 50%, 70%...; sem descontar
+encargos). TRUST tem regra por tipo: SCC a corretora paga; CCC é cocorretagem (a seguradora já paga a parte dela),
+só acompanha.
+
+A regra só vale para as comissões recentes (depois do que a planilha PARCEIROS já trouxe). As antigas ficam como
+histórico para consulta (busca), sem gerar repasse.
 
 `sincronizar` é idempotente e roda na revisão geral: comissão nova gera repasse, reimportada religa (pelo hash),
 apagada ou com parceiro trocado some se ainda estava pendente. Repasse quitado ou com valor digitado não muda.
@@ -15,7 +18,7 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models import Comissao, Parceiro, PlanoComissao, RepasseParceiro
@@ -34,8 +37,8 @@ def norm(t: str | None) -> str:
     return " ".join(t.upper().split())
 
 
-def calcular(bruta: Decimal, pct: Decimal, encargos: Decimal) -> Decimal:
-    return (Decimal(bruta) * (1 - Decimal(encargos)) * Decimal(pct)).quantize(C2, ROUND_HALF_UP)
+def calcular(bruta: Decimal, pct: Decimal) -> Decimal:
+    return (Decimal(bruta) * Decimal(pct)).quantize(C2, ROUND_HALF_UP)
 
 
 def _apelidos(p: Parceiro) -> list[tuple[str, dict | None]]:
@@ -56,10 +59,10 @@ class Casador:
             return None
         for a, p, regra in self.lista:
             if t == a or t.startswith(a + " "):
-                r = {"pct": p.pct, "encargos": p.encargos, "repassa": p.repassa}
+                r = {"pct": p.pct, "repassa": p.repassa}
                 if regra:
                     r.update({k: (Decimal(str(regra[k])) if k != "repassa" else bool(regra[k]))
-                              for k in ("pct", "encargos", "repassa") if regra.get(k) is not None})
+                              for k in ("pct", "repassa") if regra.get(k) is not None})
                 m = _PCT_NO_TEXTO.search(t)  # "FABI ANJOS 50% COMISSÃO": vale o % escrito na linha
                 if m:
                     r["pct"] = Decimal(m.group(1).replace(",", ".")) / 100
@@ -76,16 +79,53 @@ def _indicacoes_das_produtoras(db, eid) -> set[str]:
 
 
 def _aplicar_regra(r: RepasseParceiro, regra: dict) -> None:
-    r.pct, r.encargos = regra["pct"], regra["encargos"]
+    r.pct = regra["pct"]
+    r.valor = calcular(r.bruta, r.pct)
     if not regra["repassa"]:
-        r.valor, r.situacao = calcular(r.bruta, r.pct, r.encargos), "sem_repasse"
+        r.situacao = "sem_repasse"
         return
-    r.valor = calcular(r.bruta, r.pct, r.encargos)
     if r.situacao == "sem_repasse":
         r.situacao = "pendente"
 
 
+def inicio_regras(db, eid: int, hoje: date | None = None) -> date:
+    """Data a partir da qual a regra gera repasse: o dia seguinte ao último lançamento trazido da planilha
+    (o que veio antes já está lá, pago ou não). Sem planilha: começo do mês anterior."""
+    hoje = hoje or date.today()
+    d = db.scalar(select(func.max(RepasseParceiro.data)).where(
+        RepasseParceiro.entidade_id == eid, RepasseParceiro.origem == "planilha", RepasseParceiro.tipo == "comissao",
+        RepasseParceiro.data <= hoje))
+    if d:
+        return d + timedelta(days=1)
+    m = date(hoje.year, hoje.month, 1) - timedelta(days=1)
+    return date(m.year, m.month, 1)
+
+
+def _limpar_versao_anterior(db, eid: int) -> int:
+    """Cartão Porto (campanha encerrada) e parceiros que só existiam por ele saem."""
+    for p in db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid)):  # regra por tipo sem "encargos"
+        if any("encargos" in x for x in p.regras or []):
+            p.regras = [{k: v for k, v in x.items() if k != "encargos"} for x in p.regras]
+    n = 0
+    for r in db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid, RepasseParceiro.tipo == "campanha",
+                                                      RepasseParceiro.origem == "planilha")):
+        db.delete(r)
+        n += 1
+    if n:
+        db.flush()
+        textos = {norm(t) for t in db.scalars(select(Comissao.parceiro).distinct().where(
+            Comissao.entidade_id == eid, Comissao.parceiro.is_not(None)))}
+        for p in db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid)):
+            tem = db.scalar(select(RepasseParceiro.id).where(RepasseParceiro.parceiro_id == p.id).limit(1))
+            if not tem and not any(a in textos for a, _ in _apelidos(p)):
+                db.delete(p)
+        db.flush()
+    return n
+
+
 def sincronizar(db: Session, eid: int) -> dict:
+    _limpar_versao_anterior(db, eid)
+    inicio = inicio_regras(db, eid)
     parceiros = db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid, Parceiro.ativo.is_(True))).all()
     casar = Casador(parceiros)
     produtoras = _indicacoes_das_produtoras(db, eid)
@@ -97,8 +137,10 @@ def sincronizar(db: Session, eid: int) -> dict:
         if not r.comissao_id and r.comissao_hash:
             orfaos[r.comissao_hash].append(r)
     novos = religados = removidos = 0
+    apagados: set[int] = set()
     sem_cadastro: dict[str, dict] = {}
-    for c in db.scalars(select(Comissao).where(Comissao.entidade_id == eid, Comissao.parceiro.is_not(None))):
+    for c in db.scalars(select(Comissao).where(Comissao.entidade_id == eid, Comissao.parceiro.is_not(None),
+                                               Comissao.data >= inicio)):
         achou = None if norm(c.parceiro) in produtoras else casar(c.parceiro)  # indicação da produtora: plano dela
         r = por_comissao.get(c.id)
         if not r and orfaos.get(c.hash):
@@ -113,6 +155,7 @@ def sincronizar(db: Session, eid: int) -> dict:
                 s["bruta"] += c.bruta or 0
             if r and r.situacao != "quitado" and not r.manual:
                 db.delete(r)  # parceiro tirado da comissão
+                apagados.add(r.id)
                 removidos += 1
             continue
         p, regra = achou
@@ -127,14 +170,20 @@ def sincronizar(db: Session, eid: int) -> dict:
         if r.situacao != "quitado" and not r.manual:
             r.parceiro_id, r.bruta = p.id, c.bruta
             _aplicar_regra(r, regra)
+    # comissão antiga (antes do início das regras): vira só histórico; repasse automático pendente sai
+    for r in existentes:
+        if r.data < inicio and r.origem == "sistema" and r.situacao != "quitado" and not r.manual and r.id not in apagados:
+            db.delete(r)
+            apagados.add(r.id)
+            removidos += 1
     # comissão apagada e não reimportada: pendente sai; quitado fica (é histórico de pagamento)
     for lst in orfaos.values():
         for r in lst:
-            if r.situacao != "quitado" and not r.manual and r.origem == "sistema":
+            if r.situacao != "quitado" and not r.manual and r.origem == "sistema" and r.id not in apagados:
                 db.delete(r)
                 removidos += 1
     db.flush()
-    return {"novos": novos, "religados": religados, "removidos": removidos,
+    return {"novos": novos, "religados": religados, "removidos": removidos, "inicio_regras": inicio,
             "sem_cadastro": sorted(({**s, "bruta": float(s["bruta"])} for s in sem_cadastro.values()),
                                    key=lambda s: -s["linhas"])}
 
@@ -166,13 +215,13 @@ def achar_ou_criar(db, eid: int, nome: str, cache: list[Parceiro] | None = None)
             p.apelidos = [*(p.apelidos or []), n]
         return p, False
     if base == "TRUST":
-        p = Parceiro(entidade_id=eid, nome="TRUST", apelidos=[], pct=Decimal("0.5"), encargos=Decimal("0.15"),
+        p = Parceiro(entidade_id=eid, nome="TRUST", apelidos=[], pct=Decimal("0.5"),
                      repassa=True, ativo=True, regras=[
-                         {"apelido": "TRUST SCC", "pct": 0.5, "encargos": 0.15, "repassa": True},
-                         {"apelido": "TRUST CCC", "pct": 0.5, "encargos": 0.15, "repassa": False}],
+                         {"apelido": "TRUST SCC", "pct": 0.5, "repassa": True},
+                         {"apelido": "TRUST CCC", "pct": 0.5, "repassa": False}],
                      observacao="SCC: a corretora repassa. CCC: cocorretagem, a seguradora paga direto.")
     else:
-        p = Parceiro(entidade_id=eid, nome=n, apelidos=[], pct=Decimal("0.7"), encargos=Decimal("0"), repassa=True,
+        p = Parceiro(entidade_id=eid, nome=n, apelidos=[], pct=Decimal("0.7"), repassa=True,
                      ativo=True, regras=[])
     db.add(p)
     db.flush()
@@ -220,7 +269,7 @@ def resumo(db, eid: int, hoje: date | None = None) -> dict:
         mais_antigo = min((r.data for r in pend), default=None)
         atrasado = sum(_f(r.valor) for r in pend if (hoje - r.data).days > 30)
         c = {
-            "id": p.id, "nome": p.nome, "ativo": p.ativo, "pct": _f(p.pct), "encargos": _f(p.encargos),
+            "id": p.id, "nome": p.nome, "ativo": p.ativo, "pct": _f(p.pct),
             "repassa": p.repassa, "regras": p.regras or [], "apelidos": p.apelidos or [], "pix": p.pix,
             "observacao": p.observacao, "contraparte_id": p.contraparte_id,
             "a_pagar": round(sum(_f(r.valor) for r in pend), 2), "pendentes": len(pend),
@@ -240,7 +289,7 @@ def resumo(db, eid: int, hoje: date | None = None) -> dict:
 
 def _linha(r: RepasseParceiro) -> dict:
     return {k: getattr(r, k) for k in ("id", "parceiro_id", "comissao_id", "data", "seguradora", "ramo", "cliente",
-                                       "parcela", "tipo", "bruta", "pct", "encargos", "valor", "manual", "situacao",
+                                       "parcela", "tipo", "bruta", "pct", "valor", "manual", "situacao",
                                        "pago_em", "observacao", "origem")}
 
 
@@ -284,7 +333,6 @@ _COLS = {
     "cliente": ("CLIENTE",),
     "bruta": ("VALOR RECEBIDO", "C. BRUTA", "COMISSÃO BRUTA"),
     "valor": ("COMISSÃO PARCEIRO", "C. PARCEIRO", "C. LÍQUIDA", "C. LÍQ", "VALOR PARCEIRO"),
-    "valor_fixo": ("COMISSÃO",),
     "parceiro": ("PARCEIRO", "PRODUTORA"),
     "tipo": ("TIPO",),
     "resp": ("RESP. PAG.",),
@@ -293,7 +341,7 @@ _COLS = {
     "pago_em": ("DATA PAG.", "DT PAG.", "DATA DE PAG.", "DATA PAG"),
     "p1": ("1ª",), "p2": ("2ª",), "p3": ("3ª",),
 }
-_PULAR_ABAS = re.compile(r"_PAG|_BASE|BASE_|PAGAMENTO", re.I)  # abas montadas a partir das outras
+_PULAR_ABAS = re.compile(r"_PAG|_BASE|BASE_|PAGAMENTO|CART", re.I)  # abas derivadas; cartão: sem campanha
 
 
 def _cab(row) -> dict[str, int] | None:
@@ -306,7 +354,7 @@ def _cab(row) -> dict[str, int] | None:
             if norm(n) in txt:
                 m[k] = txt.index(norm(n))
                 break
-    if "valor" not in m and "valor_fixo" not in m:
+    if "valor" not in m:
         return None
     # coluna sem título logo depois da data de pagamento = observação
     if "pago_em" in m and m["pago_em"] + 1 < len(txt) and not txt[m["pago_em"] + 1]:
@@ -341,17 +389,18 @@ def _data(v) -> date | None:
     return None
 
 
-def _inferir(pares: list[tuple[Decimal, Decimal]]) -> tuple[Decimal, Decimal] | None:
-    """% e encargos que explicam os valores da planilha (múltiplos de 5%; sem encargos tem preferência)."""
+def _inferir(pares: list[tuple[Decimal, Decimal]]) -> Decimal | None:
+    """% do parceiro pelos valores da planilha (múltiplo de 5%). Linhas antigas calculadas com 15% de encargos
+    descontados contam pelo % usado nelas — daqui para frente o % vale direto sobre a bruta."""
     votos = Counter()
     for bruta, valor in pares:
         if not bruta or not valor or bruta <= 0 or valor <= 0:
             continue
-        for enc in (Decimal("0"), Decimal("0.15")):
-            ratio = valor / (bruta * (1 - enc))
+        for fator in (Decimal("1"), Decimal("0.85")):
+            ratio = valor / (bruta * fator)
             pct = (ratio * 20).quantize(Decimal("1"), ROUND_HALF_UP) / 20
-            if 0 < pct <= 1 and abs(calcular(bruta, pct, enc) - valor) <= Decimal("0.02"):
-                votos[(pct, enc)] += 1
+            if 0 < pct <= 1 and abs((bruta * fator * pct).quantize(C2, ROUND_HALF_UP) - valor) <= Decimal("0.02"):
+                votos[pct] += 1
                 break
     return votos.most_common(1)[0][0] if votos else None
 
@@ -411,8 +460,9 @@ def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
             if not isinstance(cliente, str) or not cliente.strip() or norm(cliente) == "CLIENTE":
                 continue
             consorcio = "p1" in cab
-            campanha = "valor" not in cab
-            valor = _dec(g("valor") if not campanha else g("valor_fixo"))
+            if "valor" not in cab:
+                continue  # valor fixo por cartão (campanha): sem campanha agora
+            valor = _dec(g("valor"))
             if valor is None:
                 continue
             bruta = _dec(g("bruta"))
@@ -442,7 +492,7 @@ def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
             p, novo_p = achar_ou_criar(db, eid, nome, lista)
             usos[nome] += 1
             alvo[nome] = p
-            if bruta and not consorcio and not campanha:
+            if bruta and not consorcio:
                 pares[nome].append((bruta, valor))
             sit_txt = norm(str(g("situacao") or ""))
             pago_em = _data(g("pago_em"))
@@ -459,7 +509,7 @@ def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
                 else:
                     situacao = "pendente"
             obs = g("obs") if isinstance(g("obs"), str) and len(g("obs").strip()) >= 12 else None
-            c = None if (consorcio or campanha) else ligar(cliente, bruta, d)
+            c = None if consorcio else ligar(cliente, bruta, d)
             r = None
             if c:
                 usados.add(c.id)
@@ -468,7 +518,7 @@ def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
             if r:
                 res["atualizados"] += 1
             else:
-                r = RepasseParceiro(entidade_id=eid, tipo="consorcio" if consorcio else "campanha" if campanha else "comissao")
+                r = RepasseParceiro(entidade_id=eid, tipo="consorcio" if consorcio else "comissao")
                 db.add(r)
                 res["criados"] += 1
             r.parceiro_id, r.origem, r.chave_planilha, r.manual = p.id, "planilha", chave, True
@@ -489,16 +539,15 @@ def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
         if not inf:
             continue
         p = alvo[nome]
-        pct, enc = inf
+        pct = inf
         if norm(p.nome) == nome or nome in [norm(a) for a in p.apelidos or []]:
             if p.id not in antes:
-                p.pct, p.encargos = pct, enc
+                p.pct = pct
         else:
             rs = [x for x in (p.regras or []) if norm(x.get("apelido")) != nome]
             velho = next((x for x in (p.regras or []) if norm(x.get("apelido")) == nome), {})
-            p.regras = [*rs, {"apelido": nome, "pct": float(pct), "encargos": float(enc),
-                              "repassa": velho.get("repassa", True)}]
-        regras.append(f"{nome}: {pct * 100:.0f}%" + (f" após {enc * 100:.0f}% de encargos" if enc else " da bruta"))
+            p.regras = [*rs, {"apelido": nome, "pct": float(pct), "repassa": velho.get("repassa", True)}]
+        regras.append(f"{nome}: {pct * 100:.0f}% da bruta")
     for p in lista:  # parceiro novo fica com o nome mais usado (WILLIAM, não o WILLIAN digitado uma vez)
         if p.id in antes or p.nome == "TRUST":
             continue
@@ -519,6 +568,31 @@ def ano_padrao(db, eid: int) -> int:
     return (d or date.today()).year
 
 
-def vencidos(rs, dias=30, hoje=None) -> list:
-    hoje = hoje or date.today()
-    return [r for r in rs if r.situacao == "pendente" and r.data < hoje - timedelta(days=dias)]
+def buscar(db, eid: int, q: str, limite: int = 200) -> list[dict]:
+    """Consulta no histórico: repasses (inclusive os da planilha) e comissões antigas da base com parceiro."""
+    termos = [t for t in norm(q).split() if len(t) >= 2]
+    if not termos:
+        return []
+    nomes = {p.id: p.nome for p in db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid))}
+    ids_parc = [i for i, n in nomes.items() if all(t in n for t in termos)]
+    cond = [RepasseParceiro.parceiro_id.in_(ids_parc)] if ids_parc else []
+    for campo in (RepasseParceiro.cliente, RepasseParceiro.seguradora):
+        cond.append(func.upper(campo).like("%" + "%".join(termos) + "%"))
+    out = []
+    for r in db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid, or_(*cond))
+                        .order_by(RepasseParceiro.data.desc()).limit(limite)):
+        out.append({**_linha(r), "parceiro": nomes.get(r.parceiro_id), "fonte": "repasse"})
+    ligadas = {x["comissao_id"] for x in out if x["comissao_id"]}
+    cc = [func.upper(Comissao.cliente).like("%" + "%".join(termos) + "%"),
+          func.upper(Comissao.parceiro).like("%" + "%".join(termos) + "%")]
+    for c in db.scalars(select(Comissao).where(Comissao.entidade_id == eid, Comissao.parceiro.is_not(None), or_(*cc))
+                        .order_by(Comissao.data.desc()).limit(limite)):
+        if c.id in ligadas or db.scalar(select(RepasseParceiro.id).where(RepasseParceiro.comissao_id == c.id)):
+            continue
+        out.append({"id": None, "comissao_id": c.id, "data": c.data, "seguradora": c.seguradora,
+                    "ramo": c.ramo_detalhe or c.ramo, "cliente": c.cliente, "parcela": c.parcela_texto,
+                    "tipo": "comissao", "bruta": c.bruta, "pct": None, "valor": None, "manual": False,
+                    "situacao": "historico", "pago_em": None, "observacao": c.observacao, "origem": "base",
+                    "parceiro": c.parceiro, "fonte": "base"})
+    out.sort(key=lambda x: x["data"], reverse=True)
+    return out[:limite]

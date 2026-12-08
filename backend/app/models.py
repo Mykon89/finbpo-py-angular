@@ -664,10 +664,9 @@ class Parceiro(Base):
     entidade_id: Mapped[int] = mapped_column(ForeignKey("entidade.id", ondelete="CASCADE"), index=True)
     nome: Mapped[str] = mapped_column(String(80))
     apelidos: Mapped[list] = mapped_column(JSON, default=list)  # como aparece no PARCEIRO da base (WILLIAN, TRUST SCC...)
-    pct: Mapped[Decimal] = mapped_column(Numeric(7, 4), default=Decimal("0.7"))  # 0,70 = 70% da base
-    encargos: Mapped[Decimal] = mapped_column(Numeric(7, 4), default=Decimal("0"))  # 0,15 = base é a bruta - 15%
+    pct: Mapped[Decimal] = mapped_column(Numeric(7, 4), default=Decimal("0.7"))  # 0,70 = 70% da comissão bruta
     repassa: Mapped[bool] = mapped_column(default=True)  # False: só acompanha (ex.: cocorretagem, a seguradora paga)
-    regras: Mapped[list] = mapped_column(JSON, default=list)  # [{apelido, pct, encargos, repassa}] regra por tipo
+    regras: Mapped[list] = mapped_column(JSON, default=list)  # [{apelido, pct, repassa}] regra por tipo
     ativo: Mapped[bool] = mapped_column(default=True)
     pix: Mapped[str | None] = mapped_column(String(120))
     observacao: Mapped[str | None] = mapped_column(String(255))
@@ -675,7 +674,7 @@ class Parceiro(Base):
 
 
 class RepasseParceiro(Base):
-    """O que cabe ao parceiro por uma comissão recebida (ou lançamento avulso: campanha, consórcio)."""
+    """O que cabe ao parceiro por uma comissão recebida (ou lançamento avulso: consórcio, acerto)."""
 
     __tablename__ = "repasse_parceiro"
 
@@ -689,10 +688,9 @@ class RepasseParceiro(Base):
     ramo: Mapped[str | None] = mapped_column(String(60))
     cliente: Mapped[str | None] = mapped_column(String(200))
     parcela: Mapped[str | None] = mapped_column(String(60))
-    tipo: Mapped[str] = mapped_column(String(20), default="comissao")  # comissao / campanha / consorcio / avulso
+    tipo: Mapped[str] = mapped_column(String(20), default="comissao")  # comissao / consorcio / avulso
     bruta: Mapped[Decimal] = mapped_column(Dinheiro, default=Decimal("0"))
     pct: Mapped[Decimal | None] = mapped_column(Numeric(7, 4))
-    encargos: Mapped[Decimal | None] = mapped_column(Numeric(7, 4))
     valor: Mapped[Decimal] = mapped_column(Dinheiro, default=Decimal("0"))  # o que cabe ao parceiro
     manual: Mapped[bool] = mapped_column(default=False)  # valor digitado: a regra não recalcula
     situacao: Mapped[str] = mapped_column(String(12), default="pendente")  # pendente / quitado / sem_repasse

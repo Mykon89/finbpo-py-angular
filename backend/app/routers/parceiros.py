@@ -17,7 +17,6 @@ router = APIRouter(prefix="/entidades/{entidade_id}", tags=["parceiros"])
 class Regra(BaseModel):
     apelido: str
     pct: float = Field(ge=0, le=1)
-    encargos: float = Field(0, ge=0, lt=1)
     repassa: bool = True
 
 
@@ -25,7 +24,6 @@ class ParceiroDados(BaseModel):
     nome: str = Field(min_length=2, max_length=80)
     apelidos: list[str] = []
     pct: Decimal = Field(Decimal("0.7"), ge=0, le=1)
-    encargos: Decimal = Field(Decimal("0"), ge=0, lt=1)
     repassa: bool = True
     regras: list[Regra] = []
     ativo: bool = True
@@ -37,14 +35,14 @@ class ParceiroDados(BaseModel):
 def _gravar(p: Parceiro, d: ParceiroDados) -> None:
     p.nome = svc.norm(d.nome)
     p.apelidos = sorted({svc.norm(a) for a in d.apelidos if svc.norm(a) and svc.norm(a) != p.nome})
-    p.pct, p.encargos, p.repassa, p.ativo = d.pct, d.encargos, d.repassa, d.ativo
+    p.pct, p.repassa, p.ativo = d.pct, d.repassa, d.ativo
     p.regras = [{**r.model_dump(), "apelido": svc.norm(r.apelido)} for r in d.regras if svc.norm(r.apelido)]
     p.pix, p.observacao, p.contraparte_id = d.pix or None, d.observacao or None, d.contraparte_id
 
 
 @router.get("/parceiros")
 def painel(entidade: EntidadeDep, db: DB, hoje: date | None = None):
-    return svc.resumo(db, entidade.id, hoje)
+    return {**svc.resumo(db, entidade.id, hoje), "inicio_regras": svc.inicio_regras(db, entidade.id, hoje)}
 
 
 @router.post("/parceiros/sincronizar")
@@ -92,6 +90,12 @@ def apagar(parceiro_id: int, entidade: EntidadeDep, db: DB):
         raise HTTPException(409, "Parceiro com repasses pagos: desative em vez de apagar")
     db.delete(p)
     db.commit()
+
+
+@router.get("/parceiros/buscar")
+def buscar(entidade: EntidadeDep, db: DB, q: str = ""):
+    """Histórico: cliente, parceiro ou seguradora — inclusive comissões antigas que não geram repasse."""
+    return svc.buscar(db, entidade.id, q)
 
 
 @router.get("/parceiros/{parceiro_id}/extrato")
@@ -161,7 +165,7 @@ class Avulso(BaseModel):
     data: date
     cliente: str = Field(min_length=2)
     valor: Decimal
-    tipo: str = Field("campanha", pattern="^(campanha|consorcio|avulso)$")
+    tipo: str = Field("avulso", pattern="^(consorcio|avulso)$")
     seguradora: str | None = None
     ramo: str | None = None
     observacao: str | None = None
@@ -169,7 +173,7 @@ class Avulso(BaseModel):
 
 @router.post("/parceiros/{parceiro_id}/repasses", status_code=201)
 def avulso(parceiro_id: int, dados: Avulso, entidade: EntidadeDep, db: DB):
-    """Lançamento fora da base de comissões: campanha (ex.: cartão Porto), consórcio, acerto."""
+    """Lançamento fora da base de comissões: consórcio, acerto."""
     obter_do_escopo(db, Parceiro, parceiro_id, entidade.id)
     r = RepasseParceiro(entidade_id=entidade.id, parceiro_id=parceiro_id, data=dados.data, cliente=dados.cliente.strip().upper(),
                         valor=dados.valor, bruta=Decimal("0"), tipo=dados.tipo, seguradora=dados.seguradora, ramo=dados.ramo,
