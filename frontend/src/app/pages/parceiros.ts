@@ -655,6 +655,9 @@ export function textoRegra(pct: number, repassa = true, encargos = 0): string {
                         @if (a.origem === 'planilha') {
                           <div class="sutil">da planilha</div>
                         }
+                        @if (a.origem === 'base') {
+                          <div class="sutil">da base (grupo/cota)</div>
+                        }
                       </td>
                       <td class="num">{{ a.pago | brl }}</td>
                       <td class="num">{{ a.pendente | brl }}</td>

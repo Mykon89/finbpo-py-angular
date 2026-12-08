@@ -261,9 +261,12 @@ def atualizar_acordo(acordo_id: int, dados: AcordoDados, entidade: EntidadeDep, 
 def apagar_acordo(acordo_id: int, entidade: EntidadeDep, db: DB):
     """Pendentes do acordo saem; os já pagos ficam no extrato."""
     a = obter_do_escopo(db, AcordoParceiro, acordo_id, entidade.id)
-    for r in db.scalars(select(RepasseParceiro).where(RepasseParceiro.acordo_id == a.id)):
-        r.acordo_id = None
-    db.delete(a)
+    if a.origem == "base":  # criado da base: fica desativado, senão a próxima sincronização o recria
+        a.ativo = False
+    else:
+        for r in db.scalars(select(RepasseParceiro).where(RepasseParceiro.acordo_id == a.id)):
+            r.acordo_id = None
+        db.delete(a)
     db.flush()
     svc.sincronizar(db, entidade.id)
     db.commit()

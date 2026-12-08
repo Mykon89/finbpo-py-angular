@@ -259,12 +259,19 @@ def _sugerir(db, eid: int, sem_cadastro: dict, parceiros) -> list[dict]:
 # ------------------------------------------------------------------------------------------------ acordos fixos
 
 _GC = re.compile(r"([A-Z]*)\s*0*(\d+)\s*/\s*0*(\d+)")
+# começo do CLIENTE do consórcio na base: 'I0512/211 - 5ª - ', 'I0512|211 - ', 'I0442 -25 - 6º - ', 'AF462/ 79- '
+_GC_CLIENTE = re.compile(r"^\s*([A-Z]*)\s*0*(\d+)\s*[/|\-]\s*0*(\d+)")
 
 
 def grupo_cota(texto: str | None) -> tuple[str, int, int] | None:
     """'I0572/136', 'I0442 /25', 'AF418/324' -> (letras, grupo, cota); também no começo do CLIENTE do consórcio."""
     m = _GC.search(norm(texto))
     return (m[1], int(m[2]), int(m[3])) if m else None
+
+
+def _gc_do_cliente(texto: str | None) -> tuple[str, int, int] | None:
+    m = _GC_CLIENTE.match(norm(texto))
+    return (m[1], int(m[2]), int(m[3])) if m else grupo_cota(texto)
 
 
 def _gc_bate(a, b) -> bool:
@@ -278,7 +285,7 @@ def _gc_acordo(a: AcordoParceiro):
 def _gc_comissao(c) -> tuple | None:
     if cat_ramo(c.ramo) != "CONSORCIO":
         return None
-    return grupo_cota(c.apolice) or grupo_cota(c.cliente)
+    return grupo_cota(c.apolice) or _gc_do_cliente(c.cliente)
 
 
 def _cota_com_acordo(c, pid: int, com_acordo: list) -> bool:
@@ -295,12 +302,12 @@ def mais_meses(d: date, n: int) -> date:
 
 
 def _parcela_num(c) -> int | None:
-    m = re.match(r"\s*(\d+)", c.parcela_texto or "")
+    m = re.match(r"\s*(\d+)", c.parcela_texto or "") or re.search(r"-\s*(\d+)\s*[ªº°]", c.cliente or "")
     return int(m[1]) if m else (c.parcela or None)
 
 
 def _cliente_limpo(t: str | None) -> str | None:
-    return re.sub(r"^\s*[A-Z]*\d+\s*/\s*\d+\s*-\s*(\d+\s*\S?\s*-\s*)?", "", t or "").strip()[:200] or None
+    return re.sub(r"^\s*[A-Z]*\d+\s*[/|\-]\s*\d+\s*-?\s*(\d+\s*\S?\s*-\s*)?", "", t or "").strip()[:200] or None
 
 
 def _consorcios(db, eid: int) -> list[tuple[tuple, Comissao]]:
@@ -314,7 +321,8 @@ def _consorcios(db, eid: int) -> list[tuple[tuple, Comissao]]:
 
 
 def _texto_gc(c) -> str | None:
-    m = re.search(r"([A-Z]*\d+)\s*/\s*(\d+)", norm(c.apolice)) or re.search(r"([A-Z]*\d+)\s*/\s*(\d+)", norm(c.cliente))
+    m = re.search(r"([A-Z]*\d+)\s*/\s*(\d+)", norm(c.apolice)) or re.match(r"\s*([A-Z]*\d+)\s*[/|\-]\s*(\d+)", norm(c.cliente)) \
+        or re.search(r"([A-Z]*\d+)\s*/\s*(\d+)", norm(c.cliente))
     return f"{m[1]}/{m[2]}" if m else None
 
 
@@ -382,6 +390,8 @@ def _desejados(a: AcordoParceiro, parc: dict, hoje: date, inicio_reg: date) -> d
             due = mais_meses(a.inicio, 1).replace(day=1)
         else:
             due = next((c.data for n, c in sorted(parc.items()) if n >= (a.parcela_n or 1)), None)
+        if a.origem == "base" and due and due < inicio_reg.replace(day=1):
+            return {}  # indicação anterior ao controle dos parceiros: já resolvida fora do sistema
         if due and due <= hoje:
             return {0: (due, "pendente")}
         return {0: (due or a.inicio, "aguardando")}
@@ -399,13 +409,152 @@ def _desejados(a: AcordoParceiro, parc: dict, hoje: date, inicio_reg: date) -> d
     for n, d in itens.items():
         if a.meses and n > a.meses or n in pagos:
             continue
-        if a.origem == "planilha" and not pagos and d.replace(day=1) < corte:
+        if a.origem in ("planilha", "base") and not pagos and d.replace(day=1) < corte:
             continue  # antes do sistema, sem as marcas PG: o que valia está na planilha
         out[n] = (d, "pendente")  # parcela sem PG no resumo do consórcio: em aberto
     return out
 
 
 _DUP = "Repetida na planilha: mesma parcela em aberto do consórcio"
+
+
+_VALOR_TXT = re.compile(r"(?<![\d/,.%])(\d{1,3}(?:\.\d{3})*(?:,\d{2})?)(?![\d/%,])")
+
+
+def _valor_escrito(c) -> Decimal | None:
+    """Valor fixo escrito na base junto do parceiro: 'NATHALIA 250,00', OBS '250', 'PASSAR 250,00 PARA O VINI'."""
+    for t in (norm(c.parceiro), norm(c.observacao)):
+        if not t or "/" in t or "%" in t:
+            continue  # '30/01' é data; '50%' é regra de %
+        m = _VALOR_TXT.search(t)
+        if m:
+            v = Decimal(m[1].replace(".", "").replace(",", "."))
+            if v >= 10:
+                return v
+    return None
+
+
+def _primeiro_nome(cliente: str | None) -> str | None:
+    """Como a conta cita a cota: 'MAYRON', 'ANA CAROLINA' (nome curto vai com o segundo)."""
+    ws = [w for w in norm(_cliente_limpo(cliente) or cliente or "").split() if w.isalpha()]
+    if not ws:
+        return None
+    return ws[0] if len(ws[0]) >= 4 or len(ws) == 1 else f"{ws[0]} {ws[1]}"
+
+
+def _derivar_acordos(db: Session, eid: int, cons) -> int:
+    """Consórcio da base com PARCEIRO preenchido vira acordo fixo sozinho (sem reimportar a planilha): grupo/cota e
+    cliente da base; valor = o que a planilha já repassava ao parceiro por aquele cliente, senão o que sobra das contas
+    pagas que citam a cota ('COTA MAYRON E ANA CAROLINA'), senão o valor escrito na base (indicação). Sem valor: fica
+    na % como antes."""
+    parceiros = db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid, Parceiro.ativo.is_(True))).all()
+    if not parceiros or not cons:
+        return 0
+    casar = Casador(parceiros)
+    produtoras = _indicacoes_das_produtoras(db, eid) | set(_produtoras(db, eid)[0])
+    acordos = db.scalars(select(AcordoParceiro).where(AcordoParceiro.entidade_id == eid)).all()
+    grupos: dict[tuple, dict] = {}
+    for gc, c in sorted(cons, key=lambda x: (x[1].data, x[1].id)):
+        if not c.parceiro or norm(c.parceiro) in produtoras:
+            continue
+        achou = casar(c.parceiro)
+        if not achou:
+            continue
+        p = achou[0]
+        g = grupos.setdefault((p.id, gc[1], gc[2]), {"p": p, "gc": gc, "cs": [], "texto": _texto_gc(c)})
+        g["cs"].append(c)
+    if not grupos:
+        return 0
+
+    def tem_acordo(pid, gc, k) -> bool:
+        for a in acordos:
+            if a.parceiro_id != pid:
+                continue
+            ga = _gc_acordo(a)
+            if ga and _gc_bate(ga, gc):
+                return True
+            # planilha/cadastro sem a cota (ou com uma que a base não tem): o nome do cliente identifica
+            if k and a.cliente and nomes_batem(k, _nome_chave(a.cliente)) and not (ga and any(_gc_bate(ga, x) for x, _c in cons)):
+                return True
+        return False
+
+    pend = []
+    for (pid, _g, _c), g in grupos.items():
+        g["cliente"] = _cliente_limpo(g["cs"][0].cliente)
+        g["k"] = _nome_chave(g["cliente"])
+        if not tem_acordo(pid, g["gc"], g["k"]):
+            pend.append(g)
+    if not pend:
+        return 0
+    # valor pelo que a planilha já lançava para o parceiro por esse cliente (o mais comum)
+    linhas = db.scalars(select(RepasseParceiro).where(
+        RepasseParceiro.entidade_id == eid, RepasseParceiro.origem.in_(("planilha", "manual")),
+        RepasseParceiro.comissao_id.is_(None), RepasseParceiro.valor > 0)).all()
+    for g in pend:
+        g["tipo"], g["meses"] = "mensal", None
+        g["valor"] = next((x for x in map(_valor_escrito, g["cs"]) if x), None)
+        if g["valor"]:
+            g["tipo"] = "indicacao"  # valor escrito na base junto do parceiro: indicação
+            continue
+        vs = Counter(r.valor for r in linhas if r.parceiro_id == g["p"].id and g["k"]
+                     and nomes_batem(g["k"], _nome_chave(r.cliente)))
+        g["valor"] = vs.most_common(1)[0][0] if vs else None
+    # conta paga que cita as cotas: 'PARCEIRO HUGO 5/12 E 3/12 COTA MAYRON E ANA CAROLINA' = 708,33
+    conhecidos: dict[int, list[tuple[str, Decimal]]] = defaultdict(list)
+    for a in acordos:
+        n = _primeiro_nome(a.cliente)
+        if n and a.valor:
+            conhecidos[a.parceiro_id].append((n, a.valor))
+    for g in pend:
+        n = _primeiro_nome(g["cliente"])
+        g["nome"] = n
+        if n and g["valor"]:
+            conhecidos[g["p"].id].append((n, g["valor"]))
+    faltam = [g for g in pend if not g["valor"] and g["nome"]]
+    mensais = [g for g in pend if g["tipo"] == "mensal" and g["nome"]]
+    if mensais:
+        cats = dict(db.execute(select(Categoria.id, Categoria.nome).where(Categoria.entidade_id == eid)).all())
+        cps = dict(db.execute(select(Contraparte.id, Contraparte.nome).where(Contraparte.entidade_id == eid)).all())
+        sugest: dict[int, Counter] = defaultdict(Counter)
+        for t in db.scalars(select(Titulo).options(selectinload(Titulo.baixas)).where(
+                Titulo.entidade_id == eid, Titulo.tipo == TipoTitulo.PAGAR, Titulo.descricao.ilike("%COTA%"))):
+            pg = _pagamento(t)
+            p = parceiro_da_conta(t, parceiros, cats, cps) if pg else None
+            if not p:
+                continue
+            antes, texto = norm(t.descricao).split("COTA", 1)
+            # '05/05 E 07/12 COTA JESLISSA E DANILO': cada N/M é da cota citada na mesma ordem (M = total de parcelas)
+            nomes = {n for n, _v in conhecidos[p.id]} | {g["nome"] for g in mensais if g["p"].id == p.id}
+            ordem = sorted((texto.find(n), n) for n in nomes if _tem_nome(texto, n))
+            pares = re.findall(r"(?<!\d)(\d{1,2})\s*/\s*(\d{1,2})(?!\d)", antes)
+            if ordem and len(pares) == len(ordem):
+                for (_pos, n), (_x, tot) in zip(ordem, pares):
+                    for g in mensais:
+                        if g["p"].id == p.id and g["nome"] == n and 0 < int(tot) <= 120:
+                            g["meses"] = max(g["meses"] or 0, int(tot))
+            citados = [g for g in faltam if g["p"].id == p.id and _tem_nome(texto, g["nome"])]
+            if len(citados) != 1:
+                continue
+            outros = {n: v for n, v in conhecidos[p.id] if _tem_nome(texto, n) and n != citados[0]["nome"]}
+            resto = pg[0] - sum(outros.values(), Decimal("0"))
+            if resto > TOL:
+                sugest[id(citados[0])][resto.quantize(Decimal("0.01"))] += 1
+        for g in faltam:
+            if sugest.get(id(g)):
+                g["valor"] = sugest[id(g)].most_common(1)[0][0]
+    novos = 0
+    for g in pend:
+        if not g["valor"]:
+            continue  # sem como saber o valor: segue na % do parceiro
+        grupo, cota = (g["texto"] or f"{g['gc'][0]}{g['gc'][1]}/{g['gc'][2]}").split("/", 1)
+        db.add(AcordoParceiro(entidade_id=eid, parceiro_id=g["p"].id, tipo=g["tipo"], grupo=grupo, cota=cota,
+                              cliente=g["cliente"], valor=g["valor"], inicio=g["cs"][0].data, meses=g["meses"],
+                              condicao="apos_parcela" if g["tipo"] == "indicacao" else "por_parcela", parcela_n=1,
+                              pagos=[], origem="base", ativo=True,
+                              observacao="Criado da base (grupo/cota e parceiro da comissão)"))
+        novos += 1
+    db.flush()
+    return novos
 
 
 def sincronizar_acordos(db: Session, eid: int, hoje: date, inicio_reg: date) -> list[tuple[int, tuple]]:
@@ -417,6 +566,8 @@ def sincronizar_acordos(db: Session, eid: int, hoje: date, inicio_reg: date) -> 
         if r.acordo_id is None and r.situacao != "quitado" and not r.manual:
             db.delete(r)
     cons = _consorcios(db, eid)
+    if _derivar_acordos(db, eid, cons):
+        acordos = db.scalars(select(AcordoParceiro).where(AcordoParceiro.entidade_id == eid)).all()
     _cotas_da_base(db, eid, acordos, cons)
     if not acordos:
         db.flush()
@@ -428,6 +579,8 @@ def sincronizar_acordos(db: Session, eid: int, hoje: date, inicio_reg: date) -> 
                 db.delete(r)  # duplicado
                 continue
             por[r.acordo_id][r.seq] = r
+    pagos_pct = set(db.execute(select(RepasseParceiro.parceiro_id, RepasseParceiro.comissao_id).where(
+        RepasseParceiro.entidade_id == eid, RepasseParceiro.situacao == "quitado", RepasseParceiro.comissao_id.is_not(None))).all())
     soltos = None  # linhas da planilha/manuais do mesmo cliente no mês (adota em vez de duplicar)
     com_acordo = []
     for a in acordos:
@@ -444,6 +597,10 @@ def sincronizar_acordos(db: Session, eid: int, hoje: date, inicio_reg: date) -> 
         base = next(iter(parc.values()), None)
         cliente = a.cliente or (_cliente_limpo(base.cliente) if base else None)
         desejo = _desejados(a, parc, hoje, inicio_reg)
+        if a.tipo == "mensal":  # parcela já paga pela % (antes do acordo existir): não cobra de novo
+            desejo = {n: v for n, v in desejo.items() if not (parc.get(n) and (a.parceiro_id, parc[n].id) in pagos_pct)}
+        elif desejo and any((a.parceiro_id, c.id) in pagos_pct for c in parc.values()):
+            desejo = {}
         pagos_a = bool(a.pagos)
         if soltos is None:
             soltos = [x for x in db.scalars(select(RepasseParceiro).where(
@@ -477,6 +634,14 @@ def sincronizar_acordos(db: Session, eid: int, hoje: date, inicio_reg: date) -> 
                     r.acordo_id, r.seq = a.id, seq
                     meus[seq] = r
                     continue  # já lançado (planilha / à mão): vale como está
+            if not r and a.tipo == "indicacao" and k:  # indicação já lançada na planilha / à mão
+                r = next((x for x in soltos if x.parceiro_id == a.parceiro_id and x.valor == a.valor
+                          and nomes_batem(k, _nome_chave(x.cliente))), None)
+                if r:
+                    soltos.remove(r)
+                    r.acordo_id, r.seq = a.id, seq
+                    meus[seq] = r
+                    continue
             novo = not r
             if novo:
                 r = RepasseParceiro(entidade_id=eid, parceiro_id=a.parceiro_id, acordo_id=a.id, seq=seq, origem="acordo",

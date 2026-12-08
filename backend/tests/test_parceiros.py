@@ -445,3 +445,38 @@ def test_pagamento_fora_da_base_vira_avulso_pago(client, corretora):
     assert r.status_code == 201 and r.json()["situacao"] == "quitado"
     assert client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()["pagamentos"]["sobras"] == []
     assert client.post(f"/api/entidades/{eid}/parceiros/sobras/{t['id']}", json={}).status_code == 409
+
+
+def test_acordo_sai_da_base_sem_reimportar_planilha(client, corretora):
+    """Consórcio da base com PARCEIRO vira acordo: valor da planilha, ou o que sobra da conta que cita as cotas,
+    ou o valor escrito na base (indicação). A conta conjunta vincula sem reimportar a planilha."""
+    eid = corretora["id"]
+    hoje = RECENTE
+    nina = _parceiro(client, eid, nome="Nina Teste")
+    db = _db()
+    d0 = hoje - timedelta(days=20)
+    for i, (cli, par, obs) in enumerate((("I0777|211 - 4ª - ZULMIRA PEREIRA", "NINA TESTE", None),
+                                         ("AF406 -46 - 5º - BETO SILVA", "NINA TESTE", None),
+                                         ("I0778/90 - 1ª - CLARA DIAS", "NINA TESTE", "250"))):
+        db.add(Comissao(entidade_id=eid, data=d0, seguradora="PORTO", ramo="CONSÓRCIO", cliente=cli, bruta=Decimal("900"),
+                        imposto=Decimal("0"), liquida=Decimal("900"), origem="KETTE", parceiro=par, observacao=obs,
+                        hash=f"base-{i}"))
+    db.add(RepasseParceiro(entidade_id=eid, parceiro_id=nina, data=d0 - timedelta(days=40), cliente="ZULMIRA PEREIRA",
+                           tipo="comissao", origem="planilha", manual=True, valor=Decimal("300"), situacao="quitado",
+                           pago_em=d0 - timedelta(days=40)))
+    db.commit()
+    base = f"/api/entidades/{eid}/titulos"
+    t = client.post(base, json={"tipo": "pagar", "descricao": "PARCEIRA NINA TESTE 04/12 E 05/05 COTA ZULMIRA E BETO",
+                                "valor": "350", "vencimento": hoje.isoformat()}).json()[0]
+    client.post(f"{base}/{t['id']}/baixar", json={"data": hoje.isoformat(), "valor": "350"})
+    for _ in range(2):
+        r = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()
+    acs = sorted((a.grupo, a.cota, a.tipo, a.valor, a.meses, a.origem)
+                 for a in _db().scalars(select(AcordoParceiro).where(AcordoParceiro.parceiro_id == nina)))
+    assert acs == [("AF406", "46", "mensal", Decimal("50.00"), 5, "base"),
+                   ("I0777", "211", "mensal", Decimal("300.00"), 12, "base"),
+                   ("I0778", "90", "indicacao", Decimal("250.00"), None, "base")]
+    assert r["pagamentos"]["sobras"] == []
+    pagos = _db().scalars(select(RepasseParceiro).where(RepasseParceiro.titulo_id == t["id"])).all()
+    assert sum(x.valor for x in pagos) == Decimal("350")
+    assert len(_db().scalars(select(AcordoParceiro)).all()) == 3  # idempotente
