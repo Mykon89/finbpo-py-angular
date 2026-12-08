@@ -408,73 +408,6 @@ def _codigo_do_documento(db: Session, entidade_id: int, e: Extrato) -> str:
     return livre or e.codigo
 
 
-AJUSTE_DEMONSTRATIVO = "Demonstrativo mensal (sem segurado): completa o bruto e o ISS da nota fiscal"
-
-
-def _ajustar_demonstrativo(db: Session, ext: ExtratoComissao, e: Extrato) -> None:
-    """O demonstrativo do mês manda no total (bruto da nota fiscal e ISS). Os extratos com segurado (CSV) ficam como
-    estão; este extrato guarda só a diferença (ex.: MAG: taxa administrativa VGBL e o ISS que o CSV não traz).
-    O dinheiro já veio nos créditos dos outros extratos do mês: não espera crédito próprio no banco."""
-    ini = e.data.replace(day=1)
-    outros = db.scalars(select(ExtratoComissao).where(
-        ExtratoComissao.entidade_id == ext.entidade_id, ExtratoComissao.seguradora == e.seguradora,
-        ExtratoComissao.data >= ini, ExtratoComissao.data <= e.data, ExtratoComissao.id != ext.id)).all()
-    bruto = e.bruto - sum((x.bruto or Decimal("0") for x in outros), Decimal("0"))
-    iss = e.iss - sum((x.iss or Decimal("0") for x in outros), Decimal("0"))
-    ext.bruto, ext.iss, ext.liquido, ext.debitos = bruto, iss, bruto - iss, Decimal("0")
-    ext.recebido_valor, ext.recebido_em, ext.transacao_id = ext.liquido, e.data, None
-    c = db.scalar(select(Comissao).where(Comissao.extrato_id == ext.id).limit(1))
-    if not bruto and not iss:
-        if c:
-            db.delete(c)
-        return
-    iguais = [g.cliente for g in e.grupos if abs(g.bruta - bruto) <= Decimal("0.05")]
-    nome = iguais[0] if len(iguais) == 1 else "DIFERENÇA"
-    if c is None:
-        c = Comissao(entidade_id=ext.entidade_id, extrato_id=ext.id, seguradora=e.seguradora, origem="KETTE",
-                     hash=chave_comissao(ext.codigo, "DEMONSTRATIVO"))
-        db.add(c)
-    c.data, c.ramo, c.cliente = e.data, "VIDA", f"{nome} (DEMONSTRATIVO {e.data:%m/%Y})"[:200]
-    c.bruta, c.imposto, c.liquida, c.observacao = bruto, iss, bruto - iss, AJUSTE_DEMONSTRATIVO
-
-
-def _gravar_demonstrativo(db: Session, entidade_id: int, e: Extrato, arquivo: str, guardado) -> ResultadoExtrato:
-    r = ResultadoExtrato(arquivo, e.codigo, e.seguradora, e.data.isoformat(), e.bruto, e.iss, e.liquido, e.linhas,
-                         divergencias=list(e.divergencias), avisos=list(e.avisos), descricao=e.documento)
-    ext = db.scalar(select(ExtratoComissao).where(ExtratoComissao.entidade_id == entidade_id, ExtratoComissao.codigo == e.codigo))
-    r.ja_importado = ext is not None
-    if ext is None:
-        ext = ExtratoComissao(entidade_id=entidade_id, codigo=e.codigo, seguradora=e.seguradora, data=e.data)
-        db.add(ext)
-    ext.data, ext.documento, ext.arquivo = e.data, e.documento[:160], arquivo[:255]
-    if guardado:
-        ext.conteudo = guardado  # relido em ajustar_demonstrativos quando chegam/mudam os extratos do mês
-    db.flush()
-    _ajustar_demonstrativo(db, ext, e)
-    db.flush()
-    r.gravadas = 1 if ext.bruto or ext.iss else 0
-    r.resumo = (f"demonstrativo do mês: bruto {e.bruto:,.2f}, ISS {e.iss:,.2f}; diferença para os extratos do mês "
-                f"bruto {ext.bruto:,.2f}, ISS {ext.iss:,.2f}")
-    return r
-
-
-def ajustar_demonstrativos(db: Session, entidade_id: int) -> None:
-    """Refaz a diferença dos demonstrativos mensais (extrato do mês importado depois, ISS acertado na conciliação)."""
-    from app.cripto import decifrar_texto
-    from app.services.extratos_seguradoras import ler_texto, texto_do_md
-
-    for ext in db.scalars(select(ExtratoComissao).where(ExtratoComissao.entidade_id == entidade_id,
-                                                        ExtratoComissao.codigo.like("%-NF-%"),
-                                                        ExtratoComissao.conteudo.is_not(None))):
-        try:
-            e = next((x for x in ler_texto(texto_do_md(decifrar_texto(ext.conteudo)), ext.arquivo or "")
-                      if x.resumo_mes and x.codigo == ext.codigo), None)
-        except Exception:  # noqa: BLE001 - arquivo antigo ilegível não pode travar a conciliação
-            continue
-        if e:
-            _ajustar_demonstrativo(db, ext, e)
-
-
 def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str, conteudo: bytes | str | None = None) -> list[ResultadoExtrato]:
     """`conteudo`: o arquivo (ou o texto já lido) — guardado como .md leve e cifrado, para reler e consultar depois."""
     from app.cripto import cifrar_texto
@@ -484,12 +417,11 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str,
     if conteudo:
         texto = conteudo if isinstance(conteudo, str) else texto_do_arquivo(conteudo)
         guardado = cifrar_texto(para_md(texto, arquivo, extratos))
-    saida = [_gravar_demonstrativo(db, entidade_id, e, arquivo, guardado) for e in extratos if e.resumo_mes]
-    extratos = [e for e in extratos if not e.resumo_mes]
     for e in extratos:
         e.codigo = _codigo_do_documento(db, entidade_id, e)
     vinc = Vinculos(db, entidade_id)
     fech = Fechamento(db, entidade_id)
+    saida = []
     novas: list = []
     pendentes_div: list = []
     # o que já existe vem primeiro: se a leitura antiga juntou pagamentos num extrato só (ex.: Azos do mês), ele é refeito

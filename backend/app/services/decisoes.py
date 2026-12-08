@@ -302,16 +302,6 @@ def _porto_a_pagar(db: Session, entidade_id: int) -> None:
 
 
 def conciliar_receber(db: Session, entidade_id: int) -> dict:
-    """Concilia e, no fim, refaz a diferença dos demonstrativos mensais (o ISS dos extratos do mês pode ter mudado)."""
-    from app.services.comissoes import ajustar_demonstrativos
-
-    r = _conciliar_receber(db, entidade_id)
-    ajustar_demonstrativos(db, entidade_id)
-    db.commit()
-    return r
-
-
-def _conciliar_receber(db: Session, entidade_id: int) -> dict:
     """Casa créditos do banco com extratos de comissão (1 crédito = 1 extrato, ou soma de até 4 extratos),
     com tolerância de R$ 0,05. Pagador desconhecido ou crédito sem extrato vira pergunta."""
     from app.services.fechamento import norm_seguradora
