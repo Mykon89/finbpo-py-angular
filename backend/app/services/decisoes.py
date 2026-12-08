@@ -290,12 +290,24 @@ def _limpar_perguntas_pagador(db: Session, entidade_id: int) -> None:
             p.status, p.resolvida_em, p.resposta = "resolvida", datetime.now(UTC), {"automatico": f"seg:{seg}"}
 
 
+def _porto_a_pagar(db: Session, entidade_id: int) -> None:
+    """Versão anterior guardava no líquido da Porto o valor antes dos débitos PORTOSEG (ex.: 2.524,65 − 722,50):
+    o banco recebe o "A pagar" (1.802,15). Acerta os extratos ainda sem crédito ligado."""
+    for e in db.scalars(select(ExtratoComissao).where(
+            ExtratoComissao.entidade_id == entidade_id, ExtratoComissao.seguradora == "PORTO",
+            ExtratoComissao.transacao_id.is_(None), ExtratoComissao.debitos < 0,
+            ExtratoComissao.arquivo.is_distinct_from("planilha"))):
+        if e.liquido == e.bruto - (e.iss or 0):
+            e.liquido += e.debitos
+
+
 def conciliar_receber(db: Session, entidade_id: int) -> dict:
     """Casa créditos do banco com extratos de comissão (1 crédito = 1 extrato, ou soma de até 4 extratos),
     com tolerância de R$ 0,05. Pagador desconhecido ou crédito sem extrato vira pergunta."""
     from app.services.fechamento import norm_seguradora
 
     _limpar_perguntas_pagador(db, entidade_id)
+    _porto_a_pagar(db, entidade_id)
     ent = db.get(Entidade, entidade_id)
     # livres: ainda não recebidos, ou marcados como recebidos só pela planilha (sem crédito do banco ligado)
     abertos = db.scalars(select(ExtratoComissao).where(

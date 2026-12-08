@@ -39,7 +39,7 @@ def _linha_bradesco(fatura, apolice, nome, parcela, valor):
 def test_porto_html_cp1252():
     [e] = ler(PORTO.encode("cp1252"), "PORTO.do")
     assert (e.codigo, e.documento, e.bruto, e.iss, e.liquido, e.debitos) == (
-        "PORTO-123", "PORTO GERAIS · 17/11/2026 · ordem 123", Decimal("70.00"), Decimal("2.78"), Decimal("67.22"), Decimal("-30.00")
+        "PORTO-123", "PORTO GERAIS · 17/11/2026 · ordem 123", Decimal("70.00"), Decimal("2.78"), Decimal("37.22"), Decimal("-30.00")
     )
     assert not e.divergencias
     g = {x.cliente: x for x in e.grupos}

@@ -404,3 +404,30 @@ def test_extrato_pago_em_dois_creditos_e_recebido_so_pela_planilha(client, corre
     assert e.transacao_id is not None and e.recebido_valor == Decimal("853.18")
     assert all(t.conciliada for t in db.scalars(select(Transacao)))
     assert not db.scalar(select(Pendencia).where(Pendencia.tipo == "credito_sem_extrato", Pendencia.status == "aberta"))
+
+
+def test_porto_com_debito_portoseg_concilia_pelo_a_pagar(client, corretora):
+    """Extrato da Porto importado pela versão anterior com o líquido antes do débito PORTOSEG: o banco recebe o
+    "A pagar" (líquido − débito) e concilia."""
+    import hashlib
+    from datetime import date
+    from decimal import Decimal
+
+    from app.models import ContaFinanceira, ExtratoComissao, OrigemTransacao, TipoConta, Transacao
+    from app.services import decisoes
+
+    eid = corretora["id"]
+    db = _db()
+    conta = ContaFinanceira(entidade_id=eid, tipo=TipoConta.CORRENTE, nome="Banco")
+    db.add(conta)
+    db.flush()
+    ext = ExtratoComissao(entidade_id=eid, codigo="PORTO-1", seguradora="PORTO", data=date(2026, 12, 3), bruto=Decimal("2524.65"),
+                          iss=Decimal("0"), liquido=Decimal("2524.65"), debitos=Decimal("-722.50"), arquivo="PORTO.do")
+    db.add(ext)
+    db.add(Transacao(conta_id=conta.id, data=date(2026, 12, 3), valor=Decimal("1802.15"), origem=OrigemTransacao.OFX,
+                     descricao="Pix recebido Porto Seguro Seguro", contraparte_nome="Porto Seguro Seguro Saude S a",
+                     hash=hashlib.sha256(b"porto-deb").hexdigest()))
+    db.commit()
+    assert decisoes.conciliar_receber(db, eid)["conciliados"] == 1
+    db.refresh(ext)
+    assert (ext.liquido, ext.recebido_valor) == (Decimal("1802.15"), Decimal("1802.15"))

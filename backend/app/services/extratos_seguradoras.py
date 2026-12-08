@@ -194,7 +194,7 @@ def ler_porto(texto: str) -> list[Extrato]:
         documento=f"{rotulo_porto} · {(_dmy(dt.group(1)) if dt else date.today()):%d/%m/%Y} · ordem {ordem}",
         bruto=bruto,
         iss=(v[1] + v[2] + v[3]) if v else Z,
-        liquido=v[4] if v else bruto,
+        liquido=v[6] if v else bruto,  # "A pagar": o que cai no banco (líquido já com os débitos PORTOSEG)
         debitos=v[5] if v else Z,
         grupos=list(grupos.values()),
         linhas=qtd,
