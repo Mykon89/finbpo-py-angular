@@ -391,3 +391,23 @@ def test_pagamento_conjunto_de_duas_cotas(client, corretora):
     baixa = client.get(f"{base}/{t['id']}").json()["baixas"][0]["id"]
     client.delete(f"{base}/{t['id']}/baixas/{baixa}")
     assert _db().scalars(select(RepasseParceiro)).all() == []
+
+
+def test_parcela_em_aberto_repetida_na_planilha_conta_uma_vez(client, corretora):
+    eid = corretora["id"]
+    nina = _parceiro(client, eid, nome="Nina Teste")
+    db = _db()
+    for n, d in ((1, date(2026, 9, 10)), (2, date(2026, 10, 10))):
+        _cota(db, eid, n, d, parceiro=None)  # comissões recebidas: 1ª e 2ª (3ª ainda não)
+    db = _db()
+    db.add(AcordoParceiro(entidade_id=eid, parceiro_id=nina, tipo="mensal", grupo="I0999", cota="136", cliente="CLIENTE COTA",
+                          valor=Decimal("85"), inicio=date(2026, 9, 1), meses=3, condicao="calendario", parcela_n=1,
+                          pagos=[1], origem="planilha", ativo=True))
+    for d in (date(2026, 10, 1), date(2026, 11, 1)):  # a 2ª em aberto aparece nas tabelas de outubro e novembro
+        db.add(RepasseParceiro(entidade_id=eid, parceiro_id=nina, data=d, cliente="CLIENTE COTA", tipo="comissao", ramo="CONSÓRCIO",
+                               origem="planilha", manual=True, valor=Decimal("85"), situacao="pendente"))
+    db.commit()
+    for _ in range(2):
+        client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+        p = next(x for x in client.get(f"/api/entidades/{eid}/parceiros").json()["parceiros"] if x["id"] == nina)
+        assert p["a_pagar"] == 85

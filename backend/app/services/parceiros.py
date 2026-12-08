@@ -386,7 +386,8 @@ def _desejados(a: AcordoParceiro, parc: dict, hoje: date, inicio_reg: date) -> d
             return {0: (due, "pendente")}
         return {0: (due or a.inicio, "aguardando")}
     itens: dict[int, date] = {}
-    if a.condicao == "por_parcela":
+    if a.condicao == "por_parcela" or a.origem == "planilha" and pagos and parc:
+        # planilha com a base do grupo/cota: parcela em aberto só depois que a comissão dela foi recebida
         itens = {n: c.data for n, c in parc.items() if n >= 1}
     else:
         k = 1
@@ -402,6 +403,9 @@ def _desejados(a: AcordoParceiro, parc: dict, hoje: date, inicio_reg: date) -> d
             continue  # antes do sistema, sem as marcas PG: o que valia está na planilha
         out[n] = (d, "pendente")  # parcela sem PG no resumo do consórcio: em aberto
     return out
+
+
+_DUP = "Repetida na planilha: mesma parcela em aberto do consórcio"
 
 
 def sincronizar_acordos(db: Session, eid: int, hoje: date, inicio_reg: date) -> list[tuple[int, tuple]]:
@@ -440,16 +444,34 @@ def sincronizar_acordos(db: Session, eid: int, hoje: date, inicio_reg: date) -> 
         base = next(iter(parc.values()), None)
         cliente = a.cliente or (_cliente_limpo(base.cliente) if base else None)
         desejo = _desejados(a, parc, hoje, inicio_reg)
-        for seq, (d, sit) in desejo.items():
+        pagos_a = bool(a.pagos)
+        if soltos is None:
+            soltos = [x for x in db.scalars(select(RepasseParceiro).where(
+                RepasseParceiro.entidade_id == eid, RepasseParceiro.acordo_id.is_(None),
+                RepasseParceiro.origem.in_(("planilha", "manual")), RepasseParceiro.comissao_id.is_(None)))]
+        k = _nome_chave(cliente)
+        if pagos_a and k:
+            # resumo com PG: as linhas da tabela mensal se redistribuem a cada vez (idempotente)
+            for seq, r in list(meus.items()):
+                if r.origem != "acordo" and r.situacao in ("quitado", "pendente", "sem_repasse"):
+                    r.acordo_id, r.seq = None, None
+                    meus.pop(seq)
+                    soltos.append(r)
+            meus_soltos = [x for x in soltos if x.parceiro_id == a.parceiro_id and nomes_batem(k, _nome_chave(x.cliente))]
+            for x in meus_soltos:
+                if x.situacao == "sem_repasse" and x.observacao == _DUP:
+                    x.situacao, x.observacao = "pendente", None
+            abertos = sorted((x for x in meus_soltos if x.situacao == "pendente" and x.origem == "planilha"),
+                             key=lambda x: (x.data, x.id))
+        for seq, (d, sit) in sorted(desejo.items()):
             r = meus.get(seq)
-            if not r and a.tipo == "mensal" and cliente:
-                if soltos is None:
-                    soltos = [x for x in db.scalars(select(RepasseParceiro).where(
-                        RepasseParceiro.entidade_id == eid, RepasseParceiro.acordo_id.is_(None),
-                        RepasseParceiro.origem.in_(("planilha", "manual")), RepasseParceiro.comissao_id.is_(None)))]
-                k = _nome_chave(cliente)
-                r = next((x for x in soltos if x.parceiro_id == a.parceiro_id and (x.data.year, x.data.month) == (d.year, d.month)
-                          and nomes_batem(k, _nome_chave(x.cliente))), None)
+            if not r and a.tipo == "mensal" and k:
+                if pagos_a:
+                    # parcela em aberto = linha pendente da planilha do cliente (a mesma parcela se repete mês a mês)
+                    r = abertos.pop(0) if abertos else None
+                else:
+                    r = next((x for x in soltos if x.parceiro_id == a.parceiro_id and (x.data.year, x.data.month) == (d.year, d.month)
+                              and nomes_batem(k, _nome_chave(x.cliente))), None)
                 if r:
                     soltos.remove(r)
                     r.acordo_id, r.seq = a.id, seq
@@ -474,6 +496,9 @@ def sincronizar_acordos(db: Session, eid: int, hoje: date, inicio_reg: date) -> 
             r.observacao = a.observacao
             if r.situacao != "sem_repasse":
                 r.situacao = sit
+        if pagos_a and k:
+            for x in abertos:  # pendente repetida no mês seguinte para a mesma parcela: não soma de novo
+                x.situacao, x.observacao = "sem_repasse", _DUP
         for seq, r in list(meus.items()):
             if seq not in desejo and r.situacao != "quitado" and not r.manual:
                 db.delete(r) if r.origem == "acordo" else setattr(r, "acordo_id", None)
