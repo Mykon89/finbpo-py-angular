@@ -411,3 +411,23 @@ def test_parcela_em_aberto_repetida_na_planilha_conta_uma_vez(client, corretora)
         client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
         p = next(x for x in client.get(f"/api/entidades/{eid}/parceiros").json()["parceiros"] if x["id"] == nina)
         assert p["a_pagar"] == 85
+
+
+def test_conta_do_parceiro_na_categoria_das_produtoras_abate(client, corretora):
+    from app.models import Categoria, GrupoDRE, PlanoComissao
+
+    eid = corretora["id"]
+    db = _db()
+    _com(db, eid, "CLIENTE UM", "100.00", "BETO FICTICIO", data=RECENTE - timedelta(days=5))
+    cat = Categoria(entidade_id=eid, nome="Comissões de Vendedores", grupo_dre=GrupoDRE.CUSTOS)
+    db.add(cat)
+    db.flush()
+    db.add(PlanoComissao(entidade_id=eid, produtor="FABIANA", nome="FULANA PRODUTORA", categoria_id=cat.id, niveis=[], regras={},
+                         aliases_indicacao=[], excluir_ramos=[]))
+    db.commit()
+    _parceiro(client, eid, nome="Beto Ficticio", pct=0.5)
+    base = f"/api/entidades/{eid}/titulos"
+    t = client.post(base, json={"tipo": "pagar", "descricao": "PARCEIRO BETO FICTICIO", "valor": "50", "categoria_id": cat.id,
+                                "vencimento": RECENTE.isoformat()}).json()[0]
+    client.post(f"{base}/{t['id']}/baixar", json={"data": RECENTE.isoformat(), "valor": "50"})
+    assert _db().scalars(select(RepasseParceiro)).one().situacao == "quitado"

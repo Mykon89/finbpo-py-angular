@@ -549,6 +549,25 @@ _NAO_REPASSE = re.compile(r"REEMBOLS|\bUBER\b|SALARI|ADIANTAMENT|COMBUSTIV|GASOL
 TOL = Decimal("0.05")
 
 
+def _quitados_do_pagamento(livres: list, d: date, resta: Decimal) -> list:
+    """Quitados (planilha / à mão) que formam este pagamento: os do mesmo dia; senão, dias próximos (até 7) somados
+    do mais perto para o mais longe, parando quando fecha o valor."""
+    por_dia: dict[date, list] = defaultdict(list)
+    for r in livres:
+        if r.situacao == "quitado" and r.pago_em and abs((r.pago_em - d).days) <= 7:
+            por_dia[r.pago_em].append(r)
+    dias = sorted(por_dia, key=lambda x: (abs((x - d).days), x))
+    for x in dias:  # um dia só
+        if abs(sum(r.valor for r in por_dia[x]) - resta) <= Decimal("1"):
+            return por_dia[x]
+    acum: list = []
+    for x in dias:
+        acum += por_dia[x]
+        if abs(sum(r.valor for r in acum) - resta) <= Decimal("1"):
+            return acum
+    return []
+
+
 def _pagamento(t: Titulo) -> tuple[Decimal, date] | None:
     """Quanto da conta já saiu e quando (última baixa; conta marcada paga sem baixa: vencimento)."""
     if t.status == StatusTitulo.CANCELADO:
@@ -593,7 +612,8 @@ def _produtoras(db, eid: int) -> tuple[list[str], set[int], set[int]]:
 
 def _conta_da_produtora(t: Titulo, texto: str, prod: tuple) -> bool:
     nomes, cps, cats = prod
-    return t.contraparte_id in cps or t.categoria_id in cats or any(_tem_nome(texto, n) for n in nomes)
+    # a categoria (Comissões de Vendedores) é a mesma dos parceiros: só contraparte ou nome identificam a produtora
+    return t.contraparte_id in cps or any(_tem_nome(texto, n) for n in nomes)
 
 
 def _abater_acordos(db, t: Titulo, d: date, p: Parceiro, resta: Decimal, acordos: list, rs: list, usado) -> int:
@@ -706,8 +726,8 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
             continue
         livres = [r for r in por_parc[p.id] if not r.titulo_id and r.situacao != "sem_repasse"]
         # 1) já quitados por volta da data do pagamento (histórico da planilha, marcados à mão)
-        perto = [r for r in livres if r.situacao == "quitado" and r.pago_em and abs((r.pago_em - d).days) <= 7]
-        if perto and abs(sum(r.valor for r in perto) - resta) <= Decimal("1"):
+        perto = _quitados_do_pagamento(livres, d, resta)
+        if perto:
             for r in perto:
                 r.titulo_id = t.id
             usado[t.id] += sum(r.valor for r in perto)
