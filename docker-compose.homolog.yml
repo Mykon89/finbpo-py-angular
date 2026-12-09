@@ -1,0 +1,41 @@
+# Homologação: cópia do sistema para testar uma versão nova antes de ela ir para o sistema principal.
+# Sobe com scripts/homologar.ps1 (não rode à mão): banco próprio (cópia do principal), portas 8081 (telas) e 8001 (API),
+# e nada automático (e-mails, bancos, pasta monitorada), para nada sair em dobro.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: finbpo
+      POSTGRES_PASSWORD: finbpo
+      POSTGRES_DB: finbpo
+    volumes:
+      - pgdata_homolog:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U finbpo"]
+      interval: 5s
+      retries: 10
+
+  backend:
+    build: ./backend
+    env_file: .env  # o MESMO .env do principal (SECRET_KEY/DADOS_CHAVE: senão os dados cifrados não abrem)
+    environment:
+      DATABASE_URL: postgresql+psycopg://finbpo:finbpo@db:5432/finbpo
+      SECRET_KEY: ${SECRET_KEY:?defina SECRET_KEY no arquivo .env}
+      CORS_ORIGINS: '["http://localhost:8081"]'
+      TAREFAS_AUTOMATICAS: "false"
+      EXTRATOS_PASTA: ""
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8001:8000"
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      - backend
+    ports:
+      - "8081:80"
+
+volumes:
+  pgdata_homolog:
