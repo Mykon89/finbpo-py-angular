@@ -10,6 +10,7 @@ import {
   Aprendido,
   Area,
   EventoAuditoria,
+  Integridade,
   GrupoAcesso,
   Pendencia,
   ResumoPendencias,
@@ -525,6 +526,12 @@ export class Api {
   dre(eid: number, ano: number, mes: number) {
     return this.http.get<DRE>(`${this.e(eid)}/relatorios/dre`, { params: params({ ano, mes }) });
   }
+  integridade(eid: number, desde?: string) {
+    return this.http.get<Integridade>(`${this.e(eid)}/relatorios/integridade`, {
+      params: params({ desde }),
+    });
+  }
+
   aging(eid: number, tipo: TipoTitulo, data_base?: string) {
     return this.http.get<Aging>(`${this.e(eid)}/relatorios/aging`, {
       params: params({ tipo, data_base }),

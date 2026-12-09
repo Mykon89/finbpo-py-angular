@@ -1,10 +1,11 @@
 from datetime import date
 from decimal import Decimal
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
+from app.acesso import somente_admin
 from app.deps import DB, EntidadeDep
 from app.models import StatusTitulo, TipoTitulo, Titulo
 from app.schemas import DRE, Aging, AgingFaixa
@@ -19,6 +20,18 @@ FAIXAS = [
     ("Vencido 61-90 dias", 61, 90),
     ("Vencido +90 dias", 91, None),
 ]
+
+
+@router.get("/integridade", dependencies=[Depends(somente_admin)])  # cruza todas as áreas: só admin
+def integridade(entidade: EntidadeDep, db: DB, desde: date | None = None):
+    """Verificação dos dados (só lê). `resumo` traz só contagens, sem nomes: pode ir para o suporte."""
+    from app.services import integridade as integ
+
+    vs = integ.verificar(db, entidade.id, desde)
+    db.rollback()  # garantia: a verificação nunca grava
+    return {"resumo": integ.resumo(vs), "verificacoes": [
+        {"codigo": v.codigo, "titulo": v.titulo, "gravidade": v.gravidade, "como_corrigir": v.como_corrigir,
+         "total": v.total, "valor": str(v.valor), "itens": v.itens} for v in vs]}
 
 
 @router.get("/dre", response_model=DRE)

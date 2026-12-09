@@ -788,3 +788,18 @@ export interface DocumentoEnviado {
   mensagem: string;
   titulo_id: number | null;
 }
+
+export interface VerificacaoDados {
+  codigo: string;
+  titulo: string;
+  gravidade: 'erro' | 'conferir';
+  como_corrigir: string;
+  total: number;
+  valor: string;
+  itens: Record<string, string | number | null>[];
+}
+
+export interface Integridade {
+  resumo: { codigo: string; gravidade: string; total: number; valor: string }[];
+  verificacoes: VerificacaoDados[];
+}

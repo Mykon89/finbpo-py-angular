@@ -1,0 +1,256 @@
+"""Verificação dos dados: confere o que o sistema gravou contra as regras que precisam valer sempre (banco x contas,
+contas x baixas, comissões x créditos, parceiros x contas pagas). Só lê: não muda nada.
+
+Cada verificação devolve o que está errado ou precisa de conferência, com o caminho para corrigir na tela.
+`resumo()` devolve só contagens e totais (sem nomes, sem descrições) para mandar a quem dá suporte."""
+
+import re
+import unicodedata
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+
+from app.models import (
+    Baixa,
+    Comissao,
+    ContaFinanceira,
+    ExtratoComissao,
+    Pendencia,
+    RepasseParceiro,
+    StatusTitulo,
+    TipoTitulo,
+    Titulo,
+    Transacao,
+)
+
+TOL = Decimal("0.05")
+LIMITE = 300  # itens mostrados por verificação (o total é contado inteiro)
+
+
+@dataclass
+class Verificacao:
+    codigo: str
+    titulo: str
+    gravidade: str  # erro (dado errado) / conferir (provável erro, precisa de olho humano)
+    como_corrigir: str
+    itens: list[dict] = field(default_factory=list)
+    total: int = 0
+    valor: Decimal = Decimal("0")
+
+    def add(self, item: dict, valor: Decimal | None = None) -> None:
+        self.total += 1
+        if valor is not None:
+            self.valor += abs(valor)
+        if len(self.itens) < LIMITE:
+            self.itens.append(item)
+
+
+def _norm(t: str | None) -> str:
+    t = unicodedata.normalize("NFD", (t or "").upper())
+    t = "".join(c for c in t if unicodedata.category(c) != "Mn")
+    return " ".join(re.sub(r"[^A-Z0-9 ]", " ", t).split())
+
+
+def _desc_base(t: str | None) -> str:
+    """Descrição sem mês/ano/parcela: "ALUGUEL 11/2026" e "ALUGUEL 12/2026" são a mesma conta."""
+    t = re.sub(r"\b(JAN|FEV|MAR|ABR|MAI|JUN|JUL|AGO|SET|OUT|NOV|DEZ)[A-Z]*\b", " ", _norm(t))
+    return " ".join(re.sub(r"\d+", " ", t).split())
+
+
+def _tr(t: Transacao) -> dict:
+    return {"transacao_id": t.id, "data": t.data.isoformat(), "valor": str(t.valor),
+            "descricao": " ".join(x for x in (t.descricao, t.complemento) if x)[:140], "favorecido": t.contraparte_nome}
+
+
+def _tit(t: Titulo) -> dict:
+    return {"titulo_id": t.id, "tipo": t.tipo.value, "descricao": t.descricao, "vencimento": t.vencimento.isoformat(),
+            "valor": str(t.valor), "status": t.status.value}
+
+
+def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | None = None) -> list[Verificacao]:
+    hoje = hoje or date.today()
+    desde = desde or (hoje.replace(day=1) - timedelta(days=62)).replace(day=1)  # padrão: 3 meses
+    vs: list[Verificacao] = []
+
+    contas = {c.id: c for c in db.scalars(select(ContaFinanceira).where(ContaFinanceira.entidade_id == eid))}
+    trs = db.scalars(select(Transacao).where(Transacao.conta_id.in_(contas), Transacao.data >= desde)
+                     .order_by(Transacao.data)).all() if contas else []
+    ids_tr = [t.id for t in trs]
+    baixas_tr: dict[int, list[Baixa]] = defaultdict(list)
+    exts_tr: dict[int, list[ExtratoComissao]] = defaultdict(list)
+    for i in range(0, len(ids_tr), 1000):
+        lote = ids_tr[i:i + 1000]
+        for b in db.scalars(select(Baixa).options(selectinload(Baixa.titulo)).where(Baixa.transacao_id.in_(lote))):
+            baixas_tr[b.transacao_id].append(b)
+        for e in db.scalars(select(ExtratoComissao).where(ExtratoComissao.transacao_id.in_(lote))):
+            exts_tr[e.transacao_id].append(e)
+
+    # ---------------------------------------------------------------- banco
+    tits = db.scalars(select(Titulo).options(selectinload(Titulo.baixas)).where(
+        Titulo.entidade_id == eid, Titulo.status != StatusTitulo.CANCELADO)).all()
+    abertas: dict[tuple, list[Titulo]] = defaultdict(list)  # (tipo, saldo) -> contas em aberto: "possível par"
+    for t in tits:
+        if t.status in (StatusTitulo.ABERTO, StatusTitulo.PARCIAL):
+            abertas[(t.tipo, t.saldo)].append(t)
+
+    from app.services.decisoes import vinculos_recusados
+
+    recusados = vinculos_recusados(db, eid)  # o usuário já disse que não é par
+
+    def _par(tr: Transacao) -> str | None:
+        tipo = TipoTitulo.PAGAR if tr.valor < 0 else TipoTitulo.RECEBER
+        c = [t for t in abertas.get((tipo, abs(tr.valor)), [])
+             if abs((t.vencimento - tr.data).days) <= 10 and f"{tr.id}:tit:{t.id}" not in recusados]
+        return f"{c[0].descricao} (venc. {c[0].vencimento:%d/%m})" if c else None
+
+    pend = Verificacao("banco_sem_vinculo", "Lançamentos do banco sem conta nem extrato ligado", "conferir",
+                       "Banco → Conciliação: ligue cada lançamento à conta/extrato certo (ou diga o que é na Central "
+                       "de decisões). Transferência entre contas próprias também aparece aqui.")
+    sem = Verificacao("conciliado_sem_vinculo", "Lançamentos marcados como conciliados, mas sem nada ligado", "conferir",
+                      "Normal só para o que foi marcado como 'não é de conta/extrato'. Os demais: Banco → Lançamentos, "
+                      "confira e ligue à conta certa.")
+    soma = Verificacao("soma_vinculos", "Valor do lançamento diferente da soma do que ele quitou", "erro",
+                       "Banco → Lançamentos → Desvincular e ligar de novo às contas/extratos certos.")
+    sinal = Verificacao("sinal_trocado", "Saída do banco ligada a conta a receber (ou entrada ligada a conta a pagar)",
+                        "erro", "Banco → Lançamentos → Desvincular.")
+    for t in trs:
+        bs, es = baixas_tr.get(t.id, []), exts_tr.get(t.id, [])
+        if not bs and not es:
+            (sem if t.conciliada else pend).add({**_tr(t), "possivel_conta": _par(t)}, t.valor)
+            continue
+        ligado = sum((b.valor for b in bs), Decimal("0")) + sum(
+            (e.recebido_valor if e.recebido_valor is not None else e.liquido for e in es), Decimal("0"))
+        if abs(ligado - abs(t.valor)) > TOL:
+            soma.add({**_tr(t), "ligado": str(ligado), "diferenca": str(abs(t.valor) - ligado)}, abs(t.valor) - ligado)
+        for b in bs:
+            if (t.valor < 0) != (b.titulo.tipo == TipoTitulo.PAGAR):
+                sinal.add({**_tr(t), "conta": b.titulo.descricao, "titulo_id": b.titulo_id}, t.valor)
+        if es and t.valor < 0:
+            sinal.add({**_tr(t), "conta": ", ".join(e.codigo for e in es)}, t.valor)
+    dup = Verificacao("banco_duplicado", "Lançamentos do banco repetidos (mesma conta, dia, valor e descrição)", "conferir",
+                      "Extrato importado duas vezes por arquivos diferentes (OFX e PDF, por exemplo). Confira no banco "
+                      "se houve mesmo dois lançamentos; se não, apague o repetido.")
+    grupos: dict[tuple, list[Transacao]] = defaultdict(list)
+    for t in trs:
+        grupos[(t.conta_id, t.data, t.valor, _norm(t.descricao))].append(t)
+    for g in grupos.values():
+        if len(g) > 1:
+            for t in g[1:]:
+                dup.add({**_tr(t), "igual_a": g[0].id}, t.valor)
+    vs += [pend, sem, soma, sinal, dup]
+
+    # ---------------------------------------------------------------- contas a pagar / receber
+    status = Verificacao("status_errado", "Situação da conta não bate com as baixas (paga com saldo, aberta já quitada, "
+                         "baixas maiores que o valor)", "erro",
+                         "Contas a pagar/receber: abra a conta e desfaça a baixa errada (ou baixe o que falta).")
+    manual = Verificacao("baixa_sem_banco", "Contas pagas/recebidas desde o início do período sem lançamento do banco",
+                         "conferir", "O extrato do banco já está no sistema: a baixa devia estar ligada ao lançamento. "
+                         "Desfaça a baixa e concilie pelo banco (ou ligue em Banco → Conciliação).")
+    antes = Verificacao("baixa_antecipada", "Contas quitadas por lançamento mais de 5 dias antes do vencimento", "conferir",
+                        "Contas a pagar → Revisar baixas automáticas → Desfazer, se o lançamento não for desta conta.")
+    atras = Verificacao("vencida_aberta", "Contas vencidas no período ainda em aberto", "conferir",
+                        "Se foi paga, ligue ao lançamento do banco (Banco → Conciliação); se não, está atrasada mesmo.")
+    for t in tits:
+        pago = sum((b.valor for b in t.baixas), Decimal("0"))
+        saldo = t.valor - (t.desconto or Decimal("0")) - pago
+        if (t.status == StatusTitulo.PAGO and saldo > TOL) or (t.status == StatusTitulo.ABERTO and t.baixas) \
+                or (t.status == StatusTitulo.ABERTO and saldo <= TOL) or pago - t.valor > TOL:
+            status.add({**_tit(t), "baixado": str(pago), "saldo": str(saldo)}, saldo)
+        for b in t.baixas:
+            if b.data >= desde and not b.transacao_id:
+                manual.add({**_tit(t), "baixa_em": b.data.isoformat(), "valor_baixa": str(b.valor)}, b.valor)
+            elif b.transacao_id and (b.data - t.vencimento).days < -5:
+                antes.add({**_tit(t), "pago_em": b.data.isoformat(), "dias": (b.data - t.vencimento).days,
+                           "transacao_id": b.transacao_id}, b.valor)
+        if t.status in (StatusTitulo.ABERTO, StatusTitulo.PARCIAL) and desde <= t.vencimento < hoje:
+            atras.add(_tit(t), saldo)
+    dupt = Verificacao("conta_duplicada", "Contas repetidas (mesmo tipo, descrição, valor e mês de vencimento)", "conferir",
+                       "Contas a pagar/receber: cancele a repetida (lançada à mão e também gerada pela recorrência, "
+                       "ou importada duas vezes).")
+    gt: dict[tuple, list[Titulo]] = defaultdict(list)
+    for t in tits:
+        if t.vencimento >= desde - timedelta(days=60):
+            gt[(t.tipo, _desc_base(t.descricao), t.valor, t.vencimento.year, t.vencimento.month, t.parcela)].append(t)
+    for g in gt.values():
+        if len(g) > 1 and len({_norm(x.descricao) for x in g}) == 1:
+            for t in g[1:]:
+                dupt.add({**_tit(t), "igual_a": g[0].id}, t.valor)
+    vs += [status, manual, antes, atras, dupt]
+
+    # ---------------------------------------------------------------- comissões
+    exts = db.scalars(select(ExtratoComissao).where(ExtratoComissao.entidade_id == eid, ExtratoComissao.data >= desde)).all()
+    ext_sem = Verificacao("extrato_sem_credito", "Extratos de comissão sem crédito do banco ligado", "conferir",
+                          "Banco → Conciliação: ligue o crédito da seguradora ao extrato (pode ter vindo somado a outro "
+                          "extrato ou com ISS descontado). Se ainda não caiu no banco, aguarde.")
+    ext_pl = Verificacao("extrato_so_planilha", "Extratos dados como recebidos só pela planilha, sem o crédito do banco",
+                         "conferir", "Banco → Conciliação: ligue o crédito; o extrato do banco desse período já está no sistema.")
+    ext_dif = Verificacao("extrato_valor", "Extrato com líquido diferente do crédito recebido", "conferir",
+                          "Normal quando o ISS só aparece no banco (o sistema acerta o ISS). Diferença grande: confira se "
+                          "o crédito é mesmo deste extrato.")
+    for e in exts:
+        if e.liquido <= 0 and (e.recebido_valor or 0) == 0:
+            continue
+        if e.transacao_id is None:
+            (ext_pl if e.recebido_valor is not None else ext_sem).add(
+                {"extrato_id": e.id, "codigo": e.codigo, "seguradora": e.seguradora, "data": e.data.isoformat(),
+                 "liquido": str(e.liquido)}, e.liquido)
+        elif e.recebido_valor is not None and abs(e.recebido_valor - e.liquido) > max(TOL, e.bruto * Decimal("0.02")):
+            ext_dif.add({"extrato_id": e.id, "codigo": e.codigo, "liquido": str(e.liquido),
+                         "recebido": str(e.recebido_valor)}, e.recebido_valor - e.liquido)
+    com = db.scalars(select(Comissao).where(Comissao.entidade_id == eid, Comissao.data >= desde)).all()
+    sv = Verificacao("comissao_sem_vinculo", "Comissões sem vínculo (produtora/parceiro/corretora) ou sem ramo", "conferir",
+                     "Central de decisões: responda as perguntas de vínculo e ramo.")
+    for c in com:
+        if not c.origem or c.ramo in (None, "?"):
+            sv.add({"comissao_id": c.id, "data": c.data.isoformat(), "seguradora": c.seguradora, "cliente": c.cliente,
+                    "bruta": str(c.bruta), "falta": "vínculo" if not c.origem else "ramo"}, c.bruta)
+    vs += [ext_sem, ext_pl, ext_dif, sv]
+
+    # ---------------------------------------------------------------- parceiros
+    rep = Verificacao("repasse_conta", "Repasses de parceiro dados como pagos por uma conta que não está paga", "erro",
+                      "Comissões dos parceiros → Atualizar da base (o vínculo é refeito).")
+    por_id = {t.id: t for t in tits}
+    for r in db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid,
+                                                      RepasseParceiro.titulo_id.is_not(None))):
+        t = por_id.get(r.titulo_id)
+        if not t or t.status not in (StatusTitulo.PAGO, StatusTitulo.PARCIAL):
+            rep.add({"repasse_id": r.id, "cliente": r.cliente, "valor": str(r.valor), "titulo_id": r.titulo_id}, r.valor)
+    sobras = Verificacao("parceiro_sem_repasse", "Contas pagas a parceiros sem repasse correspondente", "conferir",
+                         "Comissões dos parceiros → Pagamentos sem repasse: confira se falta comissão na base, se foi "
+                         "adiantamento ou se a conta é de outro parceiro.")
+    try:
+        from app.services import parceiros
+
+        sp = db.begin_nested()  # o abatimento grava; aqui só se quer saber o que sobra (desfeito no fim)
+        try:
+            res = parceiros.abater_pagamentos(db, eid)["sobras"]
+        finally:
+            sp.rollback()
+        for s in res:
+            d = s["data"]
+            if d >= desde - timedelta(days=60):
+                sobras.add({"titulo_id": s["titulo_id"], "parceiro": s["parceiro"], "descricao": s["descricao"],
+                            "data": d.isoformat(), "pago": s["pago"], "sem_repasse": s["sem_repasse"]},
+                           Decimal(str(s["sem_repasse"])))
+    except Exception as e:  # noqa: BLE001 - a verificação não pode cair por causa de uma parte; mas avisa
+        db.rollback()
+        sobras.gravidade = "erro"
+        sobras.add({"falha": f"Não foi possível conferir: {type(e).__name__}"})
+    vs += [rep, sobras]
+
+    # ---------------------------------------------------------------- Central de decisões
+    cen = Verificacao("central_aberta", "Perguntas abertas na Central de decisões", "conferir",
+                      "Central de decisões: responda (ou o sistema não consegue fechar sozinho).")
+    for p in db.scalars(select(Pendencia).where(Pendencia.entidade_id == eid, Pendencia.status == "aberta")):
+        cen.add({"pendencia_id": p.id, "tipo": p.tipo, "titulo": p.titulo})
+    vs.append(cen)
+    return vs
+
+
+def resumo(vs: list[Verificacao]) -> list[dict]:
+    """Só contagens e totais: pode ser copiado para o suporte sem expor nomes ou descrições."""
+    return [{"codigo": v.codigo, "gravidade": v.gravidade, "total": v.total, "valor": str(v.valor)} for v in vs]

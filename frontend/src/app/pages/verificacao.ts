@@ -1,0 +1,277 @@
+import { Component, computed, effect, inject, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { Api } from '../core/api';
+import { mensagemErro } from '../core/auth';
+import { EntidadeAtual } from '../core/entidade-atual';
+import { brl, dataBr } from '../core/formato';
+import { Integridade, VerificacaoDados } from '../core/models';
+
+const ROTULOS: Record<string, string> = {
+  data: 'Data',
+  valor: 'Valor',
+  descricao: 'Descrição',
+  favorecido: 'Favorecido',
+  possivel_conta: 'Possível conta',
+  ligado: 'Ligado',
+  diferenca: 'Diferença',
+  conta: 'Conta',
+  igual_a: 'Igual ao nº',
+  tipo: 'Tipo',
+  vencimento: 'Vencimento',
+  status: 'Situação',
+  baixado: 'Baixado',
+  saldo: 'Saldo',
+  baixa_em: 'Baixa em',
+  valor_baixa: 'Valor da baixa',
+  pago_em: 'Pago em',
+  dias: 'Dias',
+  codigo: 'Extrato',
+  seguradora: 'Seguradora',
+  liquido: 'Líquido',
+  recebido: 'Recebido',
+  cliente: 'Cliente',
+  bruta: 'Bruta',
+  falta: 'Falta',
+  parceiro: 'Parceiro',
+  pago: 'Pago',
+  sem_repasse: 'Sem repasse',
+  titulo: 'Pergunta',
+  falha: 'Falha',
+};
+const DINHEIRO = new Set([
+  'valor',
+  'ligado',
+  'diferenca',
+  'baixado',
+  'saldo',
+  'valor_baixa',
+  'liquido',
+  'recebido',
+  'bruta',
+  'pago',
+  'sem_repasse',
+]);
+const DATAS = new Set(['data', 'vencimento', 'baixa_em', 'pago_em']);
+const OCULTOS = new Set([
+  'transacao_id',
+  'titulo_id',
+  'extrato_id',
+  'comissao_id',
+  'pendencia_id',
+  'repasse_id',
+]);
+
+@Component({
+  selector: 'app-verificacao',
+  imports: [FormsModule],
+  template: `
+    <header class="cabecalho">
+      <h1>Verificação dos dados</h1>
+      <div class="filtros">
+        <label>
+          Desde
+          <input type="date" [ngModel]="desde()" (ngModelChange)="desde.set($event)" />
+        </label>
+        <button type="button" (click)="rodar()" [disabled]="carregando()">
+          {{ carregando() ? 'Verificando…' : 'Verificar de novo' }}
+        </button>
+        <button type="button" class="secundario" (click)="copiarResumo()" [disabled]="!dados()">
+          Copiar resumo (sem nomes)
+        </button>
+      </div>
+    </header>
+    <p class="sutil">
+      Confere banco × contas × extratos × parceiros desde a data escolhida. Só lê: não muda nada. O
+      resumo copiado tem só contagens e totais, sem nomes ou descrições.
+    </p>
+    @if (erro()) {
+      <p class="erro">{{ erro() }}</p>
+    }
+    @if (copiado()) {
+      <p class="ok">Resumo copiado.</p>
+    }
+    @if (dados(); as d) {
+      <p>
+        <strong>{{ problemas() }}</strong> verificações com algo a ver ·
+        <strong>{{ okCount() }}</strong> sem nada.
+      </p>
+      @for (v of ordenadas(); track v.codigo) {
+        <section class="cartao" [class.erro-borda]="v.total && v.gravidade === 'erro'">
+          <button type="button" class="linha" (click)="alternar(v.codigo)" [disabled]="!v.total">
+            <span class="marca" [class]="v.total ? v.gravidade : 'ok'">
+              {{ v.total ? (v.gravidade === 'erro' ? 'Erro' : 'Conferir') : 'OK' }}
+            </span>
+            <span class="nome">{{ v.titulo }}</span>
+            <span class="num">{{ v.total }}</span>
+            <span class="num sutil">{{ v.valor !== '0' ? brl(v.valor) : '' }}</span>
+          </button>
+          @if (aberto() === v.codigo && v.total) {
+            <p class="sutil">Como corrigir: {{ v.como_corrigir }}</p>
+            <div class="rolar">
+              <table>
+                <thead>
+                  <tr>
+                    @for (c of colunas(v); track c) {
+                      <th>{{ rotulo(c) }}</th>
+                    }
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (i of v.itens; track $index) {
+                    <tr>
+                      @for (c of colunas(v); track c) {
+                        <td [class.num]="dinheiro(c)">{{ fmt(c, i[c]) }}</td>
+                      }
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+            @if (v.total > v.itens.length) {
+              <p class="sutil">Mostrando {{ v.itens.length }} de {{ v.total }}.</p>
+            }
+          }
+        </section>
+      }
+    }
+  `,
+  styles: `
+    .filtros {
+      display: flex;
+      gap: 8px;
+      align-items: end;
+      flex-wrap: wrap;
+    }
+    .linha {
+      all: unset;
+      cursor: pointer;
+      display: grid;
+      grid-template-columns: 80px 1fr 60px 120px;
+      gap: 8px;
+      width: 100%;
+      align-items: center;
+    }
+    .linha:disabled {
+      cursor: default;
+    }
+    .marca {
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 4px;
+      text-align: center;
+    }
+    .marca.erro {
+      background: var(--negativo);
+      color: #fff;
+    }
+    .marca.conferir {
+      background: #f5c542;
+      color: #222;
+    }
+    .marca.ok {
+      background: var(--positivo, #2e7d32);
+      color: #fff;
+    }
+    .erro-borda {
+      border-left: 4px solid var(--negativo);
+    }
+    .rolar {
+      overflow-x: auto;
+    }
+    td {
+      font-size: 0.82rem;
+    }
+    .erro {
+      color: var(--negativo);
+    }
+    @media (max-width: 600px) {
+      .linha {
+        grid-template-columns: 70px 1fr 40px;
+      }
+      .linha .sutil {
+        display: none;
+      }
+    }
+  `,
+})
+export class Verificacao {
+  private api = inject(Api);
+  private ent = inject(EntidadeAtual);
+  protected brl = brl;
+  desde = signal(this.padrao());
+  dados = signal<Integridade | null>(null);
+  carregando = signal(false);
+  erro = signal('');
+  copiado = signal(false);
+  aberto = signal<string | null>(null);
+  ordenadas = computed(() => {
+    const peso = (v: VerificacaoDados) => (!v.total ? 2 : v.gravidade === 'erro' ? 0 : 1);
+    return [...(this.dados()?.verificacoes ?? [])].sort((a, b) => peso(a) - peso(b));
+  });
+  problemas = computed(() => this.ordenadas().filter((v) => v.total).length);
+  okCount = computed(() => this.ordenadas().filter((v) => !v.total).length);
+
+  constructor() {
+    effect(() => {
+      if (this.ent.id()) this.rodar();
+    });
+  }
+
+  private padrao() {
+    const d = new Date();
+    d.setMonth(d.getMonth() - 2, 1);
+    return d.toISOString().slice(0, 10);
+  }
+
+  rodar() {
+    const eid = this.ent.id();
+    if (!eid) return;
+    this.carregando.set(true);
+    this.erro.set('');
+    this.api.integridade(eid, this.desde()).subscribe({
+      next: (d) => {
+        this.dados.set(d);
+        this.carregando.set(false);
+      },
+      error: (e) => {
+        this.erro.set(mensagemErro(e));
+        this.carregando.set(false);
+      },
+    });
+  }
+
+  alternar(c: string) {
+    this.aberto.set(this.aberto() === c ? null : c);
+  }
+
+  colunas(v: VerificacaoDados) {
+    const cs = new Set<string>();
+    for (const i of v.itens) for (const k of Object.keys(i)) if (!OCULTOS.has(k)) cs.add(k);
+    return [...cs].filter((k) => v.itens.some((i) => i[k] !== null && i[k] !== ''));
+  }
+
+  rotulo(c: string) {
+    return ROTULOS[c] ?? c;
+  }
+
+  dinheiro(c: string) {
+    return DINHEIRO.has(c);
+  }
+
+  fmt(c: string, x: string | number | null | undefined) {
+    if (x === null || x === undefined) return '—';
+    if (DINHEIRO.has(c)) return brl(x);
+    if (DATAS.has(c)) return dataBr(String(x));
+    return String(x);
+  }
+
+  copiarResumo() {
+    const d = this.dados();
+    if (!d) return;
+    const txt = [`Verificação desde ${this.desde()}`]
+      .concat(d.resumo.map((r) => `${r.codigo}: ${r.total} (${r.gravidade}) R$ ${r.valor}`))
+      .join('\n');
+    navigator.clipboard?.writeText(txt).then(() => this.copiado.set(true));
+  }
+}

@@ -281,6 +281,7 @@ export class Shell implements OnInit {
       nome: 'Administração',
       admin: true,
       itens: [
+        { link: '/verificacao', rotulo: 'Verificação dos dados', area: '' },
         { link: '/integracoes', rotulo: 'Integrações', area: '' },
         { link: '/acessos', rotulo: 'Usuários e acessos', area: '' },
         { link: '/auditoria', rotulo: 'Auditoria', area: '' },

@@ -38,9 +38,7 @@ export const routes: Routes = [
       pagina('comissao-produtoras', 'comissao_produtoras', () =>
         import('./pages/comissao-produtoras').then((m) => m.ComissaoProdutoras),
       ),
-      pagina('parceiros', 'parceiros', () =>
-        import('./pages/parceiros').then((m) => m.Parceiros),
-      ),
+      pagina('parceiros', 'parceiros', () => import('./pages/parceiros').then((m) => m.Parceiros)),
       pagina('minha-comissao', 'minha_comissao', () =>
         import('./pages/minha-comissao').then((m) => m.MinhaComissao),
       ),
@@ -60,6 +58,12 @@ export const routes: Routes = [
       pagina('decisoes', 'decisoes', () => import('./pages/decisoes').then((m) => m.Decisoes)),
       pagina('aprendizado', 'aprendizado', () =>
         import('./pages/aprendizado').then((m) => m.Aprendizado),
+      ),
+      pagina(
+        'verificacao',
+        '',
+        () => import('./pages/verificacao').then((m) => m.Verificacao),
+        true,
       ),
       pagina('acessos', '', () => import('./pages/acessos').then((m) => m.Acessos), true),
       pagina('auditoria', '', () => import('./pages/auditoria').then((m) => m.AuditoriaPage), true),
