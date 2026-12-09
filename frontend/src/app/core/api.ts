@@ -417,8 +417,12 @@ export class Api {
   baixarTitulo(eid: number, id: number, data: string) {
     return this.http.post<Titulo>(`${this.e(eid)}/titulos/${id}/baixar`, { data });
   }
-  mudarVencimento(eid: number, id: number, vencimento: string, aplicar_proximas: boolean) {
-    return this.http.patch<Titulo>(`${this.e(eid)}/titulos/${id}`, { vencimento, aplicar_proximas });
+  editarTitulo(
+    eid: number,
+    id: number,
+    dados: { vencimento: string; valor: number; escopo: 'esta' | 'proximas' | 'todas' },
+  ) {
+    return this.http.patch<Titulo>(`${this.e(eid)}/titulos/${id}`, dados);
   }
   cancelarTitulo(eid: number, id: number) {
     return this.http.post<Titulo>(`${this.e(eid)}/titulos/${id}/cancelar`, {});

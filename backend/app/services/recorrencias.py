@@ -171,13 +171,17 @@ def _desc_base(t: str) -> str:
     return " ".join(re.sub(r"[\d/\-.]+", " ", t).split())
 
 
-def mudar_vencimento_proximas(db: Session, titulo: Titulo, antes: date) -> int:
-    """Vencimento de uma conta mudado: as próximas da mesma conta (mesma recorrência, mesmas parcelas ou, para as que
-    vieram da planilha, mesma contraparte e descrição) em aberto passam para o mesmo dia, cada uma no seu mês (adiar
-    uma conta para o mês seguinte não empurra as outras). A recorrência guarda o dia novo, para as que ainda serão geradas. Devolve quantas mudou."""
+def aplicar_na_mesma_conta(db: Session, titulo: Titulo, antes: date, todas: bool, vencimento: bool = True,
+                           valor: bool = False) -> int:
+    """Conta mudada (vencimento e/ou valor): as outras da mesma conta (mesma recorrência, mesmas parcelas ou, para as
+    que vieram da planilha, mesma contraparte e descrição sem o mês) em aberto acompanham — só as seguintes ou, com
+    `todas`, também as anteriores ainda em aberto. O vencimento muda só o dia, cada uma no seu mês (adiar uma conta para
+    o mês seguinte não empurra as outras). A recorrência guarda o dia/valor novo para as que ainda serão geradas."""
     novo = titulo.vencimento
     filtro = [Titulo.entidade_id == titulo.entidade_id, Titulo.tipo == titulo.tipo, Titulo.id != titulo.id,
-              Titulo.vencimento > antes, Titulo.status.in_([StatusTitulo.ABERTO, StatusTitulo.PARCIAL])]
+              Titulo.status.in_([StatusTitulo.ABERTO, StatusTitulo.PARCIAL])]
+    if not todas:
+        filtro.append(Titulo.vencimento > antes)
     if titulo.recorrencia_id:
         filtro.append(Titulo.recorrencia_id == titulo.recorrencia_id)
     elif titulo.grupo_parcelas:
@@ -189,9 +193,18 @@ def mudar_vencimento_proximas(db: Session, titulo: Titulo, antes: date) -> int:
     for t in db.scalars(select(Titulo).where(*filtro)):
         if not (titulo.recorrencia_id or titulo.grupo_parcelas) and _desc_base(t.descricao) != base:
             continue
-        t.vencimento = _dia_no_mes(t.vencimento.year, t.vencimento.month, novo.day)
+        if vencimento:
+            t.vencimento = _dia_no_mes(t.vencimento.year, t.vencimento.month, novo.day)
+        if valor:
+            t.valor = titulo.valor
         feitos += 1
     r = db.get(Recorrencia, titulo.recorrencia_id) if titulo.recorrencia_id else None
-    if r and r.frequencia not in (Frequencia.SEMANAL, Frequencia.QUINZENAL, Frequencia.UNICA):
+    if r and vencimento and r.frequencia not in (Frequencia.SEMANAL, Frequencia.QUINZENAL, Frequencia.UNICA):
         r.dia, r.dia_util, r.ajuste = novo.day, None, AjusteDiaUtil.NENHUM
+    if r and valor and not r.reajuste_pct:  # com reajuste anual o valor-base fica (o reajuste continua valendo)
+        r.valor = titulo.valor
     return feitos
+
+
+def mudar_vencimento_proximas(db: Session, titulo: Titulo, antes: date) -> int:
+    return aplicar_na_mesma_conta(db, titulo, antes, False)

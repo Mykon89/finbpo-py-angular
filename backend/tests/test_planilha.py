@@ -236,3 +236,24 @@ def test_mudar_vencimento_muda_as_proximas_da_mesma_conta(client, corretora):
     client.patch(f"{base}/{ts[1]['id']}", json={"vencimento": "2027-01-02"})
     venc = {t["descricao"]: t["vencimento"] for t in client.get(f"{base}?tipo=pagar").json()}
     assert (venc["ALUGUEL 01/2027"], venc["ALUGUEL 02/2027"]) == ("2027-01-02", "2027-02-15")
+
+
+def test_recorrente_muda_so_esta_ou_todas(client, corretora):
+    eid = corretora["id"]
+    base = f"/api/entidades/{eid}/titulos"
+    r = client.post(f"/api/entidades/{eid}/recorrencias",
+                    json={"descricao": "LUZ {MES}", "valor": 80, "frequencia": "mensal", "dia": 5,
+                          "inicio": "2026-12-01", "contraparte_nome": "Energia Ficticia"}).json()
+    ts = client.post(f"/api/entidades/{eid}/recorrencias/gerar?ate=2027-02-28&recorrencia_id={r['id']}").json()
+
+    def luz():
+        return [(t["vencimento"], t["valor"]) for t in sorted(
+            (t for t in client.get(f"{base}?tipo=pagar").json() if t["descricao"].startswith("LUZ")), key=lambda t: t["descricao"][-4:] + t["descricao"][-7:-5])]
+
+    assert client.patch(f"{base}/{ts[1]['id']}", json={"vencimento": "2027-01-07", "valor": "90", "escopo": "esta"}).status_code == 200
+    assert luz() == [("2026-12-05", "80.00"), ("2027-01-07", "90.00"), ("2027-02-05", "80.00")]
+    # "todas": também a anterior em aberto e as que ainda serão geradas
+    client.patch(f"{base}/{ts[1]['id']}", json={"vencimento": "2027-01-12", "valor": "95", "escopo": "todas"})
+    assert luz() == [("2026-12-12", "95.00"), ("2027-01-12", "95.00"), ("2027-02-12", "95.00")]
+    novos = client.post(f"/api/entidades/{eid}/recorrencias/gerar?ate=2027-03-31&recorrencia_id={r['id']}").json()
+    assert [(t["vencimento"], t["valor"]) for t in novos] == [("2027-03-12", "95.00")]

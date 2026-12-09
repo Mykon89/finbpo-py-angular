@@ -22,9 +22,18 @@ import {
     <header class="cabecalho">
       <h1>{{ tipo() === 'pagar' ? 'Contas a pagar' : 'Contas a receber' }}</h1>
       @if (tipo() === 'pagar') {
-        <label class="botao" title="PDF do boleto ou do recibo de salário: acerta o valor e o vencimento da previsão">
+        <label
+          class="botao"
+          title="PDF do boleto ou do recibo de salário: acerta o valor e o vencimento da previsão"
+        >
           Enviar boletos/recibos
-          <input type="file" accept=".pdf,image/*" multiple hidden (change)="enviarDocumentos($event)" />
+          <input
+            type="file"
+            accept=".pdf,image/*"
+            multiple
+            hidden
+            (change)="enviarDocumentos($event)"
+          />
         </label>
       }
       <button class="primario" type="button" (click)="formAberto.set(!formAberto())">
@@ -68,7 +77,12 @@ import {
         /></label>
         <label
           >Categoria
-          <app-categoria name="categoria" [categorias]="categorias()" vazio="—" [(ngModel)]="novo.categoria_id" />
+          <app-categoria
+            name="categoria"
+            [categorias]="categorias()"
+            vazio="—"
+            [(ngModel)]="novo.categoria_id"
+          />
         </label>
         <label class="largo"
           >Observação <input name="observacao" [(ngModel)]="novo.observacao"
@@ -196,6 +210,52 @@ import {
       >
     </div>
 
+    @if (edicao(); as ed) {
+      <form class="cartao formulario" (ngSubmit)="salvarEdicao()">
+        <strong class="largo">Editar: {{ ed.titulo.descricao }}</strong>
+        <label
+          >Vencimento <input name="ed_venc" type="date" [(ngModel)]="ed.vencimento" required
+        /></label>
+        <label
+          >Valor
+          <input
+            name="ed_valor"
+            type="number"
+            step="0.01"
+            min="0.01"
+            [(ngModel)]="ed.valor"
+            required
+        /></label>
+        <fieldset class="largo escopo">
+          <legend>
+            {{ ed.titulo.recorrencia_id ? 'Conta recorrente: aplicar em' : 'Aplicar em' }}
+          </legend>
+          <label
+            ><input type="radio" name="ed_escopo" value="esta" [(ngModel)]="ed.escopo" /> Só
+            esta</label
+          >
+          <label
+            ><input type="radio" name="ed_escopo" value="proximas" [(ngModel)]="ed.escopo" /> Esta e
+            as próximas</label
+          >
+          <label
+            ><input type="radio" name="ed_escopo" value="todas" [(ngModel)]="ed.escopo" /> Todas em
+            aberto {{ ed.titulo.recorrencia_id ? 'da recorrência' : 'desta conta' }}</label
+          >
+          <small class="sutil largo"
+            >O vencimento muda só o dia, cada conta no seu mês. Pagas e canceladas não mudam.</small
+          >
+        </fieldset>
+        @if (erroEdicao()) {
+          <p class="erro largo">{{ erroEdicao() }}</p>
+        }
+        <div class="largo">
+          <button class="primario" type="submit">Salvar</button>
+          <button type="button" class="link" (click)="edicao.set(null)">Cancelar</button>
+        </div>
+      </form>
+    }
+
     <div class="cartao sem-padding">
       <table>
         <thead>
@@ -216,10 +276,17 @@ import {
               <td>
                 {{ t.descricao }}
                 @if (t.anexo_nome) {
-                  <button type="button" class="link" [title]="t.anexo_nome" (click)="verAnexo(t)">📎</button>
+                  <button type="button" class="link" [title]="t.anexo_nome" (click)="verAnexo(t)">
+                    📎
+                  </button>
                 }
                 @if (t.linha_digitavel && (t.status === 'aberto' || t.status === 'parcial')) {
-                  <button type="button" class="link" [title]="t.linha_digitavel" (click)="copiarCodigo(t)">
+                  <button
+                    type="button"
+                    class="link"
+                    [title]="t.linha_digitavel"
+                    (click)="copiarCodigo(t)"
+                  >
                     {{ copiado() === t.id ? '✓ copiado' : 'Copiar código' }}
                   </button>
                 }
@@ -233,7 +300,7 @@ import {
               <td class="acoes">
                 @if (t.status === 'aberto' || t.status === 'parcial') {
                   <button type="button" (click)="baixar(t)">Baixar</button>
-                  <button type="button" class="link" (click)="mudarVencimento(t)">Vencimento</button>
+                  <button type="button" class="link" (click)="editar(t)">Editar</button>
                   @if (!t.baixas.length) {
                     <button type="button" class="link" (click)="cancelar(t)">Cancelar</button>
                   }
@@ -290,6 +357,20 @@ import {
     .atrasado td:first-child {
       color: var(--negativo);
       font-weight: 600;
+    }
+    .escopo {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      border: 1px solid var(--borda);
+      border-radius: 6px;
+      padding: 8px 12px;
+    }
+    .escopo label {
+      display: inline-flex;
+      flex-direction: row;
+      gap: 6px;
+      align-items: center;
     }
     .acoes {
       white-space: nowrap;
@@ -452,19 +533,40 @@ export class Titulos {
     });
   }
 
-  mudarVencimento(t: Titulo) {
-    const novo = prompt('Novo vencimento (AAAA-MM-DD)', t.vencimento);
-    if (!novo || novo === t.vencimento) return;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(novo)) return alert('Data inválida: use AAAA-MM-DD');
-    const dia = Number(novo.slice(8));
-    const proximas = confirm(
-      `Mudar também as próximas contas desta mesma conta para o dia ${dia}?\n\n` +
-        'OK = muda esta e as dos próximos meses · Cancelar = só esta',
-    );
-    this.api.mudarVencimento(t.entidade_id, t.id, novo, proximas).subscribe({
-      next: () => this.carregar(),
-      error: (e) => alert(mensagemErro(e)),
+  edicao = signal<{
+    titulo: Titulo;
+    vencimento: string;
+    valor: number;
+    escopo: 'esta' | 'proximas' | 'todas';
+  } | null>(null);
+  erroEdicao = signal('');
+
+  editar(t: Titulo) {
+    this.erroEdicao.set('');
+    this.edicao.set({
+      titulo: t,
+      vencimento: t.vencimento,
+      valor: Number(t.valor),
+      escopo: t.recorrencia_id || t.total_parcelas > 1 ? 'proximas' : 'esta',
     });
+  }
+
+  salvarEdicao() {
+    const ed = this.edicao();
+    if (!ed) return;
+    this.api
+      .editarTitulo(ed.titulo.entidade_id, ed.titulo.id, {
+        vencimento: ed.vencimento,
+        valor: ed.valor,
+        escopo: ed.escopo,
+      })
+      .subscribe({
+        next: () => {
+          this.edicao.set(null);
+          this.carregar();
+        },
+        error: (e) => this.erroEdicao.set(mensagemErro(e)),
+      });
   }
 
   cancelar(t: Titulo) {

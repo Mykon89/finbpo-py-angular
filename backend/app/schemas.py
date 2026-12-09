@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
@@ -205,7 +206,9 @@ class TituloAtualizar(BaseModel):
     categoria_id: int | None = None
     centro_custo_id: int | None = None
     observacao: str | None = None
-    # vencimento mudado: as próximas contas da mesma conta (recorrência, parcelas ou mesma descrição) acompanham
+    # vencimento/valor mudado: "esta" (só ela), "proximas" (ela e as seguintes) ou "todas" (todas em aberto) da mesma
+    # conta (recorrência, parcelas ou mesma descrição). aplicar_proximas=True é o mesmo que "proximas" (tela antiga)
+    escopo: Literal["esta", "proximas", "todas"] | None = None
     aplicar_proximas: bool = False
 
 
