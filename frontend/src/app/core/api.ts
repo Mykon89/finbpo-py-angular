@@ -42,6 +42,7 @@ import {
   Titulo,
   Transacao,
   DocumentoEnviado,
+  BaixaRevisao,
 } from './models';
 
 type Params = Record<string, string | number | boolean | string[] | undefined | null>;
@@ -443,6 +444,14 @@ export class Api {
     },
   ) {
     return this.http.get<Transacao[]>(`${this.e(eid)}/transacoes`, { params: params(filtro) });
+  }
+  desvincularTransacao(eid: number, id: number) {
+    return this.http.post<Transacao>(`${this.e(eid)}/transacoes/${id}/desvincular`, {});
+  }
+  baixasAutomaticas(eid: number, desde?: string) {
+    return this.http.get<BaixaRevisao[]>(`${this.e(eid)}/titulos/baixas-automaticas`, {
+      params: params({ desde }),
+    });
   }
   categorizar(eid: number, id: number, categoria_id: number | null, criar_regra: boolean) {
     return this.http.patch<Transacao>(`${this.e(eid)}/transacoes/${id}`, {

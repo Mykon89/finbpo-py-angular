@@ -345,3 +345,44 @@ def test_pix_antigo_nao_quita_conta_do_mes_seguinte_e_versao_anterior_desfeita(c
     assert b["transacao_descricao"] == "PIX"
     r = client.delete(f"/api/entidades/{eid}/titulos/{lst['NFS 3 - FULANO']['id']}/baixas/{b['id']}")
     assert r.status_code == 200 and r.json()["status"] == "aberto"
+
+
+def test_revisao_das_baixas_automaticas(client, corretora):
+    c = Cenario(corretora["id"])
+    p = c.cp("FULANO REVISAO")
+    cedo = c.titulo("NFS 9 - FULANO", "500", date(2026, 11, 10), p)
+    tarde = c.titulo("NFS 8 - FULANO", "500", date(2026, 10, 10), p)
+    c.debito("500", date(2026, 11, 7), "PIX FULANO", p)
+    c.debito("500", date(2026, 10, 12), "PIX FULANO", p)
+    c.rodar()
+    r = client.get(f"/api/entidades/{corretora['id']}/titulos/baixas-automaticas?desde=2026-01-01")
+    assert r.status_code == 200, r.text
+    lst = [x for x in r.json() if "FULANO" in x["descricao"]]
+    assert [(x["descricao"], x["dias"]) for x in lst] == [("NFS 9 - FULANO", -3), ("NFS 8 - FULANO", 2)]
+    assert lst[0]["automatica"] and lst[0]["regra"] == "fornecedor+valor" and lst[0]["banco"] == "PIX FULANO"
+    assert {cedo.id, tarde.id} == {x["titulo_id"] for x in lst}
+
+
+def test_desvincular_lancamento_do_banco_nao_volta_a_ligar(client, corretora):
+    c = Cenario(corretora["id"])
+    eid = corretora["id"]
+    p = c.cp("CICLANO VINCULO")
+    errada = c.titulo("NFS 1 - CICLANO", "300", date(2026, 11, 12), p)
+    trn = c.debito("300", date(2026, 11, 10), "PIX CICLANO", p)
+    c.rodar()
+    c.db.refresh(errada)
+    assert errada.status == StatusTitulo.PAGO
+    lst = client.get(f"/api/entidades/{eid}/transacoes?data_de=2026-11-10&data_ate=2026-11-10").json()
+    t = next(x for x in lst if x["id"] == trn.id)
+    assert [(v["tipo"], v["descricao"]) for v in t["vinculos"]] == [("pagar", "NFS 1 - CICLANO")]
+    r = client.post(f"/api/entidades/{eid}/transacoes/{trn.id}/desvincular")
+    assert r.status_code == 200, r.text
+    assert r.json()["vinculos"] == [] and not r.json()["conciliada"]
+    c.rodar()  # a conciliação roda de novo: o par desfeito não volta
+    c.db.expire_all()
+    assert c.db.get(Titulo, errada.id).status == StatusTitulo.ABERTO
+    # outra conta certa do mesmo valor ainda pode receber o lançamento
+    certa = c.titulo("NFS 0 - CICLANO", "300", date(2026, 11, 9), p)
+    c.rodar()
+    c.db.expire_all()
+    assert c.db.get(Titulo, certa.id).status == StatusTitulo.PAGO

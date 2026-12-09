@@ -183,6 +183,31 @@ export interface Transacao {
   contraparte_documento: string | null;
   complemento: string | null;
   categoria_origem: 'manual' | 'regra' | 'sugestao' | 'ia' | null;
+  vinculos?: VinculoBanco[];
+}
+
+export interface VinculoBanco {
+  tipo: 'pagar' | 'receber' | 'comissao';
+  id: number;
+  baixa_id: number | null;
+  descricao: string;
+  data: string;
+  valor: string;
+}
+
+export interface BaixaRevisao {
+  baixa_id: number;
+  titulo_id: number;
+  descricao: string;
+  vencimento: string;
+  valor_conta: string;
+  pago_em: string;
+  valor_pago: string;
+  dias: number;
+  banco: string;
+  favorecido: string | null;
+  regra: string;
+  automatica: boolean;
 }
 
 export interface Sugestao {

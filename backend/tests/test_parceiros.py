@@ -530,7 +530,7 @@ def test_parcelas_da_planilha_completas_e_ano_errado(client, corretora):
     for i, (d, parc) in enumerate(((RECENTE, "9"), (RECENTE - timedelta(days=3), None))):
         db.add(Comissao(entidade_id=eid, data=d, seguradora="PORTO", ramo="SAUDE", cliente="EMPRESA TESTE LTDA",
                         bruta=Decimal("80"), imposto=Decimal("0"), liquida=Decimal("80"), origem="KETTE",
-                        parceiro="NINA TESTE - Comissão: 100% 1ª, 2ª e 3ª parcelas, 2,5% vitalício", parcela_texto=parc,
+                        parceiro="NINA TESTE - Comissão: 100% 1ª, 2ª e 3ª parcelas, 2,5% vitalício"[:60], parcela_texto=parc,
                         hash=f"vit-{i}"))
     db.commit()
     client.post(f"/api/entidades/{eid}/parceiros/sincronizar")

@@ -1,5 +1,6 @@
+import re
 import uuid
-from datetime import date
+from datetime import date, timedelta
 
 from fastapi import APIRouter, HTTPException, Query, UploadFile
 from sqlalchemy import and_, or_, select
@@ -60,6 +61,32 @@ def listar(
     elif periodo:
         stmt = stmt.where(*periodo)
     return db.scalars(stmt.order_by(Titulo.vencimento, Titulo.id).limit(limite)).all()
+
+
+_REGRA = re.compile(r"conciliado \(([^)]+)\)")
+
+
+@router.get("/baixas-automaticas")
+def baixas_automaticas(entidade: EntidadeDep, db: DB, desde: date | None = None):
+    """Revisão: contas a pagar quitadas por um lançamento do banco, com a regra usada e os dias entre o pagamento e o
+    vencimento. Pagas antes de vencer (dias negativos) vêm primeiro: são as que mais podem ter sido quitadas errado."""
+    desde = desde or date.today() - timedelta(days=180)
+    linhas = db.execute(
+        select(Baixa, Titulo, Transacao).join(Titulo, Baixa.titulo_id == Titulo.id)
+        .join(Transacao, Baixa.transacao_id == Transacao.id)
+        .where(Titulo.entidade_id == entidade.id, Titulo.tipo == TipoTitulo.PAGAR, Baixa.data >= desde)).all()
+    saida = []
+    for b, t, trn in linhas:
+        regras = _REGRA.findall(t.observacao or "")
+        saida.append({
+            "baixa_id": b.id, "titulo_id": t.id, "descricao": t.descricao, "vencimento": t.vencimento,
+            "valor_conta": t.valor, "pago_em": b.data, "valor_pago": b.valor, "dias": (b.data - t.vencimento).days,
+            "banco": " ".join(x for x in (trn.descricao, trn.complemento) if x)[:160],
+            "favorecido": trn.contraparte_nome, "regra": regras[-1] if regras else "confirmada por você",
+            "automatica": bool(regras),
+        })
+    saida.sort(key=lambda x: (x["dias"] >= 0, x["dias"] if x["dias"] < 0 else 0, -x["pago_em"].toordinal()))
+    return saida
 
 
 @router.post("", response_model=list[TituloLer], status_code=201)
@@ -191,6 +218,10 @@ def estornar_baixa(titulo_id: int, baixa_id: int, entidade: EntidadeDep, db: DB)
         trn = db.get(Transacao, baixa.transacao_id)
         if trn:
             trn.conciliada = False
+            from app.services import decisoes
+
+            decisoes.recusar_vinculo(db, entidade.id, trn.id, f"tit:{titulo.id}",
+                                     f"Não ligar o lançamento de {trn.data:%d/%m/%Y} (R$ {abs(trn.valor)}) à conta {titulo.descricao}"[:255])
     titulo.baixas.remove(baixa)
     atualizar_status(titulo)
     db.flush()

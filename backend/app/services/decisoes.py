@@ -73,6 +73,19 @@ def aprender(db: Session, entidade_id: int, tipo: str, chave: str, descricao: st
     return r
 
 
+def recusar_vinculo(db: Session, entidade_id: int, transacao_id: int, alvo: str, descricao: str,
+                    usuario_id: int | None = None) -> None:
+    """Vínculo desfeito pelo usuário (lançamento do banco x conta/extrato): a conciliação automática não refaz esse par.
+    `alvo`: "tit:<id>" (conta a pagar/receber) ou "ext:<id>" (extrato de comissão)."""
+    aprender(db, entidade_id, "nao_vincular", f"{transacao_id}:{alvo}", descricao, {}, usuario_id)
+
+
+def vinculos_recusados(db: Session, entidade_id: int) -> set[str]:
+    """Pares "<transacao_id>:tit:<id>" / "<transacao_id>:ext:<id>" que não podem ser ligados sozinhos."""
+    return set(db.scalars(select(RegraAprendida.chave).where(
+        RegraAprendida.entidade_id == entidade_id, RegraAprendida.tipo == "nao_vincular", RegraAprendida.ativa.is_(True))))
+
+
 def perguntar(db: Session, entidade_id: int, tipo: str, chave: str, titulo: str, descricao: str, contexto: dict,
               opcoes: list[dict], sugestao: str | None = None) -> Pendencia:
     """Cria a pendência ou soma a ocorrência na que já está aberta (mesmo tipo e chave)."""
@@ -308,6 +321,7 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
 
     _limpar_perguntas_pagador(db, entidade_id)
     _porto_a_pagar(db, entidade_id)
+    recusados = vinculos_recusados(db, entidade_id)
     ent = db.get(Entidade, entidade_id)
     # livres: ainda não recebidos, ou marcados como recebidos só pela planilha (sem crédito do banco ligado)
     abertos = db.scalars(select(ExtratoComissao).where(
@@ -366,7 +380,7 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
                               {"ids": [t.id], "nome": nome[:80]}, opcoes, f"seg:{provavel}" if provavel else None)
                     perguntas += 1
                 continue
-        cands = sorted((e for e in por_seg.get(seg, []) if e.transacao_id is None
+        cands = sorted((e for e in por_seg.get(seg, []) if e.transacao_id is None and f"{t.id}:ext:{e.id}" not in recusados
                         and e.data - timedelta(days=3) <= t.data <= e.data + timedelta(days=20)),
                        key=lambda e: (abs((t.data - e.data).days), e.id))  # combinações entre os mais próximos
         par = _casar(t.valor, cands)

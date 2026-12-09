@@ -6,6 +6,7 @@ import { EntidadeAtual } from '../core/entidade-atual';
 import { BrlPipe, DataBrPipe, hojeIso } from '../core/formato';
 import { SeletorCategoria } from '../core/seletor-categoria';
 import {
+  BaixaRevisao,
   Categoria,
   DocumentoEnviado,
   ExtratoComissao,
@@ -35,6 +36,11 @@ import {
             (change)="enviarDocumentos($event)"
           />
         </label>
+      }
+      @if (tipo() === 'pagar') {
+        <button type="button" (click)="abrirRevisao()">
+          {{ revisao() ? 'Fechar revisão' : 'Revisar baixas automáticas' }}
+        </button>
       }
       <button class="primario" type="button" (click)="formAberto.set(!formAberto())">
         {{ formAberto() ? 'Fechar' : 'Novo título' }}
@@ -209,6 +215,53 @@ import {
         >Total em aberto: <strong>{{ totalAberto() | brl }}</strong></span
       >
     </div>
+
+    @if (revisao(); as rv) {
+      <section class="cartao sem-padding">
+        <h2 class="titulo-secao">Contas quitadas por lançamentos do banco (últimos 6 meses)</h2>
+        <p class="sutil rodape">
+          Pagas antes de vencer aparecem primeiro. Confira o lançamento do banco: se não for desta
+          conta, clique em Desfazer — a conta volta a ficar em aberto e o sistema não liga mais esse
+          lançamento a ela.
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Conta</th>
+              <th>Vencimento</th>
+              <th>Pago em</th>
+              <th class="num">Dias</th>
+              <th>Lançamento do banco</th>
+              <th class="num">Valor pago</th>
+              <th>Como</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (b of rv; track b.baixa_id) {
+              <tr [class.suspeita]="b.dias < -5">
+                <td>{{ b.descricao }}</td>
+                <td>{{ b.vencimento | dataBr }}</td>
+                <td>{{ b.pago_em | dataBr }}</td>
+                <td class="num">{{ b.dias }}</td>
+                <td>{{ b.banco }}{{ b.favorecido ? ' · ' + b.favorecido : '' }}</td>
+                <td class="num">{{ b.valor_pago | brl }}</td>
+                <td class="sutil">{{ b.automatica ? 'automático: ' + b.regra : b.regra }}</td>
+                <td>
+                  <button type="button" class="link" (click)="desfazerRevisao(b)">Desfazer</button>
+                </td>
+              </tr>
+            } @empty {
+              <tr>
+                <td colspan="8" class="sutil">
+                  Nenhuma conta quitada por lançamento do banco no período.
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </section>
+    }
 
     @if (edicao(); as ed) {
       <form class="cartao formulario" (ngSubmit)="salvarEdicao()">
@@ -391,6 +444,9 @@ import {
       flex-direction: row;
       gap: 6px;
       align-items: center;
+    }
+    .suspeita td {
+      color: var(--negativo);
     }
     .baixa {
       font-size: 0.8rem;
@@ -590,6 +646,27 @@ export class Titulos {
         },
         error: (e) => this.erroEdicao.set(mensagemErro(e)),
       });
+  }
+
+  revisao = signal<BaixaRevisao[] | null>(null);
+
+  abrirRevisao() {
+    const eid = this.ent.id();
+    if (!eid) return;
+    if (this.revisao()) return this.revisao.set(null);
+    this.api.baixasAutomaticas(eid).subscribe((l) => this.revisao.set(l));
+  }
+
+  desfazerRevisao(b: BaixaRevisao) {
+    const eid = this.ent.id();
+    if (!eid) return;
+    this.api.estornarBaixa(eid, b.titulo_id, b.baixa_id).subscribe({
+      next: () => {
+        this.revisao.update((l) => (l ?? []).filter((x) => x.baixa_id !== b.baixa_id));
+        this.carregar();
+      },
+      error: (e) => alert(mensagemErro(e)),
+    });
   }
 
   desfazerBaixa(t: Titulo, baixaId: number) {

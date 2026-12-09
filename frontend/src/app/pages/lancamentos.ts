@@ -1,6 +1,7 @@
 import { Component, computed, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Api } from '../core/api';
+import { mensagemErro } from '../core/auth';
 import { EntidadeAtual } from '../core/entidade-atual';
 import { BrlPipe, DataBrPipe, DocumentoPipe } from '../core/formato';
 import { Categoria, Conta, Transacao } from '../core/models';
@@ -60,6 +61,7 @@ function primeiroDiaMes(): string {
             <th>Quem pagou / recebeu</th>
             <th>Categoria</th>
             <th class="num">Valor</th>
+            <th>Vinculado a</th>
             <th></th>
           </tr>
         </thead>
@@ -96,6 +98,19 @@ function primeiroDiaMes(): string {
                 }
               </td>
               <td class="num" [class.neg]="+t.valor < 0">{{ t.valor | brl }}</td>
+              <td class="vinculos">
+                @for (v of t.vinculos ?? []; track v.tipo + v.id) {
+                  <div [title]="v.descricao">
+                    <span class="sutil">{{ rotuloVinculo[v.tipo] }}:</span> {{ v.descricao }}
+                    <span class="sutil">· {{ v.valor | brl }}</span>
+                  </div>
+                } @empty {
+                  <span class="sutil">—</span>
+                }
+                @if (t.vinculos?.length) {
+                  <button type="button" class="link" (click)="desvincular(t)">Desvincular</button>
+                }
+              </td>
               <td>
                 <span class="status" [attr.data-s]="t.conciliada ? 'pago' : 'aberto'">{{
                   t.conciliada ? 'conciliado' : 'pendente'
@@ -104,7 +119,7 @@ function primeiroDiaMes(): string {
             </tr>
           } @empty {
             <tr>
-              <td colspan="6" class="sutil">Nenhum lançamento no período.</td>
+              <td colspan="7" class="sutil">Nenhum lançamento no período.</td>
             </tr>
           }
         </tbody>
@@ -112,6 +127,15 @@ function primeiroDiaMes(): string {
     </div>
   `,
   styles: `
+    .vinculos {
+      max-width: 280px;
+      font-size: 0.85rem;
+    }
+    .vinculos div {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     .filtros {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
@@ -203,5 +227,16 @@ export class Lancamentos {
 
   nomeCategoria(id: number | null) {
     return this.categorias().find((c) => c.id === id)?.nome ?? '—';
+  }
+
+  rotuloVinculo = { pagar: 'Conta a pagar', receber: 'Conta a receber', comissao: 'Comissão' };
+
+  desvincular(t: Transacao) {
+    const eid = this.ent.id();
+    if (!eid) return;
+    this.api.desvincularTransacao(eid, t.id).subscribe({
+      next: (n) => this.transacoes.update((l) => l.map((x) => (x.id === n.id ? n : x))),
+      error: (e) => alert(mensagemErro(e)),
+    });
   }
 }

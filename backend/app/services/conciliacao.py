@@ -130,6 +130,9 @@ def casar_ja_baixados(db: Session, entidade_id: int, dias: int = 3) -> int:
     exts = db.scalars(select(ExtratoComissao).where(
         ExtratoComissao.entidade_id == entidade_id, ExtratoComissao.recebido_valor.is_not(None),
         ExtratoComissao.transacao_id.is_(None))).all()
+    from app.services.decisoes import vinculos_recusados
+
+    recusados = vinculos_recusados(db, entidade_id)
     feitos = 0
     for t in pend:
         alvo = abs(t.valor)
@@ -140,6 +143,7 @@ def casar_ja_baixados(db: Session, entidade_id: int, dias: int = 3) -> int:
             pool = [b for b in baixas if b.titulo.tipo == TipoTitulo.RECEBER and abs((b.data - t.data).days) <= dias]
             pool += [e for e in exts if e.recebido_em and abs((e.recebido_em - t.data).days) <= dias]
             val = lambda x: x.valor if isinstance(x, Baixa) else x.recebido_valor  # noqa: E731
+        pool = [x for x in pool if (f"{t.id}:tit:{x.titulo_id}" if isinstance(x, Baixa) else f"{t.id}:ext:{x.id}") not in recusados]
         pool.sort(key=lambda x: abs(((x.data if isinstance(x, Baixa) else x.recebido_em) - t.data).days))
         par = next(([x] for x in pool if abs(val(x) - alvo) <= tol), None)
         if par is None:
@@ -174,12 +178,15 @@ def conciliar_entidade(db: Session, entidade_id: int, tolerancia: int | None = N
         .order_by(Transacao.data)
     ).all()
 
+    from app.services.decisoes import vinculos_recusados
+
+    recusados = vinculos_recusados(db, entidade_id)
     res = ResultadoConciliacao(0, 0, 0)
     usados: set[int] = set()
     for trn in pendentes:
         if trn.valor < 0:
             continue  # débitos: conciliacao_pagar (6 passadas do script, com aprendizado)
-        cands = [t for t in candidatos(db, entidade_id, trn, tol) if t.id not in usados]
+        cands = [t for t in candidatos(db, entidade_id, trn, tol) if t.id not in usados and f"{trn.id}:tit:{t.id}" not in recusados]
         if len(cands) > 1 and trn.contraparte_id:
             # Vários títulos com o mesmo valor: desempata por quem pagou/recebeu
             mesmos = [t for t in cands if t.contraparte_id == trn.contraparte_id]

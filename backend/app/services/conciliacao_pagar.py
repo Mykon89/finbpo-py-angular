@@ -13,7 +13,7 @@ Débito que sobra: regra aprendida (lançar como conta paga / ignorar) ou pergun
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -56,6 +56,7 @@ class _Deb:
     forn: int | None
     cat: int | None
     txt: str
+    recusados: set = field(default_factory=set)  # contas que o usuário desvinculou deste débito
 
 
 _SIN = {"SL": "SALA", "SLA": "SALA", "AP": "APTO", "APT": "APTO", "CONDOM": "COND", "TAXA": "TX", "PARC": "PARCELA"}
@@ -160,7 +161,7 @@ def _por_regra_ajuste(db, entidade_id: int, livres: list, titulos: list[Titulo],
         r = decisoes.regra(db, entidade_id, "pagar_ajustar", chave_favorecido(d.t))
         if not r:
             continue
-        cand = [l for l in titulos if saldo[l.id] > TOL and chave_titulo(l) == r.acao.get("titulo")
+        cand = [l for l in titulos if saldo[l.id] > TOL and l.id not in d.recusados and chave_titulo(l) == r.acao.get("titulo")
                 and ANTECIPADO <= (d.t.data - l.vencimento).days <= 25]
         if not cand:
             continue
@@ -182,7 +183,7 @@ def _por_combinacao(db, entidade_id: int, livres: list, titulos: list[Titulo], s
         r = decisoes.regra(db, entidade_id, "pagamento_multiplo", chave_multiplo(d.t))
         if not r:
             continue
-        cand = [l for l in titulos if saldo[l.id] > TOL and l.categoria_id == r.acao.get("categoria_id")
+        cand = [l for l in titulos if saldo[l.id] > TOL and l.id not in d.recusados and l.categoria_id == r.acao.get("categoria_id")
                 and ANTECIPADO <= (d.t.data - l.vencimento).days <= 45]
         cand.sort(key=lambda l: abs((d.t.data - l.vencimento).days))
         hit = _achar([(l.id, saldo[l.id]) for l in cand[:16]], d.valor, 8)
@@ -246,6 +247,7 @@ def conciliar_pagar(db: Session, entidade_id: int, dias: int = 180, perguntar: b
     ).all()
     saldo = {t.id: t.saldo for t in titulos}
     por_id = {t.id: t for t in titulos}
+    recusados = decisoes.vinculos_recusados(db, entidade_id)
     livres: list[_Deb] = []
     for t in debitos_t:
         if decisoes.regra(db, entidade_id, "ignorar_lancamento", decisoes._grupo_transacao(t)[0]):
@@ -253,13 +255,14 @@ def conciliar_pagar(db: Session, entidade_id: int, dias: int = 180, perguntar: b
             continue
         apelido = decisoes.regra(db, entidade_id, "favorecido", chave_favorecido(t))
         forn = apelido.acao["contraparte_id"] if apelido else t.contraparte_id
-        livres.append(_Deb(t, -t.valor, forn, t.categoria_id, f"{t.descricao} {t.complemento or ''}"))
+        livres.append(_Deb(t, -t.valor, forn, t.categoria_id, f"{t.descricao} {t.complemento or ''}",
+                           {int(k.split(":")[2]) for k in recusados if k.startswith(f"{t.id}:tit:")}))
     feitos = _por_regra_ajuste(db, entidade_id, livres, titulos, saldo)
     feitos += _por_combinacao(db, entidade_id, livres, titulos, saldo)
     variaveis_dif: list[tuple[Titulo, Decimal]] = []
     for ps in PASSADAS:
         for d in list(livres):
-            abertos = [l for l in titulos if saldo[l.id] > TOL]
+            abertos = [l for l in titulos if saldo[l.id] > TOL and l.id not in d.recusados]
             cand = []
             for l in abertos:
                 dd = (d.t.data - l.vencimento).days
@@ -417,7 +420,7 @@ def _perguntar(db, entidade_id: int, livres: list[_Deb], titulos: list[Titulo], 
         t = d.t
         nome = t.contraparte_nome or t.complemento or t.descricao
         cat = _categoria_sugerida(db, entidade_id, t, cats, hist)
-        abertos = [l for l in titulos if saldo[l.id] > TOL and abs((t.data - l.vencimento).days) <= 45]
+        abertos = [l for l in titulos if saldo[l.id] > TOL and l.id not in d.recusados and abs((t.data - l.vencimento).days) <= 45]
         # primeiro as contas do mesmo favorecido ou da categoria sugerida; as de valor parecido só completam a lista
         afins = [l for l in abertos if (cat and l.categoria_id == cat.id) or (t.contraparte_id and l.contraparte_id == t.contraparte_id)
                  or _parece(nome, l.descricao)]

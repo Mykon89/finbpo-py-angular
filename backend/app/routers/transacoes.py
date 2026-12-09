@@ -67,7 +67,62 @@ def listar(
         stmt = stmt.where(Transacao.conciliada.is_(conciliada))
     if sem_categoria:
         stmt = stmt.where(Transacao.categoria_id.is_(None))
-    return db.scalars(stmt.order_by(Transacao.data.desc(), Transacao.id.desc()).limit(limite)).all()
+    ts = db.scalars(stmt.order_by(Transacao.data.desc(), Transacao.id.desc()).limit(limite)).all()
+    _com_vinculos(db, ts)
+    return ts
+
+
+def _com_vinculos(db, ts: list[Transacao]) -> None:
+    """Preenche `vinculos`: o que cada lançamento quitou (para conferir e desfazer vínculo errado)."""
+    from app.models import Baixa, ExtratoComissao
+
+    ids = [t.id for t in ts]
+    por: dict[int, list[dict]] = {i: [] for i in ids}
+    for i in range(0, len(ids), 1000):
+        lote = ids[i:i + 1000]
+        for b, tit in db.execute(select(Baixa, Titulo).join(Titulo, Baixa.titulo_id == Titulo.id)
+                                 .where(Baixa.transacao_id.in_(lote))).all():
+            por[b.transacao_id].append({"tipo": tit.tipo.value, "id": tit.id, "baixa_id": b.id, "descricao": tit.descricao,
+                                        "data": tit.vencimento.isoformat(), "valor": str(b.valor)})
+        for e in db.scalars(select(ExtratoComissao).where(ExtratoComissao.transacao_id.in_(lote))):
+            por[e.transacao_id].append({"tipo": "comissao", "id": e.id, "baixa_id": None,
+                                        "descricao": f"Extrato {e.seguradora} {e.codigo}", "data": e.data.isoformat(),
+                                        "valor": str(e.recebido_valor if e.recebido_valor is not None else e.liquido)})
+    for t in ts:
+        t.vinculos = por[t.id]
+
+
+@router.post("/transacoes/{transacao_id}/desvincular", response_model=TransacaoLer)
+def desvincular(transacao_id: int, entidade: EntidadeDep, db: DB, usuario: UsuarioAtual):
+    """Vínculo errado: solta o lançamento de tudo que ele quitou (contas voltam a ficar em aberto, extratos de comissão
+    a receber) e o sistema não refaz esses pares sozinho; o lançamento volta para a conciliação."""
+    from app.models import Baixa, ExtratoComissao
+    from app.services.conciliacao import atualizar_status
+    from app.services.parceiros import abater_pagamentos
+
+    t = obter_do_escopo(db, Transacao, transacao_id, entidade.id)
+    pagou_conta = False
+    for b in db.scalars(select(Baixa).where(Baixa.transacao_id == t.id)).all():
+        tit = b.titulo
+        decisoes.recusar_vinculo(db, entidade.id, t.id, f"tit:{tit.id}",
+                                 f"Não ligar o lançamento de {t.data:%d/%m/%Y} (R$ {abs(t.valor)}) à conta {tit.descricao}"[:255], usuario.id)
+        tit.baixas.remove(b)
+        db.delete(b)
+        atualizar_status(tit)
+        pagou_conta = pagou_conta or tit.tipo.value == "pagar"
+    for e in db.scalars(select(ExtratoComissao).where(ExtratoComissao.transacao_id == t.id)).all():
+        decisoes.recusar_vinculo(db, entidade.id, t.id, f"ext:{e.id}",
+                                 f"Não ligar o crédito de {t.data:%d/%m/%Y} (R$ {t.valor}) ao extrato {e.codigo}"[:255], usuario.id)
+        e.transacao_id = None
+        if e.arquivo != "planilha":
+            e.recebido_valor = e.recebido_em = None
+    t.conciliada = False
+    db.flush()
+    if pagou_conta:
+        abater_pagamentos(db, entidade.id)  # repasse de parceiro quitado por essa conta volta a pendente
+    db.commit()
+    _com_vinculos(db, [t])
+    return t
 
 
 @router.patch("/transacoes/{transacao_id}", response_model=TransacaoLer)

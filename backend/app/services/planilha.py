@@ -64,6 +64,12 @@ def grupo_por_nome(nome: str, receita: bool = False) -> G:
     return G.RECEITA_BRUTA if receita else G.DESPESAS_ADMINISTRATIVAS
 
 
+def _obs_com_parceiro(obs: str | None, parceiro: str | None) -> str | None:
+    """Parceiro longo demais para a coluna (acordo escrito junto): o texto inteiro fica na observação."""
+    longo = parceiro if parceiro and len(parceiro) > 60 else None
+    return " | ".join(x for x in (obs, longo) if x)[:255] or None
+
+
 def _txt(v) -> str | None:
     if v is None:
         return None
@@ -476,10 +482,12 @@ def _base(db: Session, cad: _Cadastros, linhas: list[dict], cache: dict) -> None
                 bruta=bruta,
                 imposto=_dec(_col(ln, "IMP")) or Decimal("0"),
                 liquida=_dec(_col(ln, "C. LÍQUIDA", "C. LIQUIDA")) or bruta,
-                origem=_txt(_col(ln, "ORIGEM")),
-                produtor=None if not produtor or set(produtor) == {"-"} else produtor,
-                parceiro=_txt(_col(ln, "PARCEIRO")),
-                observacao=_txt(_col(ln, "OBS")),
+                origem=(_txt(_col(ln, "ORIGEM")) or "")[:40] or None,
+                produtor=None if not produtor or set(produtor) == {"-"} else produtor[:60],
+                # parceiro com o acordo escrito junto ("NINA - Comissão: 100% 1ª...") passa do tamanho da coluna:
+                # o texto inteiro vai para a observação (lida pelos acordos), o campo guarda o começo
+                parceiro=(_txt(_col(ln, "PARCEIRO")) or "")[:60] or None,
+                observacao=_obs_com_parceiro(_txt(_col(ln, "OBS")), _txt(_col(ln, "PARCEIRO"))),
                 parcela=next((int(x) for x in re.findall(r"\d+", str(_col(ln, "PARCELA") or ""))), None),
                 parcela_texto=(_txt(_col(ln, "PARCELA")) or "").removesuffix(".0") or None,
                 prevista=_dec(_col(ln, "COM. PREVISTA")),

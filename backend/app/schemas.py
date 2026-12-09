@@ -265,6 +265,8 @@ class TransacaoLer(ORM):
     contraparte_documento: str | None = None
     complemento: str | None = None
     categoria_origem: str | None = None
+    # com o que este lançamento do banco está ligado: conta a pagar/receber (baixa) ou extrato de comissão
+    vinculos: list[dict] = []
 
 
 class TransacaoAtualizar(BaseModel):
