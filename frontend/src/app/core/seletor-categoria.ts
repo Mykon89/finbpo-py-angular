@@ -2,11 +2,7 @@ import { Component, computed, forwardRef, input, signal } from '@angular/core';
 import { ControlValueAccessor, NG_VALUE_ACCESSOR } from '@angular/forms';
 import { Categoria } from './models';
 
-const semAcento = (t: string) =>
-  t
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .toLowerCase();
+const semAcento = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
 /**
  * Escolha de categoria: em ordem alfabética, com busca e as sugeridas no topo.
@@ -109,7 +105,8 @@ export class SeletorCategoria implements ControlValueAccessor {
     this.filtro.set(texto);
     // a busca já escolhe a primeira que aparece (Enter não é preciso)
     const primeira = this.topo()[0] ?? this.resto()[0];
-    if (texto.trim() && primeira && primeira.id !== this.valor()) this.escolher(String(primeira.id));
+    if (texto.trim() && primeira && primeira.id !== this.valor())
+      this.escolher(String(primeira.id));
   }
 
   escolher(v: string) {

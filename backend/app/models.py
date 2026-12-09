@@ -299,6 +299,13 @@ class Baixa(Base):
     valor: Mapped[Decimal] = mapped_column(Dinheiro)
 
     titulo: Mapped[Titulo] = relationship(back_populates="baixas")
+    transacao: Mapped["Transacao | None"] = relationship(lazy="selectin", viewonly=True)
+
+    @property
+    def transacao_descricao(self) -> str | None:
+        """Lançamento do banco que quitou (mostrado na conta para conferir/desfazer a baixa automática)."""
+        t = self.transacao
+        return " ".join(x for x in (t.descricao, t.complemento) if x)[:120] if t else None
 
 
 class RegraCategorizacao(Base):

@@ -32,15 +32,19 @@ from app.models import (
     Transacao,
 )
 from app.services import decisoes
-from app.services.conciliacao import vincular
+from app.services.conciliacao import atualizar_status, vincular
 
 TOL = Decimal("0.05")
+# conta que ainda não venceu só é quitada sozinha por débito de até 5 dias antes do vencimento: o Pix do mês anterior
+# para o mesmo favorecido (ex.: Helvis, Trust) não pode quitar a conta do mês seguinte. Pago antes disso: vira pergunta
+# na Central de decisões. Atrasado continua valendo (conta vencida paga depois).
+ANTECIPADO = -5
 PASSADAS = [
-    dict(nome="fornecedor+valor", dmin=-45, dmax=120, max_n=6, forn=True),
-    dict(nome="fornecedor+valor aprox.", dmin=-30, dmax=20, max_n=1, forn=True, pct=Decimal("0.25")),
-    dict(nome="fornecedor+desconto", dmin=-15, dmax=3, max_n=1, forn=True, pct=Decimal("0.30"), desc=True),
-    dict(nome="descrição+desconto", dmin=-15, dmax=5, max_n=1, txt=True, pct=Decimal("0.30"), desc=True),
-    dict(nome="categoria+valor", dmin=-20, dmax=30, max_n=6, cat=True),
+    dict(nome="fornecedor+valor", dmin=ANTECIPADO, dmax=120, max_n=6, forn=True),
+    dict(nome="fornecedor+valor aprox.", dmin=ANTECIPADO, dmax=20, max_n=1, forn=True, pct=Decimal("0.25")),
+    dict(nome="fornecedor+desconto", dmin=ANTECIPADO, dmax=3, max_n=1, forn=True, pct=Decimal("0.30"), desc=True),
+    dict(nome="descrição+desconto", dmin=ANTECIPADO, dmax=5, max_n=1, txt=True, pct=Decimal("0.30"), desc=True),
+    dict(nome="categoria+valor", dmin=ANTECIPADO, dmax=30, max_n=6, cat=True),
     dict(nome="valor+data", dmin=-5, dmax=15, max_n=1),
 ]
 
@@ -157,7 +161,7 @@ def _por_regra_ajuste(db, entidade_id: int, livres: list, titulos: list[Titulo],
         if not r:
             continue
         cand = [l for l in titulos if saldo[l.id] > TOL and chave_titulo(l) == r.acao.get("titulo")
-                and -35 <= (d.t.data - l.vencimento).days <= 25]
+                and ANTECIPADO <= (d.t.data - l.vencimento).days <= 25]
         if not cand:
             continue
         tit = min(cand, key=lambda l: abs((d.t.data - l.vencimento).days))
@@ -179,7 +183,7 @@ def _por_combinacao(db, entidade_id: int, livres: list, titulos: list[Titulo], s
         if not r:
             continue
         cand = [l for l in titulos if saldo[l.id] > TOL and l.categoria_id == r.acao.get("categoria_id")
-                and abs((d.t.data - l.vencimento).days) <= 45]
+                and ANTECIPADO <= (d.t.data - l.vencimento).days <= 45]
         cand.sort(key=lambda l: abs((d.t.data - l.vencimento).days))
         hit = _achar([(l.id, saldo[l.id]) for l in cand[:16]], d.valor, 8)
         if not hit:
@@ -194,10 +198,42 @@ def _por_combinacao(db, entidade_id: int, livres: list, titulos: list[Titulo], s
     return feitos
 
 
+_AUTO = re.compile(r"\s*·?\s*conciliado \((fornecedor\+valor|fornecedor\+valor aprox\.|fornecedor\+desconto|descrição\+desconto|"
+                   r"categoria\+valor|valor\+data|regra aprendida|pagamento de vários títulos aprendido)\)")
+
+
+def _desfazer_antecipados(db: Session, entidade_id: int) -> int:
+    """Versão anterior conciliava sozinha débitos de até 45 dias antes do vencimento: a baixa automática que ficou fora
+    do limite atual é desfeita (o débito volta a procurar a conta certa ou vira pergunta). Baixa feita à mão fica."""
+    n = 0
+    for tit in db.scalars(select(Titulo).options(selectinload(Titulo.baixas)).where(
+            Titulo.entidade_id == entidade_id, Titulo.tipo == TipoTitulo.PAGAR, Titulo.observacao.is_not(None))):
+        if not _AUTO.search(tit.observacao or ""):
+            continue
+        ruins = [b for b in tit.baixas if b.transacao_id and (b.data - tit.vencimento).days < ANTECIPADO]
+        if not ruins:
+            continue
+        for b in ruins:
+            t = db.get(Transacao, b.transacao_id)
+            if t:
+                t.conciliada = False
+            tit.baixas.remove(b)
+            db.delete(b)
+        if not tit.baixas:
+            tit.observacao = _AUTO.sub("", tit.observacao).strip(" ·") or None
+            tit.desconto = Decimal(0)  # desconto/acréscimo vieram da conciliação desfeita
+        atualizar_status(tit)
+        n += 1
+    if n:
+        db.flush()
+    return n
+
+
 def conciliar_pagar(db: Session, entidade_id: int, dias: int = 180, perguntar: bool = True) -> dict:
     from app.services import estornos
 
     estornos.parear(db, entidade_id, dias)  # pagamento devolvido pelo banco: a saída e o estorno se anulam
+    _desfazer_antecipados(db, entidade_id)
     debitos_t = db.scalars(
         select(Transacao).join(ContaFinanceira).where(
             ContaFinanceira.entidade_id == entidade_id, Transacao.valor < 0, Transacao.conciliada.is_(False),

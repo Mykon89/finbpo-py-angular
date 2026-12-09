@@ -217,6 +217,7 @@ class BaixaLer(ORM):
     transacao_id: int | None
     data: date
     valor: Decimal
+    transacao_descricao: str | None = None
 
 
 class TituloLer(ORM):

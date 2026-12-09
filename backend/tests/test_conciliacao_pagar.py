@@ -85,7 +85,7 @@ def test_seis_passadas(client, corretora):
     aluguel = c.titulo("ALUGUEL SALA", "1200", date(2026, 11, 5))
 
     d1 = c.debito("2575", date(2026, 11, 6), "PIX", kette)                          # fornecedor+valor (2 contas)
-    d2 = c.debito("113.12", date(2026, 11, 4), "PIX", luz)                          # fornecedor+valor aprox. (variável)
+    d2 = c.debito("113.12", date(2026, 11, 16), "PIX", luz)                          # fornecedor+valor aprox. (variável)
     d3 = c.debito("520", date(2026, 11, 5), "DEB.TIT.COMPE TX COND SL 102")        # descrição+desconto
     d4 = c.debito("1520", date(2026, 10, 29), "PIX PEDIDO 701DA742", cat=va)       # categoria+valor (2 contas)
     d5 = c.debito("1200", date(2026, 11, 6), "PAG BOLETO")                          # valor+data
@@ -309,3 +309,39 @@ def test_estorno_anula_um_dos_pagamentos_e_o_outro_continua(client, corretora):
 
     decisoes.gerar_categorias(c.db, eid)
     assert not c.db.scalars(select(Pendencia).where(Pendencia.tipo == "categoria", Pendencia.status == "aberta")).all()
+
+
+def test_pix_antigo_nao_quita_conta_do_mes_seguinte_e_versao_anterior_desfeita(client, corretora):
+    from app.models import Baixa
+
+    c = Cenario(corretora["id"])
+    pessoa = c.cp("FULANO PRESTADOR")
+    nov = c.titulo("NFS 2 - FULANO", "700", date(2026, 11, 10), pessoa)
+    dez = c.titulo("NFS 3 - FULANO", "700", date(2026, 12, 10), pessoa)
+    c.debito("700", date(2026, 11, 9), "PIX", pessoa)
+    c.debito("700", date(2026, 10, 20), "PIX", pessoa)  # 51 dias antes de dezembro: não quita sozinho
+    c.rodar()
+    for t in (nov, dez):
+        c.db.refresh(t)
+    assert nov.status == StatusTitulo.PAGO and dez.status == StatusTitulo.ABERTO
+    # baixa automática da versão anterior (Pix 35 dias antes do vencimento) é desfeita; a manual fica
+    out = c.titulo("NFS 4 - FULANO", "700", date(2027, 1, 10), pessoa)
+    jan = c.titulo("NFS 5 - FULANO", "700", date(2027, 2, 10), pessoa)
+    t_out, t_jan = c.debito("700", date(2026, 12, 6), "PIX", pessoa), c.debito("700", date(2027, 1, 6), "PIX", pessoa)
+    for tit, t in ((out, t_out), (jan, t_jan)):
+        c.db.add(Baixa(titulo_id=tit.id, transacao_id=t.id, data=t.data, valor=Decimal("700")))
+        t.conciliada, tit.status = True, StatusTitulo.PAGO
+    out.observacao = "conciliado (fornecedor+valor)"
+    c.rodar()
+    for t in (out, jan, dez):
+        c.db.refresh(t)
+    assert out.status == StatusTitulo.ABERTO and not out.observacao
+    assert dez.status == StatusTitulo.PAGO and dez.baixas[0].transacao_id == t_out.id  # o Pix de 06/12 era de dezembro
+    assert jan.status == StatusTitulo.PAGO
+    # a tela mostra qual lançamento do banco quitou e permite desfazer
+    eid = corretora["id"]
+    lst = {t["descricao"]: t for t in client.get(f"/api/entidades/{eid}/titulos?tipo=pagar").json()}
+    b = lst["NFS 3 - FULANO"]["baixas"][0]
+    assert b["transacao_descricao"] == "PIX"
+    r = client.delete(f"/api/entidades/{eid}/titulos/{lst['NFS 3 - FULANO']['id']}/baixas/{b['id']}")
+    assert r.status_code == 200 and r.json()["status"] == "aberto"

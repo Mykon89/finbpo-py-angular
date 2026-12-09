@@ -280,6 +280,16 @@ import {
                     📎
                   </button>
                 }
+                @for (b of t.baixas; track b.id) {
+                  <div class="sutil baixa" [title]="b.transacao_descricao || ''">
+                    pago {{ b.data | dataBr }} ·
+                    {{
+                      b.transacao_id
+                        ? 'banco: ' + (b.transacao_descricao || 'lançamento ' + b.transacao_id)
+                        : 'baixa manual'
+                    }}
+                  </div>
+                }
                 @if (t.linha_digitavel && (t.status === 'aberto' || t.status === 'parcial')) {
                   <button
                     type="button"
@@ -298,6 +308,16 @@ import {
                 <span class="status" [attr.data-s]="t.status">{{ t.status }}</span>
               </td>
               <td class="acoes">
+                @for (b of t.baixas; track b.id) {
+                  <button
+                    type="button"
+                    class="link"
+                    title="Desfaz a baixa: a conta volta a ficar em aberto e o lançamento do banco fica livre"
+                    (click)="desfazerBaixa(t, b.id)"
+                  >
+                    Desfazer baixa{{ t.baixas.length > 1 ? ' ' + (b.data | dataBr) : '' }}
+                  </button>
+                }
                 @if (t.status === 'aberto' || t.status === 'parcial') {
                   <button type="button" (click)="baixar(t)">Baixar</button>
                   <button type="button" class="link" (click)="editar(t)">Editar</button>
@@ -371,6 +391,9 @@ import {
       flex-direction: row;
       gap: 6px;
       align-items: center;
+    }
+    .baixa {
+      font-size: 0.8rem;
     }
     .acoes {
       white-space: nowrap;
@@ -567,6 +590,13 @@ export class Titulos {
         },
         error: (e) => this.erroEdicao.set(mensagemErro(e)),
       });
+  }
+
+  desfazerBaixa(t: Titulo, baixaId: number) {
+    this.api.estornarBaixa(t.entidade_id, t.id, baixaId).subscribe({
+      next: () => this.carregar(),
+      error: (e) => alert(mensagemErro(e)),
+    });
   }
 
   cancelar(t: Titulo) {

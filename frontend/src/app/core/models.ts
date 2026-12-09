@@ -141,6 +141,7 @@ export interface Baixa {
   transacao_id: number | null;
   data: string;
   valor: string;
+  transacao_descricao?: string | null;
 }
 
 export interface Titulo {

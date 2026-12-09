@@ -424,6 +424,9 @@ export class Api {
   ) {
     return this.http.patch<Titulo>(`${this.e(eid)}/titulos/${id}`, dados);
   }
+  estornarBaixa(eid: number, id: number, baixaId: number) {
+    return this.http.delete<Titulo>(`${this.e(eid)}/titulos/${id}/baixas/${baixaId}`);
+  }
   cancelarTitulo(eid: number, id: number) {
     return this.http.post<Titulo>(`${this.e(eid)}/titulos/${id}/cancelar`, {});
   }
