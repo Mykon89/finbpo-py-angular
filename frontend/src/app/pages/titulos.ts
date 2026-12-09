@@ -233,6 +233,7 @@ import {
               <td class="acoes">
                 @if (t.status === 'aberto' || t.status === 'parcial') {
                   <button type="button" (click)="baixar(t)">Baixar</button>
+                  <button type="button" class="link" (click)="mudarVencimento(t)">Vencimento</button>
                   @if (!t.baixas.length) {
                     <button type="button" class="link" (click)="cancelar(t)">Cancelar</button>
                   }
@@ -446,6 +447,21 @@ export class Titulos {
     const data = prompt('Data da baixa (AAAA-MM-DD)', this.hoje);
     if (!data) return;
     this.api.baixarTitulo(t.entidade_id, t.id, data).subscribe({
+      next: () => this.carregar(),
+      error: (e) => alert(mensagemErro(e)),
+    });
+  }
+
+  mudarVencimento(t: Titulo) {
+    const novo = prompt('Novo vencimento (AAAA-MM-DD)', t.vencimento);
+    if (!novo || novo === t.vencimento) return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(novo)) return alert('Data inválida: use AAAA-MM-DD');
+    const dia = Number(novo.slice(8));
+    const proximas = confirm(
+      `Mudar também as próximas contas desta mesma conta para o dia ${dia}?\n\n` +
+        'OK = muda esta e as dos próximos meses · Cancelar = só esta',
+    );
+    this.api.mudarVencimento(t.entidade_id, t.id, novo, proximas).subscribe({
       next: () => this.carregar(),
       error: (e) => alert(mensagemErro(e)),
     });

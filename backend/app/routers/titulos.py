@@ -131,8 +131,13 @@ def atualizar(titulo_id: int, dados: TituloAtualizar, entidade: EntidadeDep, db:
     if titulo.status in (StatusTitulo.PAGO, StatusTitulo.CANCELADO):
         raise HTTPException(409, "Título pago ou cancelado não pode ser alterado")
     _validar_refs(db, entidade.id, dados)
-    for k, v in dados.model_dump(exclude_unset=True).items():
+    antes = titulo.vencimento
+    for k, v in dados.model_dump(exclude_unset=True, exclude={"aplicar_proximas"}).items():
         setattr(titulo, k, v.replace(day=1) if k == "competencia" and v else v)
+    if dados.aplicar_proximas and dados.vencimento and dados.vencimento != antes:
+        from app.services.recorrencias import mudar_vencimento_proximas
+
+        mudar_vencimento_proximas(db, titulo, antes)
     atualizar_status(titulo)
     db.commit()
     return titulo

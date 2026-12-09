@@ -205,6 +205,8 @@ class TituloAtualizar(BaseModel):
     categoria_id: int | None = None
     centro_custo_id: int | None = None
     observacao: str | None = None
+    # vencimento mudado: as próximas contas da mesma conta (recorrência, parcelas ou mesma descrição) acompanham
+    aplicar_proximas: bool = False
 
 
 class BaixaLer(ORM):

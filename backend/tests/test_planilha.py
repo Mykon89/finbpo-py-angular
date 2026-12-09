@@ -202,3 +202,37 @@ def test_reimportar_planilha_traz_so_o_que_falta_e_nao_desfaz_o_arquivo(client, 
     assert not db.scalar(select(ExtratoComissao.id).where(ExtratoComissao.codigo == "YOU-18112026-1"))
     r = client.post(f"/api/entidades/{eid}/importar-planilha", files={"arquivo": ("p.xlsx", buf.getvalue())})
     assert r.json()["comissoes"] == 0
+
+
+def test_mudar_vencimento_muda_as_proximas_da_mesma_conta(client, corretora):
+    eid = corretora["id"]
+    base = f"/api/entidades/{eid}/titulos"
+    # recorrência: as próximas e as que ainda serão geradas acompanham o dia novo
+    r = client.post(f"/api/entidades/{eid}/recorrencias",
+                    json={"descricao": "ALUGUEL {MES}", "valor": 100, "frequencia": "mensal", "dia": 10,
+                          "inicio": "2026-12-01", "contraparte_nome": "Imobiliaria Ficticia"}).json()
+    ts = client.post(f"/api/entidades/{eid}/recorrencias/gerar?ate=2027-02-28&recorrencia_id={r['id']}").json()
+    assert [t["vencimento"] for t in ts] == ["2026-12-10", "2027-01-10", "2027-02-10"]
+    res = client.patch(f"{base}/{ts[0]['id']}", json={"vencimento": "2026-12-15", "aplicar_proximas": True})
+    assert res.status_code == 200, res.text
+    venc = {t["descricao"]: t["vencimento"] for t in client.get(f"{base}?tipo=pagar").json()}
+    assert [venc[f"ALUGUEL {m}"] for m in ("12/2026", "01/2027", "02/2027")] == ["2026-12-15", "2027-01-15", "2027-02-15"]
+    novos = client.post(f"/api/entidades/{eid}/recorrencias/gerar?ate=2027-03-31&recorrencia_id={r['id']}").json()
+    assert [t["vencimento"] for t in novos] == ["2027-03-15"]
+    # parcelas: só as seguintes; dia 31 vira o último dia em fevereiro
+    ps = client.post(base, json={"tipo": "pagar", "descricao": "NOTEBOOK", "valor": "300", "vencimento": "2026-11-05",
+                                 "parcelas": 4}).json()
+    client.patch(f"{base}/{ps[1]['id']}", json={"vencimento": "2026-12-31", "aplicar_proximas": True})
+    ps = sorted((t for t in client.get(f"{base}?tipo=pagar").json() if t["descricao"].startswith("NOTEBOOK")),
+                key=lambda t: t["parcela"])
+    assert [t["vencimento"] for t in ps] == ["2026-11-05", "2026-12-31", "2027-01-31", "2027-02-28"]
+    # contas soltas (planilha): mesma descrição sem o mês; outra conta não muda; sem a opção só muda a própria
+    for d, v in (("INTERNET 12/2026", "2026-12-20"), ("INTERNET 01/2027", "2027-01-20"), ("ENERGIA 01/2027", "2027-01-20")):
+        client.post(base, json={"tipo": "pagar", "descricao": d, "valor": "50", "vencimento": v})
+    soltas = {t["descricao"]: t for t in client.get(f"{base}?tipo=pagar").json()}
+    client.patch(f"{base}/{soltas['INTERNET 12/2026']['id']}", json={"vencimento": "2026-12-08", "aplicar_proximas": True})
+    soltas = {t["descricao"]: t["vencimento"] for t in client.get(f"{base}?tipo=pagar").json()}
+    assert (soltas["INTERNET 01/2027"], soltas["ENERGIA 01/2027"]) == ("2027-01-08", "2027-01-20")
+    client.patch(f"{base}/{ts[1]['id']}", json={"vencimento": "2027-01-02"})
+    venc = {t["descricao"]: t["vencimento"] for t in client.get(f"{base}?tipo=pagar").json()}
+    assert (venc["ALUGUEL 01/2027"], venc["ALUGUEL 02/2027"]) == ("2027-01-02", "2027-02-15")

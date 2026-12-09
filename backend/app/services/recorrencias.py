@@ -1,5 +1,6 @@
 """Geração de títulos a partir de recorrências (mensal, semanal, anual, parcelada...) com dias úteis bancários."""
 
+import re
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from functools import lru_cache
@@ -7,7 +8,7 @@ from functools import lru_cache
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import AjusteDiaUtil, Frequencia, Recorrencia, Titulo
+from app.models import AjusteDiaUtil, Frequencia, Recorrencia, StatusTitulo, Titulo
 
 
 def _pascoa(ano: int) -> date:
@@ -162,3 +163,35 @@ def gerar(db: Session, entidade_id: int, ate: date, recorrencia_id: int | None =
             por_texto.add((r.contraparte_id, desc.strip().upper(), venc.year, venc.month))
     db.flush()
     return novos
+
+
+def _desc_base(t: str) -> str:
+    """Descrição sem mês/ano/parcela ("ALUGUEL 11/2026", "SEGURO 3/10", "INTERNET NOV") para achar a mesma conta."""
+    t = re.sub(r"\b(JAN|FEV|MAR|ABR|MAI|JUN|JUL|AGO|SET|OUT|NOV|DEZ)[A-Z]*\b", " ", (t or "").upper())
+    return " ".join(re.sub(r"[\d/\-.]+", " ", t).split())
+
+
+def mudar_vencimento_proximas(db: Session, titulo: Titulo, antes: date) -> int:
+    """Vencimento de uma conta mudado: as próximas da mesma conta (mesma recorrência, mesmas parcelas ou, para as que
+    vieram da planilha, mesma contraparte e descrição) em aberto passam para o mesmo dia, cada uma no seu mês (adiar
+    uma conta para o mês seguinte não empurra as outras). A recorrência guarda o dia novo, para as que ainda serão geradas. Devolve quantas mudou."""
+    novo = titulo.vencimento
+    filtro = [Titulo.entidade_id == titulo.entidade_id, Titulo.tipo == titulo.tipo, Titulo.id != titulo.id,
+              Titulo.vencimento > antes, Titulo.status.in_([StatusTitulo.ABERTO, StatusTitulo.PARCIAL])]
+    if titulo.recorrencia_id:
+        filtro.append(Titulo.recorrencia_id == titulo.recorrencia_id)
+    elif titulo.grupo_parcelas:
+        filtro.append(Titulo.grupo_parcelas == titulo.grupo_parcelas)
+    else:
+        filtro.append(Titulo.contraparte_id == titulo.contraparte_id if titulo.contraparte_id else Titulo.contraparte_id.is_(None))
+    base = _desc_base(titulo.descricao)
+    feitos = 0
+    for t in db.scalars(select(Titulo).where(*filtro)):
+        if not (titulo.recorrencia_id or titulo.grupo_parcelas) and _desc_base(t.descricao) != base:
+            continue
+        t.vencimento = _dia_no_mes(t.vencimento.year, t.vencimento.month, novo.day)
+        feitos += 1
+    r = db.get(Recorrencia, titulo.recorrencia_id) if titulo.recorrencia_id else None
+    if r and r.frequencia not in (Frequencia.SEMANAL, Frequencia.QUINZENAL, Frequencia.UNICA):
+        r.dia, r.dia_util, r.ajuste = novo.day, None, AjusteDiaUtil.NENHUM
+    return feitos
