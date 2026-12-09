@@ -386,3 +386,82 @@ def test_desvincular_lancamento_do_banco_nao_volta_a_ligar(client, corretora):
     c.rodar()
     c.db.expire_all()
     assert c.db.get(Titulo, certa.id).status == StatusTitulo.PAGO
+
+
+def test_desfazer_baixa_desfaz_desconto_juros_e_conta_lancada_do_banco(client, corretora):
+    from app.models import Baixa, RegraAprendida
+    from app.services.conciliacao_pagar import _limpar_desfeitos
+
+    eid = corretora["id"]
+    c = Cenario(eid)
+    p = c.cp("ZETA SERVICOS")
+    # pago a menos (desconto) e pago a mais (juros) pela passada de valor aproximado de conta variável
+    menos = c.titulo("NFS 1 - ZETA", "100", date(2026, 11, 10), p, natureza=Natureza.VARIAVEL)
+    mais = c.titulo("NFS 2 - ZETA", "200", date(2026, 11, 20), p, natureza=Natureza.VARIAVEL)
+    d1 = c.debito("97", date(2026, 11, 10), "PIX ZETA", p)
+    d2 = c.debito("204", date(2026, 11, 20), "PIX ZETA", p)
+    c.rodar()
+    c.db.expire_all()
+    m1, m2 = c.db.get(Titulo, menos.id), c.db.get(Titulo, mais.id)
+    assert m1.status == StatusTitulo.PAGO and m2.status == StatusTitulo.PAGO
+    assert m1.desconto == Decimal("3") and m2.valor == Decimal("204")
+    for trn in (d1, d2):
+        assert client.post(f"/api/entidades/{eid}/transacoes/{trn.id}/desvincular").status_code == 200
+    c.db.expire_all()
+    m1, m2 = c.db.get(Titulo, menos.id), c.db.get(Titulo, mais.id)
+    assert (m1.status, m1.desconto, m1.valor) == (StatusTitulo.ABERTO, Decimal("0"), Decimal("100"))
+    assert (m2.status, m2.valor) == (StatusTitulo.ABERTO, Decimal("200"))
+    assert "conciliado" not in (m1.observacao or "") and "acréscimo" not in (m2.observacao or "")
+    # conta criada a partir do lançamento do banco: desvincular cancela (não vira conta em aberto)
+    trn = c.debito("15", date(2026, 11, 5), "TARIFA X")
+    from app.services.conciliacao_pagar import _lancar_pago
+
+    lanc = _lancar_pago(c.db, eid, trn, None, None, "TARIFA X")
+    c.db.commit()
+    assert client.post(f"/api/entidades/{eid}/transacoes/{trn.id}/desvincular").status_code == 200
+    c.db.expire_all()
+    assert c.db.get(Titulo, lanc.id).status == StatusTitulo.CANCELADO
+    # versão anterior: baixa removida sem limpar o resto -> a conciliação limpa sozinha
+    velho = c.titulo("NFS 3 - ZETA", "50", date(2026, 11, 25), p)
+    velho.desconto, velho.observacao = Decimal("5"), "conciliado (fornecedor+desconto)"
+    c.db.commit()
+    assert _limpar_desfeitos(c.db, eid) >= 1
+    assert (velho.desconto, velho.observacao, velho.status) == (Decimal("0"), None, StatusTitulo.ABERTO)
+    # recusa sobrevive à reimportação do lançamento (id novo, mesmo hash)
+    h, conta = d1.hash, d1.conta_id
+    c.db.delete(c.db.get(Transacao, d1.id))
+    c.db.commit()
+    novo = Transacao(conta_id=conta, data=date(2026, 11, 10), valor=Decimal("-97"), descricao="PIX ZETA",
+                     origem=OrigemTransacao.OFX, hash=h, contraparte_id=p.id, contraparte_nome=p.nome)
+    c.db.add(novo)
+    c.db.commit()
+    assert f"{novo.id}:tit:{menos.id}" in decisoes.vinculos_recusados(c.db, eid)
+    c.rodar()
+    c.db.expire_all()
+    assert not c.db.scalar(select(Baixa).where(Baixa.transacao_id == novo.id, Baixa.titulo_id == menos.id))
+    assert c.db.scalar(select(RegraAprendida).where(RegraAprendida.chave == f"{d1.id}:tit:{menos.id}")).acao["hash"] == h
+
+
+def test_lancamento_manual_cedo_nao_e_desfeito_por_marca_antiga(client, corretora):
+    from app.models import Baixa
+    from app.services.conciliacao import vincular
+
+    eid = corretora["id"]
+    c = Cenario(eid)
+    p = c.cp("OMEGA LTDA")
+    tit = c.titulo("NFS 7 - OMEGA", "300", date(2026, 11, 12), p)
+    errado = c.debito("300", date(2026, 11, 11), "PIX OMEGA", p)
+    c.rodar()
+    c.db.expire_all()
+    assert "conciliado (" in c.db.get(Titulo, tit.id).observacao
+    client.post(f"/api/entidades/{eid}/transacoes/{errado.id}/desvincular")
+    certo = c.debito("300", date(2026, 10, 30), "PIX OMEGA ANTECIPADO", p)
+    c.db.commit()
+    t = c.db.get(Titulo, tit.id)
+    c.db.refresh(t)
+    vincular(c.db, certo, t)  # o usuário liga à mão um pagamento adiantado (13 dias antes)
+    c.db.commit()
+    c.rodar()
+    c.db.expire_all()
+    assert c.db.scalar(select(Baixa).where(Baixa.transacao_id == certo.id, Baixa.titulo_id == tit.id))
+    assert c.db.get(Titulo, tit.id).status == StatusTitulo.PAGO

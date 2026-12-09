@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, signal } from '@angular/core';
+import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Api } from '../core/api';
 import { mensagemErro } from '../core/auth';
@@ -205,6 +205,7 @@ export class Verificacao {
   erro = signal('');
   copiado = signal(false);
   aberto = signal<string | null>(null);
+  private pedido = 0;
   ordenadas = computed(() => {
     const peso = (v: VerificacaoDados) => (!v.total ? 2 : v.gravidade === 'erro' ? 0 : 1);
     return [...(this.dados()?.verificacoes ?? [])].sort((a, b) => peso(a) - peso(b));
@@ -214,14 +215,14 @@ export class Verificacao {
 
   constructor() {
     effect(() => {
-      if (this.ent.id()) this.rodar();
+      if (this.ent.id()) untracked(() => this.rodar()); // só ao trocar de empresa; a data usa o botão
     });
   }
 
   private padrao() {
     const d = new Date();
-    d.setMonth(d.getMonth() - 2, 1);
-    return d.toISOString().slice(0, 10);
+    const m = new Date(d.getFullYear(), d.getMonth() - 2, 1); // data local (toISOString seria UTC)
+    return `${m.getFullYear()}-${String(m.getMonth() + 1).padStart(2, '0')}-01`;
   }
 
   rodar() {
@@ -229,8 +230,10 @@ export class Verificacao {
     if (!eid) return;
     this.carregando.set(true);
     this.erro.set('');
+    const pedido = ++this.pedido;
     this.api.integridade(eid, this.desde()).subscribe({
       next: (d) => {
+        if (pedido !== this.pedido) return; // chegou depois de um pedido mais novo
         this.dados.set(d);
         this.carregando.set(false);
       },

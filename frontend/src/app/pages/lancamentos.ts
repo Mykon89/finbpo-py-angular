@@ -234,6 +234,13 @@ export class Lancamentos {
   desvincular(t: Transacao) {
     const eid = this.ent.id();
     if (!eid) return;
+    const lista = (t.vinculos ?? []).map((v) => `- ${v.descricao}`).join('\n');
+    if (
+      !confirm(
+        `Desvincular este lançamento de:\n${lista}\n\nA conta volta a ficar em aberto e o sistema não liga mais este lançamento a ela.`,
+      )
+    )
+      return;
     this.api.desvincularTransacao(eid, t.id).subscribe({
       next: (n) => this.transacoes.update((l) => l.map((x) => (x.id === n.id ? n : x))),
       error: (e) => alert(mensagemErro(e)),

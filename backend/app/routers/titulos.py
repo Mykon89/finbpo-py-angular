@@ -217,13 +217,13 @@ def estornar_baixa(titulo_id: int, baixa_id: int, entidade: EntidadeDep, db: DB)
     if baixa.transacao_id:
         trn = db.get(Transacao, baixa.transacao_id)
         if trn:
-            trn.conciliada = False
             from app.services import decisoes
 
             decisoes.recusar_vinculo(db, entidade.id, trn.id, f"tit:{titulo.id}",
                                      f"Não ligar o lançamento de {trn.data:%d/%m/%Y} (R$ {abs(trn.valor)}) à conta {titulo.descricao}"[:255])
-    titulo.baixas.remove(baixa)
-    atualizar_status(titulo)
+    from app.services.conciliacao_pagar import desfazer_baixa
+
+    desfazer_baixa(db, titulo, baixa)
     db.flush()
     _repasses(db, entidade.id, titulo)
     db.commit()

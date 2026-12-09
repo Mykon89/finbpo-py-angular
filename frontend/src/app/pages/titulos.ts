@@ -660,6 +660,12 @@ export class Titulos {
   desfazerRevisao(b: BaixaRevisao) {
     const eid = this.ent.id();
     if (!eid) return;
+    if (
+      !confirm(
+        `Desfazer a baixa de "${b.descricao}" pelo lançamento "${b.banco}"?\nA conta volta a ficar em aberto.`,
+      )
+    )
+      return;
     this.api.estornarBaixa(eid, b.titulo_id, b.baixa_id).subscribe({
       next: () => {
         this.revisao.update((l) => (l ?? []).filter((x) => x.baixa_id !== b.baixa_id));
@@ -670,6 +676,7 @@ export class Titulos {
   }
 
   desfazerBaixa(t: Titulo, baixaId: number) {
+    if (!confirm(`Desfazer a baixa de "${t.descricao}"?\nA conta volta a ficar em aberto.`)) return;
     this.api.estornarBaixa(t.entidade_id, t.id, baixaId).subscribe({
       next: () => this.carregar(),
       error: (e) => alert(mensagemErro(e)),

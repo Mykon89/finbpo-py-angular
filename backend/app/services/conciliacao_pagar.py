@@ -17,10 +17,11 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models import (
+    Baixa,
     Categoria,
     ContaFinanceira,
     Contraparte,
@@ -203,6 +204,63 @@ _AUTO = re.compile(r"\s*·?\s*conciliado \((fornecedor\+valor|fornecedor\+valor 
                    r"categoria\+valor|valor\+data|regra aprendida|pagamento de vários títulos aprendido)\)")
 
 
+_ACRESC = re.compile(r"\s*·?\s*pago com acréscimo de R\$ ([\d.]+)")
+_AJUSTE = re.compile(r"\s*·?\s*previsto R\$ ([\d.]+), ajustado ao pago R\$ ([\d.]+)")
+LANCADO_DO_BANCO = "Lançado a partir do banco"
+
+
+def _reverter_ajustes(tit: Titulo) -> None:
+    """A conta ficou sem nenhum pagamento do banco: desfaz o que a conciliação mudou nela junto com a baixa (desconto,
+    acréscimo de juros, valor ajustado ao pago, marca "conciliado (...)"). Conta criada só a partir do lançamento do
+    banco é cancelada: ela não existia antes dele."""
+    if tit.status == StatusTitulo.CANCELADO or any(b.transacao_id for b in tit.baixas):
+        return
+    obs = tit.observacao or ""
+    if obs.startswith(LANCADO_DO_BANCO) and not tit.baixas:
+        tit.status = StatusTitulo.CANCELADO
+        tit.observacao = f"{obs} · cancelado: o lançamento do banco foi desvinculado"[:2000]
+        return
+    if _AUTO.search(obs):
+        tit.desconto = Decimal(0)  # desconto (pago a menos) veio da conciliação desfeita
+    for m in _ACRESC.finditer(obs):
+        tit.valor -= Decimal(m.group(1))
+    aj = _AJUSTE.search(obs)
+    if aj and not tit.anexo_nome:  # ajuste feito por boleto/documento anexado continua valendo
+        tit.valor = Decimal(aj.group(1))
+        obs = _AJUSTE.sub("", obs)
+    tit.observacao = _ACRESC.sub("", _AUTO.sub("", obs)).strip(" ·") or None
+    atualizar_status(tit)
+
+
+def desfazer_baixa(db: Session, tit: Titulo, baixa) -> None:
+    """Tira uma baixa (Desfazer na conta, Desvincular no banco, limpeza automática) sem deixar resto da conciliação."""
+    trn = db.get(Transacao, baixa.transacao_id) if baixa.transacao_id else None
+    tit.baixas.remove(baixa)
+    db.flush()
+    if trn:
+        outras = db.scalar(select(func.count()).select_from(Baixa).where(Baixa.transacao_id == trn.id))
+        trn.conciliada = bool(outras)
+    _reverter_ajustes(tit)
+    atualizar_status(tit)
+
+
+def _limpar_desfeitos(db: Session, entidade_id: int) -> int:
+    """Versões anteriores desfaziam a baixa e deixavam a marca/desconto/acréscimo da conciliação na conta (ou a conta
+    criada a partir do banco em aberto): limpa as contas sem nenhuma baixa que ainda carregam esse resto."""
+    n = 0
+    for tit in db.scalars(select(Titulo).options(selectinload(Titulo.baixas)).where(
+            Titulo.entidade_id == entidade_id, Titulo.tipo == TipoTitulo.PAGAR, Titulo.observacao.is_not(None),
+            Titulo.status != StatusTitulo.CANCELADO)):
+        obs = tit.observacao or ""
+        if tit.baixas or not (_AUTO.search(obs) or _ACRESC.search(obs) or obs.startswith(LANCADO_DO_BANCO)):
+            continue
+        _reverter_ajustes(tit)
+        n += 1
+    if n:
+        db.flush()
+    return n
+
+
 def _desfazer_antecipados(db: Session, entidade_id: int) -> int:
     """Versão anterior conciliava sozinha débitos de até 45 dias antes do vencimento: a baixa automática que ficou fora
     do limite atual é desfeita (o débito volta a procurar a conta certa ou vira pergunta). Baixa feita à mão fica."""
@@ -215,15 +273,7 @@ def _desfazer_antecipados(db: Session, entidade_id: int) -> int:
         if not ruins:
             continue
         for b in ruins:
-            t = db.get(Transacao, b.transacao_id)
-            if t:
-                t.conciliada = False
-            tit.baixas.remove(b)
-            db.delete(b)
-        if not tit.baixas:
-            tit.observacao = _AUTO.sub("", tit.observacao).strip(" ·") or None
-            tit.desconto = Decimal(0)  # desconto/acréscimo vieram da conciliação desfeita
-        atualizar_status(tit)
+            desfazer_baixa(db, tit, b)
         n += 1
     if n:
         db.flush()
@@ -235,6 +285,7 @@ def conciliar_pagar(db: Session, entidade_id: int, dias: int = 180, perguntar: b
 
     estornos.parear(db, entidade_id, dias)  # pagamento devolvido pelo banco: a saída e o estorno se anulam
     _desfazer_antecipados(db, entidade_id)
+    _limpar_desfeitos(db, entidade_id)
     debitos_t = db.scalars(
         select(Transacao).join(ContaFinanceira).where(
             ContaFinanceira.entidade_id == entidade_id, Transacao.valor < 0, Transacao.conciliada.is_(False),
@@ -331,7 +382,7 @@ def conciliar_pagar(db: Session, entidade_id: int, dias: int = 180, perguntar: b
 def _lancar_pago(db, entidade_id: int, t: Transacao, contraparte_id: int | None, categoria_id: int | None, descricao: str) -> Titulo:
     tit = Titulo(entidade_id=entidade_id, tipo=TipoTitulo.PAGAR, descricao=descricao[:255], contraparte_id=contraparte_id,
                  categoria_id=categoria_id, competencia=t.data.replace(day=1), vencimento=t.data, valor=-t.valor,
-                 natureza=Natureza.VARIAVEL, observacao="Lançado a partir do banco")
+                 natureza=Natureza.VARIAVEL, observacao=LANCADO_DO_BANCO)
     db.add(tit)
     db.flush()
     vincular(db, t, tit, -t.valor)

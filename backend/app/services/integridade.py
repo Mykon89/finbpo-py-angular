@@ -97,9 +97,12 @@ def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | Non
         if t.status in (StatusTitulo.ABERTO, StatusTitulo.PARCIAL):
             abertas[(t.tipo, t.saldo)].append(t)
 
-    from app.services.decisoes import vinculos_recusados
+    from app.services import decisoes
 
-    recusados = vinculos_recusados(db, eid)  # o usuário já disse que não é par
+    recusados = decisoes.vinculos_recusados(db, eid)  # o usuário já disse que não é par
+
+    def _ignorado(tr: Transacao) -> bool:
+        return bool(decisoes.regra(db, eid, "ignorar_lancamento", decisoes._grupo_transacao(tr)[0]))
 
     def _par(tr: Transacao) -> str | None:
         tipo = TipoTitulo.PAGAR if tr.valor < 0 else TipoTitulo.RECEBER
@@ -120,6 +123,8 @@ def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | Non
     for t in trs:
         bs, es = baixas_tr.get(t.id, []), exts_tr.get(t.id, [])
         if not bs and not es:
+            if t.conciliada and _ignorado(t):
+                continue  # tarifa/transferência que o usuário mandou ignorar: certo não ter conta ligada
             (sem if t.conciliada else pend).add({**_tr(t), "possivel_conta": _par(t)}, t.valor)
             continue
         ligado = sum((b.valor for b in bs), Decimal("0")) + sum(

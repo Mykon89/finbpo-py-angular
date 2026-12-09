@@ -31,6 +31,9 @@ def test_verificacao_acusa_cada_erro_plantado_e_nao_grava(client, corretora):
     # conciliado sem vínculo
     marc = c.debito("33", date(2026, 11, 9), "ALGO MARCADO")
     marc.conciliada = True
+    tarifa = c.debito("12", date(2026, 11, 9), "TARIFA IGNORADA")  # usuário mandou ignorar: não é problema
+    tarifa.conciliada = True
+    decisoes.aprender(c.db, eid, "ignorar_lancamento", decisoes._grupo_transacao(tarifa)[0], "ignorar", {}, None)
     # valor ligado diferente do lançamento
     t_soma = c.titulo("NFS 5 - X", "100", date(2026, 11, 12))
     d_soma = c.debito("150", date(2026, 11, 12), "PIX X")

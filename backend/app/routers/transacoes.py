@@ -97,7 +97,7 @@ def desvincular(transacao_id: int, entidade: EntidadeDep, db: DB, usuario: Usuar
     """Vínculo errado: solta o lançamento de tudo que ele quitou (contas voltam a ficar em aberto, extratos de comissão
     a receber) e o sistema não refaz esses pares sozinho; o lançamento volta para a conciliação."""
     from app.models import Baixa, ExtratoComissao
-    from app.services.conciliacao import atualizar_status
+    from app.services.conciliacao_pagar import desfazer_baixa
     from app.services.parceiros import abater_pagamentos
 
     t = obter_do_escopo(db, Transacao, transacao_id, entidade.id)
@@ -106,9 +106,7 @@ def desvincular(transacao_id: int, entidade: EntidadeDep, db: DB, usuario: Usuar
         tit = b.titulo
         decisoes.recusar_vinculo(db, entidade.id, t.id, f"tit:{tit.id}",
                                  f"Não ligar o lançamento de {t.data:%d/%m/%Y} (R$ {abs(t.valor)}) à conta {tit.descricao}"[:255], usuario.id)
-        tit.baixas.remove(b)
-        db.delete(b)
-        atualizar_status(tit)
+        desfazer_baixa(db, tit, b)  # também desfaz desconto/juros/ajuste da conciliação
         pagou_conta = pagou_conta or tit.tipo.value == "pagar"
     for e in db.scalars(select(ExtratoComissao).where(ExtratoComissao.transacao_id == t.id)).all():
         decisoes.recusar_vinculo(db, entidade.id, t.id, f"ext:{e.id}",

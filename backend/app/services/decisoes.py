@@ -77,13 +77,27 @@ def recusar_vinculo(db: Session, entidade_id: int, transacao_id: int, alvo: str,
                     usuario_id: int | None = None) -> None:
     """Vínculo desfeito pelo usuário (lançamento do banco x conta/extrato): a conciliação automática não refaz esse par.
     `alvo`: "tit:<id>" (conta a pagar/receber) ou "ext:<id>" (extrato de comissão)."""
-    aprender(db, entidade_id, "nao_vincular", f"{transacao_id}:{alvo}", descricao, {}, usuario_id)
+    t = db.get(Transacao, transacao_id)
+    # conta+hash identificam o lançamento mesmo se o extrato for apagado e importado de novo (o id muda)
+    acao = {"conta_id": t.conta_id, "hash": t.hash} if t else {}
+    aprender(db, entidade_id, "nao_vincular", f"{transacao_id}:{alvo}", descricao, acao, usuario_id)
 
 
 def vinculos_recusados(db: Session, entidade_id: int) -> set[str]:
-    """Pares "<transacao_id>:tit:<id>" / "<transacao_id>:ext:<id>" que não podem ser ligados sozinhos."""
-    return set(db.scalars(select(RegraAprendida.chave).where(
-        RegraAprendida.entidade_id == entidade_id, RegraAprendida.tipo == "nao_vincular", RegraAprendida.ativa.is_(True))))
+    """Pares "<transacao_id>:tit:<id>" / "<transacao_id>:ext:<id>" que não podem ser ligados sozinhos. Lançamento
+    reimportado (id novo, mesmo conta+hash) continua recusado."""
+    regras = db.scalars(select(RegraAprendida).where(
+        RegraAprendida.entidade_id == entidade_id, RegraAprendida.tipo == "nao_vincular", RegraAprendida.ativa.is_(True))).all()
+    saida = {r.chave for r in regras}
+    por_hash = {(r.acao["conta_id"], r.acao["hash"]): r.chave.split(":", 1)[1] for r in regras
+                if (r.acao or {}).get("hash") and (r.acao or {}).get("conta_id")}
+    if por_hash:
+        for tid, cid, h in db.execute(select(Transacao.id, Transacao.conta_id, Transacao.hash).where(
+                Transacao.hash.in_({h for _, h in por_hash}))):
+            alvo = por_hash.get((cid, h))
+            if alvo:
+                saida.add(f"{tid}:{alvo}")
+    return saida
 
 
 def perguntar(db: Session, entidade_id: int, tipo: str, chave: str, titulo: str, descricao: str, contexto: dict,
