@@ -826,3 +826,33 @@ def test_comissao_do_mes_de_quem_recebe_no_mes_seguinte_fica_para_o_proximo(clie
     db.commit()
     p = next(x for x in client.get(f"/api/entidades/{eid}/parceiros").json()["parceiros"] if x["id"] == pid)
     assert p["a_pagar"] == 70 and p["proximo_mes"] == 50
+
+
+def test_resposta_sempre_vale_depois_do_combinado_da_planilha(client, corretora):
+    """CM COMERCIO: planilha com 01/03..03/03 (combinado encerrado), mas o usuário respondeu na Central que as
+    próximas parcelas são do RAMON ('sempre'): geram repasse."""
+    from app.services import decisoes
+
+    eid = corretora["id"]
+    hoje = RECENTE
+    pid = _parceiro(client, eid, nome="Ramon Teste", pct=0.5)
+    db = _db()
+    for n in (1, 2, 3):
+        r = RepasseParceiro(entidade_id=eid, parceiro_id=pid, data=hoje - timedelta(days=30 - n), cliente="CM TESTE LTDA",
+                            tipo="comissao", origem="planilha", manual=True, bruta=Decimal("100"), valor=Decimal("100"),
+                            situacao="quitado", pago_em=hoje - timedelta(days=20), parcela=f"0{n}/03")
+        db.add(r)
+    cheia = _com(db, eid, "CM TESTE LTDA", "4257.62", "RAMON TESTE", data=hoje - timedelta(days=8), h="cm3")
+    c = _com(db, eid, "CM TESTE LTDA", "85.15", None, data=hoje - timedelta(days=5), h="cm4")
+    db.commit()
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    assert not _db().scalars(select(RepasseParceiro).where(RepasseParceiro.comissao_id == c.id)).all()  # encerrado
+    db = _db()
+    decisoes.aprender(db, eid, "parceiro_continua", f"PORTO|{__import__('app.services.parceiros', fromlist=['x'])._nome_chave('CM TESTE LTDA')}",
+                      "CM → RAMON", {"parceiro": "RAMON TESTE"}, None)
+    db.commit()
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    r = _db().scalars(select(RepasseParceiro).where(RepasseParceiro.comissao_id == c.id)).one()
+    assert r.valor == Decimal("42.58") and r.situacao == "pendente"
+    # a parcela cheia (com parceiro na base, dentro do combinado já pago pela planilha) não volta
+    assert not _db().scalars(select(RepasseParceiro).where(RepasseParceiro.comissao_id == cheia.id)).all()

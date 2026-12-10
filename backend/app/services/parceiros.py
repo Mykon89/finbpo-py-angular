@@ -223,6 +223,7 @@ def _limpar_versao_anterior(db, eid: int) -> int:
 
 CONTINUA = "parceiro_continua"
 _SEM_PARCEIRO = "PARCEIRO: NÃO"  # respondido na Central: essa comissão não tem parceiro
+_CONFIRMADO = "PARCEIRO: CONFIRMADO"  # aplicado pela regra 'sempre' da Central
 
 
 def _chave_continua(c: Comissao) -> str:
@@ -267,6 +268,7 @@ def perguntar_continuacoes(db: Session, eid: int, casar, corte: dict, inicio: da
         if r:  # já respondido com 'sempre'
             if r.acao.get("parceiro"):
                 c.parceiro = r.acao["parceiro"]
+                c.observacao = " | ".join(x for x in (c.observacao, _CONFIRMADO) if x)[:255]
                 aplicadas += 1
             continue
         g = grupos.setdefault(k, ([], set()))
@@ -292,6 +294,20 @@ def perguntar_continuacoes(db: Session, eid: int, casar, corte: dict, inicio: da
             p.status = "resolvida"
             p.resposta = {"opcao": "base", "valores": {}, "sempre": False}
     return aplicadas
+
+
+def _confirmadas(db, eid: int) -> set[int]:
+    """Comissões que o usuário disse na Central serem do parceiro (a pergunta e as aplicadas depois pela regra 'sempre').
+    Só elas passam do combinado da planilha (01/03..03/03): a 3ª parcela cheia, já paga pela planilha, não volta."""
+    from app.models import Pendencia
+
+    ids = set(db.scalars(select(Comissao.id).where(Comissao.entidade_id == eid,
+                                                   Comissao.observacao.like(f"%{_CONFIRMADO}%"))))
+    for pd in db.scalars(select(Pendencia).where(Pendencia.entidade_id == eid, Pendencia.tipo == CONTINUA,
+                                                 Pendencia.status == "resolvida")):
+        if str((pd.resposta or {}).get("opcao", "")).startswith("p:"):
+            ids.update((pd.contexto or {}).get("ids", []))
+    return ids
 
 
 def _resp_continua(db, p, opcao, valores, sempre, uid):
@@ -373,6 +389,9 @@ def sincronizar(db: Session, eid: int, hoje: date | None = None) -> dict:
             historico[r.parceiro_id].append(r)
     perguntar_continuacoes(db, eid, casar, corte, inicio, produtoras)
     db.flush()
+    # respondido na Central que as próximas parcelas do cliente são do parceiro: vale mesmo depois do combinado
+    # da planilha ('01/03..03/03' completas)
+    confirmados = _confirmadas(db, eid)
     q = select(Comissao).where(Comissao.entidade_id == eid, Comissao.parceiro.is_not(None))
     for c in db.scalars(q.order_by(Comissao.data, Comissao.id)):
         achou = None if norm(c.parceiro) in produtoras else casar(c.parceiro)  # indicação da produtora: plano dela
@@ -403,7 +422,7 @@ def sincronizar(db: Session, eid: int, hoje: date | None = None) -> dict:
                 removidos += 1
             continue
         p, regra = achou
-        if encerrados and _do_encerrado(c, p.id, encerrados):
+        if encerrados and _do_encerrado(c, p.id, encerrados) and c.id not in confirmados:
             if r and not r.manual and (r.situacao != "quitado" or r.pago_auto):
                 db.delete(r)  # já pago pela planilha (parcelas N/M completas); o resto não é do parceiro
                 apagados.add(r.id)
