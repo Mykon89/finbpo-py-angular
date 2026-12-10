@@ -839,7 +839,7 @@ def test_resposta_sempre_vale_depois_do_combinado_da_planilha(client, corretora)
     db = _db()
     for n in (1, 2, 3):
         r = RepasseParceiro(entidade_id=eid, parceiro_id=pid, data=hoje - timedelta(days=30 - n), cliente="CM TESTE LTDA",
-                            tipo="comissao", origem="planilha", manual=True, bruta=Decimal("100"), valor=Decimal("100"),
+                            tipo="comissao", origem="planilha", manual=True, bruta=Decimal("4257.62"), valor=Decimal("1809.49"),
                             situacao="quitado", pago_em=hoje - timedelta(days=20), parcela=f"0{n}/03")
         db.add(r)
     cheia = _com(db, eid, "CM TESTE LTDA", "4257.62", "RAMON TESTE", data=hoje - timedelta(days=8), h="cm3")
@@ -854,5 +854,43 @@ def test_resposta_sempre_vale_depois_do_combinado_da_planilha(client, corretora)
     client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
     r = _db().scalars(select(RepasseParceiro).where(RepasseParceiro.comissao_id == c.id)).one()
     assert r.valor == Decimal("42.58") and r.situacao == "pendente"
-    # a parcela cheia (com parceiro na base, dentro do combinado já pago pela planilha) não volta
-    assert not _db().scalars(select(RepasseParceiro).where(RepasseParceiro.comissao_id == cheia.id)).all()
+    # a parcela cheia (com parceiro na base, dentro do combinado já pago pela planilha) não vira repasse novo
+    assert all(x.origem == "planilha" and x.situacao == "quitado"
+               for x in _db().scalars(select(RepasseParceiro).where(RepasseParceiro.comissao_id == cheia.id)))
+
+
+def test_terceira_parcela_cheia_com_outro_valor_na_base_e_a_paga_pela_planilha(client, corretora):
+    """JC BOMBAS: planilha 01/03, 02/03 (ligadas à base) e 03/03 (não ligada), todas pagas. A base tem a 3ª com outra
+    bruta (4.878,53): não gera repasse. As mensalidades pequenas seguintes são do parceiro só com o 'sempre'."""
+    from app.services import decisoes
+    from app.services.parceiros import _nome_chave
+
+    eid = corretora["id"]
+    hoje = RECENTE
+    pid = _parceiro(client, eid, nome="Ramon Teste", pct=0.5)
+    db = _db()
+    d0 = hoje - timedelta(days=24)
+    for n, dias in ((1, 0), (2, 3), (3, 6)):
+        db.add(RepasseParceiro(entidade_id=eid, parceiro_id=pid, data=d0 + timedelta(days=dias), cliente="JC TESTE BOMBAS",
+                               tipo="comissao", origem="planilha", manual=True, bruta=Decimal("2578.71"),
+                               valor=Decimal("1095.95"), situacao="quitado", pago_em=d0 + timedelta(days=dias + 1),
+                               parcela=f"0{n}/03",
+                               chave_planilha=f"P|RAMON TESTE|x|JC TESTE BOMBAS|2578.71|1095.95|0{n}/03|1"))
+    _com(db, eid, "JC TESTE BOMBAS", "2578.71", "RAMON TESTE", data=d0, h="j1")
+    _com(db, eid, "JC TESTE BOMBAS", "2578.71", "RAMON TESTE", data=d0 + timedelta(days=3), h="j2")
+    cheia = _com(db, eid, "JC TESTE BOMBAS", "4878.53", "RAMON TESTE", data=d0 + timedelta(days=9), h="j3")
+    mensal = _com(db, eid, "JC TESTE BOMBAS", "77.86", "RAMON TESTE", data=d0 + timedelta(days=15), h="j4")
+    db.commit()
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    rs = _db().scalars(select(RepasseParceiro).where(RepasseParceiro.parceiro_id == pid)).all()
+    assert {r.comissao_id for r in rs} - {None} <= {c for c in {r.comissao_id for r in rs if r.origem == "planilha"}}
+    assert not [r for r in rs if r.comissao_id in (cheia.id, mensal.id)]
+    assert all(r.parcela for r in rs if r.origem == "planilha")  # o '01/03' não se perde ao ligar à base
+    db = _db()
+    decisoes.aprender(db, eid, "parceiro_continua", f"PORTO|{_nome_chave('JC TESTE BOMBAS')}", "JC → RAMON",
+                      {"parceiro": "RAMON TESTE"}, None)
+    db.commit()
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    rs = _db().scalars(select(RepasseParceiro).where(RepasseParceiro.parceiro_id == pid,
+                                                     RepasseParceiro.situacao == "pendente")).all()
+    assert [r.comissao_id for r in rs] == [mensal.id]

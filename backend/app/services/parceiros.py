@@ -122,36 +122,45 @@ def _chave_ano_corrigido(chave: str, d: date, ja: set) -> str | None:
     return None
 
 
-def _clientes_encerrados(db, eid: int) -> list[tuple[int, str, int, date]]:
-    """(parceiro, cliente, M, 1ª data) cujas parcelas da planilha '01/03', '02/03', '03/03' estão todas lá: o combinado
+def _clientes_encerrados(db, eid: int) -> list[tuple[int, str, int, date, Decimal]]:
+    """(parceiro, cliente, M, 1ª data, maior bruta) cujas parcelas da planilha '01/03', '02/03', '03/03' estão todas lá: o combinado
     terminou e a planilha já tem tudo. Comissões seguintes do cliente (ex.: saúde 2,5% vitalício) não geram repasse."""
     grupos: dict[tuple[int, str], list] = defaultdict(list)
+    # todas as linhas da planilha, também as já ligadas à base (JC BOMBAS: 01/03 e 02/03 ligadas, 03/03 não); a
+    # parcela apagada ao ligar (versão anterior) volta pela chave da planilha
     for r in db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid, RepasseParceiro.origem == "planilha",
-                                                      RepasseParceiro.parcela.is_not(None), RepasseParceiro.comissao_id.is_(None))):
-        m = _NM.match(r.parcela or "")
+                                                      RepasseParceiro.acordo_id.is_(None))):
+        m = _NM.match(r.parcela or "") or _NM.match(_parcela_da_chave(r.chave_planilha))
         k = _nome_chave(r.cliente)
         if m and k:  # 'JC BOMBAS INJETORAS E OLEOS' e '... LUBRIFICANTES LTD' são o mesmo cliente
             k = next((k2 for p2, k2 in grupos if p2 == r.parceiro_id and nomes_batem(k, k2)), k)
-            grupos[(r.parceiro_id, k)].append((int(m[1]), int(m[2]), r.data))
+            grupos[(r.parceiro_id, k)].append((int(m[1]), int(m[2]), r.data, r.bruta or Decimal("0")))
     out = []
     for (pid, k), lst in grupos.items():
-        for tot in {t for _n, t, _d in lst}:
-            ns = {n for n, t, _d in lst if t == tot}
+        for tot in {t for _n, t, _d, _b in lst}:
+            ns = {n for n, t, _d, _b in lst if t == tot}
             if 1 < tot <= 24 and set(range(1, tot + 1)) <= ns:
-                out.append((pid, k, tot, min(d for _n, t, d in lst if t == tot)))
+                out.append((pid, k, tot, min(d for _n, t, d, _b in lst if t == tot),
+                            max(b for _n, t, _d, b in lst if t == tot)))
     return out
 
 
-def _do_encerrado(c, pid: int, encerrados) -> bool:
+def _parcela_da_chave(chave: str | None) -> str:
+    partes = (chave or "").split("|")
+    return partes[6].strip() if len(partes) > 7 else ""
+
+
+def _do_encerrado(c, pid: int, encerrados) -> Decimal | None:
+    """Maior bruta da planilha do combinado encerrado que cobre a comissão (None: não é de combinado encerrado)."""
     k = _nome_chave(c.cliente)
     if not k:
-        return False
-    for p2, k2, tot, ini in encerrados:
+        return None
+    for p2, k2, tot, ini, ref in encerrados:
         if p2 == pid and nomes_batem(k, k2):
             n = _parcela_num(c)
             if n and n > tot or not n and c.data < mais_meses(ini, 13):
-                return True
-    return False
+                return ref
+    return None
 
 
 def inicio_regras(db, eid: int, hoje: date | None = None) -> date:
@@ -392,6 +401,10 @@ def sincronizar(db: Session, eid: int, hoje: date | None = None) -> dict:
     # respondido na Central que as próximas parcelas do cliente são do parceiro: vale mesmo depois do combinado
     # da planilha ('01/03..03/03' completas)
     confirmados = _confirmadas(db, eid)
+    from app.models import RegraAprendida
+    sempre = {r.chave for r in db.scalars(select(RegraAprendida).where(
+        RegraAprendida.entidade_id == eid, RegraAprendida.tipo == CONTINUA, RegraAprendida.ativa.is_(True)))
+        if (r.acao or {}).get("parceiro")}
     q = select(Comissao).where(Comissao.entidade_id == eid, Comissao.parceiro.is_not(None))
     for c in db.scalars(q.order_by(Comissao.data, Comissao.id)):
         achou = None if norm(c.parceiro) in produtoras else casar(c.parceiro)  # indicação da produtora: plano dela
@@ -422,7 +435,11 @@ def sincronizar(db: Session, eid: int, hoje: date | None = None) -> dict:
                 removidos += 1
             continue
         p, regra = achou
-        if encerrados and _do_encerrado(c, p.id, encerrados) and c.id not in confirmados:
+        ref = _do_encerrado(c, p.id, encerrados) if encerrados else None
+        # combinado da planilha encerrado: a parcela cheia (metade ou mais da bruta da planilha) já foi paga por ela
+        # (JC BOMBAS 4.878,53 em 24/03 = a 03/03 paga em 27/03); as pequenas seguintes (2,5% vitalício) só são do
+        # parceiro se o usuário disse na Central
+        if ref is not None and (c.bruta >= ref / 2 or (c.id not in confirmados and _chave_continua(c) not in sempre)):
             if r and not r.manual and (r.situacao != "quitado" or r.pago_auto):
                 db.delete(r)  # já pago pela planilha (parcelas N/M completas); o resto não é do parceiro
                 apagados.add(r.id)
@@ -441,7 +458,9 @@ def sincronizar(db: Session, eid: int, hoje: date | None = None) -> dict:
             novos += 1
         r.comissao_hash = c.hash
         r.data, r.seguradora, r.ramo, r.cliente = c.data, c.seguradora, c.ramo_detalhe or c.ramo, c.cliente
-        r.parcela = c.parcela_texto or (str(c.parcela) if c.parcela else None)
+        nova = c.parcela_texto or (str(c.parcela) if c.parcela else None)
+        if nova or r.origem != "planilha":  # a linha da planilha guarda o '02/03' dela se a base não diz a parcela
+            r.parcela = nova
         if r.situacao != "quitado" and not r.manual:
             r.parceiro_id, r.bruta = p.id, c.bruta
             _aplicar_regra(r, regra)
