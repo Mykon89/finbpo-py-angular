@@ -220,6 +220,30 @@ def _limpar_versao_anterior(db, eid: int) -> int:
     return n
 
 
+def _adotar_historico(c: Comissao, livres: list, regra: dict | None) -> RepasseParceiro | None:
+    """Linha da planilha que a importação não ligou (cliente escrito diferente, data do extrato trocada): mesma pessoa,
+    mesma comissão (bruta) ou mesmo repasse (valor pela regra), em até 120 dias. Na dúvida (duas iguais), nenhuma."""
+    k = _nome_chave(c.cliente)
+    if not k or not livres:
+        return None
+    pct = Decimal(str((regra or {}).get("pct") or 0))
+    cands = []
+    for r in livres:
+        if abs((r.data - c.data).days) > 120 or not nomes_batem(k, _nome_chave(r.cliente)):
+            continue
+        if (r.bruta and abs(r.bruta - c.bruta) <= Decimal("0.02")) or (
+                pct and abs(r.valor - calcular(c.bruta, pct, (regra or {}).get("encargos"))) <= TOL):
+            cands.append(r)
+    if not cands:
+        return None
+    cands.sort(key=lambda r: abs((r.data - c.data).days))
+    if len(cands) > 1 and abs((cands[0].data - c.data).days) == abs((cands[1].data - c.data).days):
+        return None
+    r = cands[0]
+    r.comissao_id, r.comissao_hash = c.id, c.hash
+    return r
+
+
 def sincronizar(db: Session, eid: int, hoje: date | None = None) -> dict:
     _limpar_versao_anterior(db, eid)
     inicio = inicio_regras(db, eid, hoje)
@@ -238,14 +262,34 @@ def sincronizar(db: Session, eid: int, hoje: date | None = None) -> dict:
     novos = religados = removidos = 0
     apagados: set[int] = set()
     sem_cadastro: dict[str, dict] = {}
-    for c in db.scalars(select(Comissao).where(Comissao.entidade_id == eid, Comissao.parceiro.is_not(None),
-                                               Comissao.data >= inicio)):
+    # a base de comissões é a fonte; a planilha PARCEIROS é o histórico de cada parceiro: até a última linha dele vale
+    # o que ela diz (pago / pendente); depois disso toda comissão da base com o nome dele gera repasse
+    fim_hist = dict(db.execute(select(RepasseParceiro.parceiro_id, func.max(RepasseParceiro.data)).where(
+        RepasseParceiro.entidade_id == eid, RepasseParceiro.origem == "planilha", RepasseParceiro.tipo == "comissao",
+        RepasseParceiro.acordo_id.is_(None)).group_by(RepasseParceiro.parceiro_id)).all())
+    corte = {pid: d + timedelta(days=1) for pid, d in fim_hist.items()}
+    historico: dict[int, list[RepasseParceiro]] = defaultdict(list)  # linhas da planilha ainda sem a comissão da base
+    for r in existentes:
+        if r.origem == "planilha" and not r.comissao_id and not r.acordo_id:
+            historico[r.parceiro_id].append(r)
+    q = select(Comissao).where(Comissao.entidade_id == eid, Comissao.parceiro.is_not(None))
+    for c in db.scalars(q.order_by(Comissao.data, Comissao.id)):
         achou = None if norm(c.parceiro) in produtoras else casar(c.parceiro)  # indicação da produtora: plano dela
         r = por_comissao.get(c.id)
         if not r and orfaos.get(c.hash):
             r = orfaos[c.hash].pop(0)
             r.comissao_id = c.id
             religados += 1
+        if achou and not r:
+            r = _adotar_historico(c, historico.get(achou[0].id, []), achou[1])
+            if r:
+                historico[achou[0].id].remove(r)
+                por_comissao[c.id] = r
+                religados += 1
+        if not achou and c.data < inicio:
+            continue  # nome sem cadastro em comissão antiga: só histórico
+        if achou and not r and c.data < corte.get(achou[0].id, inicio):
+            continue  # período coberto pelo histórico do parceiro (ou anterior ao controle): não gera repasse
         if not achou:
             t = norm(c.parceiro)
             if t not in produtoras and not _NAO_NOME.search(t):
@@ -288,9 +332,10 @@ def sincronizar(db: Session, eid: int, hoje: date | None = None) -> dict:
                                                       RepasseParceiro.situacao.in_(("pendente", "aguardando")),
                                                       RepasseParceiro.parceiro_id.in_(so_registro))):
         r.situacao = "sem_repasse"
-    # comissão antiga (antes do início das regras): vira só histórico; repasse automático pendente sai
+    # comissão antiga (antes do histórico/controle do parceiro): vira só histórico; repasse automático pendente sai
     for r in existentes:
-        if r.data < inicio and r.origem == "sistema" and r.situacao != "quitado" and not r.manual and r.id not in apagados:
+        if (r.data < corte.get(r.parceiro_id, inicio) and r.origem == "sistema" and r.situacao != "quitado"
+                and not r.manual and r.id not in apagados):
             db.delete(r)
             apagados.add(r.id)
             removidos += 1
@@ -873,6 +918,74 @@ def _unico_grupo(rs: list, alvo: Decimal, maximo: int = 14) -> list:
     return achados[0] if achados else []
 
 
+def _primeiro_grupo(rs: list, alvo: Decimal, maximo: int = 16) -> list:
+    if not rs or len(rs) > maximo:
+        return []
+    for n in range(1, len(rs) + 1):
+        for comb in combinations(rs, n):
+            if abs(sum(r.valor for r in comb) - alvo) <= TOL:
+                return list(comb)
+    return []
+
+
+def _grupo_em_varias_contas(contas: list, por_parc: dict, usado: dict) -> None:
+    """A planilha dá um grupo como pago num dia, mas foi pago em dois ou mais Pix (ex.: 3.304,99 em 11/09 = 1.621,09
+    em 11/09 + 1.683,89 em 15/09). Quando só um conjunto de Pix do parceiro (até 7 dias depois) fecha o grupo, cada Pix
+    fica com as comissões que fecham o seu valor."""
+    por_p: dict[int, list] = defaultdict(list)
+    for d, _i, t, p, pago in contas:
+        por_p[p.id].append((d, t, pago))
+    for pid, cs in por_p.items():
+        pago_de = {t.id: pago for _d, t, pago in cs}
+        ja: dict[date, list] = defaultdict(list)  # grupo já dividido entre vários Pix numa rodada anterior
+        for r in por_parc.get(pid, []):
+            if r.titulo_id in pago_de and r.situacao == "quitado" and r.pago_em:
+                ja[r.pago_em].append(r)
+        for g in ja.values():
+            tids = {r.titulo_id for r in g}
+            if len(tids) > 1 and abs(sum(r.valor for r in g) - sum(pago_de[t] for t in tids)) <= TOL:
+                for t in tids:
+                    usado[t] = pago_de[t]
+        livres = [r for r in por_parc.get(pid, []) if not r.titulo_id and r.situacao == "quitado" and r.pago_em]
+        dias: dict[date, list] = defaultdict(list)
+        for r in livres:
+            dias[r.pago_em].append(r)
+        for dia, grupo in sorted(dias.items()):
+            total = sum(r.valor for r in grupo)
+            perto = sorted(((d, t, pago) for d, t, pago in cs if not usado[t.id] and -3 <= (d - dia).days <= 7), key=lambda x: (x[0], x[1].id))
+            achados = [comb for n in range(2, min(5, len(perto)) + 1) for comb in combinations(perto, n)
+                       if abs(sum(x[2] for x in comb) - total) <= TOL]
+            if len(achados) != 1:
+                continue
+            resto, plano = sorted(grupo, key=lambda r: (r.data, r.id)), []
+            for _d, t, pago in achados[0][:-1]:
+                g = _primeiro_grupo(resto, pago)
+                if not g:
+                    break
+                plano.append((t, g))
+                resto = [r for r in resto if r not in g]
+            else:
+                plano.append((achados[0][-1][1], resto))
+                for t, g in plano:
+                    for r in g:
+                        r.titulo_id = t.id
+                    usado[t.id] += sum(r.valor for r in g)
+                continue
+            # os Pix não seguem a divisão por comissão (ex.: 1.621,09 + 1.683,89), mas juntos pagam o grupo:
+            # as comissões vão em ordem para cada Pix e todos ficam explicados
+            resto = sorted(grupo, key=lambda r: (r.data, r.id))
+            if len(resto) < len(achados[0]):
+                continue
+            for i, (_d, t, pago) in enumerate(achados[0]):
+                faltam = len(achados[0]) - i - 1  # Pix seguintes: cada um fica com ao menos uma comissão
+                soma = Decimal("0")
+                while resto and (not faltam or (soma < pago - TOL or not soma) and len(resto) > faltam):
+                    r = resto.pop(0)
+                    r.titulo_id = t.id
+                    soma += r.valor
+                usado[t.id] += pago
+
+
 def _quitados_do_pagamento(livres: list, d: date, resta: Decimal) -> list:
     """Quitados (planilha / à mão) que formam este pagamento: os do mesmo dia; senão, dias próximos (até 7) somados
     do mais perto para o mais longe, parando quando fecha o valor."""
@@ -1098,6 +1211,7 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
         p = parceiro_da_conta(t, parceiros, cats, cps)
         if p and p.repassa:
             contas.append((pg[1], t.id, t, p, pg[0]))
+    _grupo_em_varias_contas(contas, por_parc, usado)
     for d, _i, t, p, pago in sorted(contas, key=lambda x: (x[0], x[1])):
         if not p.contraparte_id and t.contraparte_id:
             p.contraparte_id = t.contraparte_id  # aprende: próximas contas dessa contraparte são do parceiro

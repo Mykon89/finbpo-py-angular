@@ -220,8 +220,9 @@ export function textoRegra(pct: number, repassa = true, encargos = 0): string {
 
     @if (painel(); as p) {
       <p class="sutil pequeno">
-        A regra gera repasse para as comissões a partir de <strong>{{ data(p.inicio_regras) }}</strong>. As
-        anteriores ficam como histórico: use a busca.
+        Os repasses vêm da Base de comissões (coluna Parceiro). A planilha PARCEIROS é o histórico: até a última
+        linha de cada parceiro vale o que ela diz (pago / pendente); depois disso, toda comissão da base gera repasse.
+        Parceiro sem histórico: a partir de <strong>{{ data(p.inicio_regras) }}</strong>.
         @if (p.parceiros_desde) {
           Contas a pagar abatem repasses a partir de <strong>{{ data(p.parceiros_desde) }}</strong>.
         }

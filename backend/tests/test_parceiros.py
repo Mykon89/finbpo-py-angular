@@ -677,3 +677,68 @@ def test_verificacao_aponta_parceiro_sem_cadastro_e_pendente_antigo(client, corr
     j = {v["codigo"]: v for v in client.get(url).json()["verificacoes"]}
     assert [i["cliente"] for i in j["repasse_pendente_antigo"]["itens"]] == ["CLIENTE VELHO"]
     assert j["repasse_repetido"]["total"] == 0 and j["comissao_sem_repasse"]["total"] == 0
+
+
+def _hist(db, eid, pid, cliente, d, bruta, valor, situacao="quitado", pago_em=None, comissao=None):
+    db.add(RepasseParceiro(entidade_id=eid, parceiro_id=pid, data=d, cliente=cliente, tipo="comissao", origem="planilha",
+                           manual=True, bruta=Decimal(bruta), valor=Decimal(valor), situacao=situacao, pago_em=pago_em,
+                           comissao_id=comissao.id if comissao else None, chave_planilha=f"{pid}|{cliente}|{d}"))
+
+
+def test_base_gera_repasse_depois_do_historico_de_cada_parceiro(client, corretora):
+    """A comissão vem da base; a planilha é o histórico de cada parceiro. BRENDA: planilha até outubro, comissões de
+    novembro na base ficam a pagar, mesmo com outro parceiro tendo linhas na planilha até o fim de novembro."""
+    eid = corretora["id"]
+    bre = _parceiro(client, eid, nome="Bruna Teste", pct=0.7)
+    out = _parceiro(client, eid, nome="Outro Teste", pct=0.5)
+    db = _db()
+    c_out = _com(db, eid, "CLIENTE OUT", "100.00", "BRUNA TESTE", data=date(2026, 10, 20), h="c-out")
+    _com(db, eid, "CLIENTE SET", "100.00", "BRUNA TESTE", data=date(2026, 9, 10), h="c-set")  # não está na planilha
+    _com(db, eid, "CLIENTE NOV1", "200.00", "BRUNA TESTE", data=date(2026, 11, 5), h="c-nov1")
+    _com(db, eid, "CLIENTE NOV2", "300.00", "BRUNA TESTE", data=date(2026, 11, 13), h="c-nov2")
+    db.flush()
+    _hist(db, eid, bre, "CLIENTE OUT", date(2026, 10, 20), "100", "70", "pendente", comissao=c_out)
+    _hist(db, eid, out, "CLIENTE X", date(2026, 11, 26), "100", "50", "quitado", date(2026, 11, 30))
+    db.commit()
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    rs = {r.cliente: r for r in _db().scalars(select(RepasseParceiro).where(RepasseParceiro.parceiro_id == bre))}
+    assert set(rs) == {"CLIENTE OUT", "CLIENTE NOV1", "CLIENTE NOV2"}  # setembro: período do histórico
+    assert rs["CLIENTE NOV1"].valor == Decimal("140.00") and rs["CLIENTE NOV2"].situacao == "pendente"
+    p = next(x for x in client.get(f"/api/entidades/{eid}/parceiros").json()["parceiros"] if x["id"] == bre)
+    assert p["a_pagar"] == 70 + 140 + 210
+
+
+def test_linha_da_planilha_nao_ligada_e_adotada_pela_comissao(client, corretora):
+    """Linha da planilha que a importação não ligou (cliente abreviado, data trocada) é a mesma comissão da base:
+    não vira repasse em dobro."""
+    eid = corretora["id"]
+    pid = _parceiro(client, eid, nome="Bruna Teste", pct=0.7)
+    db = _db()
+    _com(db, eid, "MARIA PEREIRA BRAGA", "1533.66", "BRUNA TESTE", data=date(2026, 11, 12), h="c-maria")
+    _hist(db, eid, pid, "MARIA PEREIRA BRAGA SILVA", date(2026, 11, 20), "1533.66", "1073.56", "quitado", date(2026, 12, 1))
+    db.commit()
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    rs = _db().scalars(select(RepasseParceiro).where(RepasseParceiro.parceiro_id == pid)).all()
+    assert len(rs) == 1 and rs[0].comissao_id and rs[0].situacao == "quitado"
+
+
+def test_grupo_da_planilha_pago_em_dois_pix(client, corretora):
+    """Planilha: 3 comissões pagas em 11/09; banco: dois Pix (11/09 e 15/09) que somam o grupo, sem seguir a divisão
+    por comissão. Os dois Pix ficam ligados ao grupo e nenhum aparece como pagamento sem repasse."""
+    eid = corretora["id"]
+    pid = _parceiro(client, eid, nome="Bruna Teste", pct=0.7)
+    db = _db()
+    for cli, v in (("A", "1073.56"), ("B", "422.36"), ("C", "1809.07")):
+        _hist(db, eid, pid, f"CLIENTE {cli}", date(2026, 8, 12), "0", v, "quitado", date(2026, 9, 11))
+    db.commit()
+    base = f"/api/entidades/{eid}/titulos"
+    ids = []
+    for dia, v in (("2026-09-11", "1621.09"), ("2026-09-15", "1683.90")):
+        t = client.post(base, json={"tipo": "pagar", "descricao": "PARCEIRA BRUNA TESTE", "valor": v, "vencimento": dia}).json()[0]
+        client.post(f"{base}/{t['id']}/baixar", json={"data": dia, "valor": v})
+        ids.append(t["id"])
+    for _ in range(2):
+        sinc = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()
+        assert sinc["pagamentos"]["sobras"] == []
+        rs = _db().scalars(select(RepasseParceiro)).all()
+        assert all(r.titulo_id in ids for r in rs) and {r.titulo_id for r in rs} == set(ids)
