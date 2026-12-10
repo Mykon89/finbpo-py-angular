@@ -998,6 +998,10 @@ def _inicio_consorcio(mtxt: str, ano: int | None, mes_bloco: int | None, n_pg: i
 # ------------------------------------------------------------------------------------------------ contas a pagar
 
 _CAT_REPASSE = re.compile(r"PARCEIR|REPASSE|COMISS|INDICA")
+# a seguradora pagou à corretora a parte do parceiro (ALEF: "70% ADESÃO PAGA PARA A CONTA ERRADA") e ela repassou
+# o valor inteiro: não é comissão da base, vira lançamento avulso pago por essa conta
+_PASSOU_DIRETO = re.compile(r"CONTA ERRADA|PAG[OA] (?:A|PARA A|NA) CORRETORA|REPASSE INTEGRAL|VALOR INTEGRAL")
+_OBS_PASSOU = "Repasse integral: a seguradora pagou à corretora a parte do parceiro"
 _NAO_REPASSE = re.compile(r"REEMBOLS|\bUBER\b|SALARI|ADIANTAMENT|COMBUSTIV|GASOLINA|PASSAGE|DIARIA|ALIMENTAC|TREINAMENT")
 TOL = Decimal("0.05")
 
@@ -1190,6 +1194,9 @@ def parceiro_da_conta(t: Titulo, parceiros: list[Parceiro], cats: dict[int, str]
     contraparte de uma conta de repasse/comissão (categoria ou texto)."""
     if _NAO_REPASSE.search(norm(t.descricao)):
         return None  # reembolso (uber do treinamento), salário, adiantamento: não é comissão
+    cat = norm(cats.get(t.categoria_id, ""))
+    if cat and not _CAT_REPASSE.search(cat):
+        return None  # categoria de despesa (SARAH: fone do escritório em Materiais de Escritório): reembolso, não repasse
     por_cp = [p for p in parceiros if p.contraparte_id and p.contraparte_id == t.contraparte_id]
     if len(por_cp) == 1:
         return por_cp[0]
@@ -1520,6 +1527,13 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
         # 3) pagamento conjunto de valores fixos (ex.: R$ 212,50 + R$ 495,83 de duas cotas): reconhece as parcelas
         if pago - usado[t.id] > TOL and acordos_p.get(p.id):
             abatidos += _abater_acordos(db, t, d, p, pago - usado[t.id], acordos_p[p.id], por_parc[p.id], usado)
+        if pago - usado[t.id] > TOL and _PASSOU_DIRETO.search(norm(t.descricao)):
+            r = RepasseParceiro(entidade_id=eid, parceiro_id=p.id, tipo="avulso", origem="conta", manual=True,
+                                bruta=Decimal("0"), cliente=(t.descricao or "")[:200], data=d, valor=pago - usado[t.id],
+                                situacao="quitado", pago_em=d, titulo_id=t.id, pago_auto=True, observacao=_OBS_PASSOU)
+            db.add(r)
+            por_parc[p.id].append(r)
+            usado[t.id] = pago
         if pago - usado[t.id] > TOL:
             sobras.append({"titulo_id": t.id, "parceiro_id": p.id, "parceiro": p.nome, "descricao": t.descricao, "data": d,
                            "pago": float(pago), "sem_repasse": float(pago - usado[t.id]),

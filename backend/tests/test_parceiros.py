@@ -967,3 +967,34 @@ def test_estorno_de_outra_apolice_nao_pergunta_se_e_do_parceiro(client, corretor
     client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
     p = _db().scalars(select(Pendencia).where(Pendencia.tipo == "parceiro_continua")).one()
     assert len(p.contexto["ids"]) == 1
+
+
+def test_reembolso_ao_parceiro_e_repasse_integral_nao_ficam_sem_repasse(client, corretora):
+    """SARAH: fone do escritório (Materiais de Escritório) pago a ela é reembolso, não repasse. ALEF: a seguradora
+    pagou à corretora a parte dele e ela repassou o valor inteiro: lançamento avulso pago por essa conta."""
+    from app.models import Categoria, Contraparte, GrupoDRE, Parceiro, Titulo
+
+    eid = corretora["id"]
+    d = RECENTE - timedelta(days=20)
+    sarah = _parceiro(client, eid, nome="Sarah Teste", pct=0.5)
+    alef = _parceiro(client, eid, nome="Alef Teste", pct=0.7)
+    db = _db()
+    cp = Contraparte(entidade_id=eid, nome="SARAH TESTE DA SILVA")
+    cat = Categoria(entidade_id=eid, nome="Materiais de Escritório", grupo_dre=GrupoDRE.DESPESAS_ADMINISTRATIVAS)
+    db.add_all([cp, cat])
+    db.commit()
+    db.get(Parceiro, sarah).contraparte_id = cp.id  # contraparte aprendida pelos repasses dela
+    db.commit()
+    fone = _conta_paga(client, eid, "FONE ESCRITORIO", "50.00", d)
+    t = db.get(Titulo, fone)
+    db.refresh(t)
+    t.categoria_id, t.contraparte_id = cat.id, cp.id
+    db.commit()
+    integral = _conta_paga(client, eid, "PARCEIRO ALEF TESTE 70% ADESÃO PAGA PARA A CONTA ERRADA", "1874.56", d)
+    r1 = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()
+    r2 = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()  # de novo: não duplica
+    for r in (r1, r2):
+        assert not r["pagamentos"]["sobras"], r["pagamentos"]["sobras"]
+    rs = _db().scalars(select(RepasseParceiro).where(RepasseParceiro.titulo_id.in_([fone, integral]))).all()
+    assert [(x.parceiro_id, x.valor, x.situacao, x.tipo) for x in rs] == [(alef, Decimal("1874.56"), "quitado", "avulso")]
+    assert "seguradora pagou à corretora" in rs[0].observacao
