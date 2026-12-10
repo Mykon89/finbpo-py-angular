@@ -1,6 +1,7 @@
 services:
   db:
     image: postgres:16-alpine
+    restart: unless-stopped  # volta sozinho quando o Docker ou o PC reinicia (o conector finbpo depende do backend)
     environment:
       POSTGRES_USER: finbpo
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-finbpo}
@@ -16,6 +17,7 @@ services:
 
   backend:
     build: ./backend
+    restart: unless-stopped  # volta sozinho quando o Docker ou o PC reinicia (o conector finbpo depende do backend)
     env_file: .env  # e-mail (SMTP_*), ALERTAS_*, DADOS_CHAVE etc. vêm do .env
     environment:
       DATABASE_URL: postgresql+psycopg://finbpo:${POSTGRES_PASSWORD:-finbpo}@db:5432/finbpo
@@ -38,6 +40,7 @@ services:
 
   frontend:
     build: ./frontend
+    restart: unless-stopped  # volta sozinho quando o Docker ou o PC reinicia (o conector finbpo depende do backend)
     depends_on:
       - backend
     ports:
