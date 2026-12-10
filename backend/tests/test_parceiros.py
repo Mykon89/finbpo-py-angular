@@ -742,3 +742,87 @@ def test_grupo_da_planilha_pago_em_dois_pix(client, corretora):
         assert sinc["pagamentos"]["sobras"] == []
         rs = _db().scalars(select(RepasseParceiro)).all()
         assert all(r.titulo_id in ids for r in rs) and {r.titulo_id for r in rs} == set(ids)
+
+
+def test_continuacao_do_seguro_sem_parceiro_pergunta_na_central(client, corretora):
+    """TIAGO 7 a 12/12 veio sem parceiro na base, mas o 1 A 6/12 era da BRENDA: pergunta na Central; 'sim' gera o
+    repasse; 'sempre' vale para a próxima parcela. 'Não' marca a comissão e não pergunta de novo."""
+    from app.models import Pendencia
+
+    eid = corretora["id"]
+    hoje = RECENTE
+    pid = _parceiro(client, eid, nome="Bruna Teste", pct=0.7)
+    db = _db()
+    _com(db, eid, "TIAGO TESTE", "198.20", "BRUNA TESTE", data=hoje - timedelta(days=20), h="t1")
+    _com(db, eid, "TIAGO TESTE", "198.18", None, data=hoje - timedelta(days=10), h="t2")
+    _com(db, eid, "OUTRO CLIENTE", "50.00", None, data=hoje - timedelta(days=10), h="o1")  # sem parceiro antes: nada
+    db.commit()
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    ps = _db().scalars(select(Pendencia).where(Pendencia.tipo == "parceiro_continua")).all()
+    assert len(ps) == 1 and ps[0].titulo.startswith("TIAGO TESTE") and ps[0].sugestao == f"p:{pid}"
+    r = client.post(f"/api/entidades/{eid}/pendencias/{ps[0].id}/responder",
+                    json={"opcao": f"p:{pid}", "sempre": True})
+    assert r.status_code == 200, r.text
+    rs = _db().scalars(select(RepasseParceiro).where(RepasseParceiro.parceiro_id == pid)).all()
+    assert sorted(x.valor for x in rs) == [Decimal("138.73"), Decimal("138.74")]
+    # próxima parcela: a regra aprendida aplica sem perguntar
+    db = _db()
+    _com(db, eid, "TIAGO TESTE", "198.18", None, data=hoje - timedelta(days=2), h="t3")
+    db.commit()
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    assert len(_db().scalars(select(RepasseParceiro).where(RepasseParceiro.parceiro_id == pid)).all()) == 3
+    assert not _db().scalars(select(Pendencia).where(Pendencia.tipo == "parceiro_continua",
+                                                     Pendencia.status == "aberta")).all()
+
+
+def test_continuacao_respondida_nao_nao_pergunta_de_novo(client, corretora):
+    from app.models import Pendencia
+
+    eid = corretora["id"]
+    hoje = RECENTE
+    _parceiro(client, eid, nome="Ramon Teste", pct=0.5)
+    db = _db()
+    _com(db, eid, "JC TESTE", "4878.53", "RAMON TESTE", data=hoje - timedelta(days=25), h="j1")
+    _com(db, eid, "JC TESTE", "77.86", None, data=hoje - timedelta(days=10), h="j2")
+    db.commit()
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    p = _db().scalars(select(Pendencia).where(Pendencia.tipo == "parceiro_continua")).one()
+    client.post(f"/api/entidades/{eid}/pendencias/{p.id}/responder", json={"opcao": "nao", "sempre": False})
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    assert not _db().scalars(select(Pendencia).where(Pendencia.tipo == "parceiro_continua",
+                                                     Pendencia.status == "aberta")).all()
+    assert len(_db().scalars(select(RepasseParceiro)).all()) == 1  # só a 1ª (pela regra)
+
+
+def test_pix_fecha_pendentes_com_diferenca_de_centavos_se_for_unico(client, corretora):
+    """BRENDA: Pix de 594,64 paga os 3 pendentes de outubro (595,23), único grupo que fecha com menos de R$ 1."""
+    eid = corretora["id"]
+    hoje = RECENTE
+    pid = _parceiro(client, eid, nome="Bruna Teste", pct=0.7)
+    db = _db()
+    for cli, v in (("TIAGO", "138.74"), ("VAGNER", "285.49"), ("ALBA", "208.51"), ("LUIS", "101.23")):
+        _hist(db, eid, pid, cli, hoje - timedelta(days=40), "0", v, "pendente")
+    db.commit()
+    base = f"/api/entidades/{eid}/titulos"
+    t = client.post(base, json={"tipo": "pagar", "descricao": "BRUNA TESTE PARCEIRA", "valor": "594.64",
+                                "vencimento": hoje.isoformat()}).json()[0]
+    client.post(f"{base}/{t['id']}/baixar", json={"data": hoje.isoformat(), "valor": "594.64"})
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    rs = {r.cliente: r for r in _db().scalars(select(RepasseParceiro))}
+    assert {k for k, r in rs.items() if r.titulo_id == t["id"]} == {"VAGNER", "ALBA", "LUIS"}
+    assert rs["TIAGO"].situacao == "pendente"
+
+
+def test_comissao_do_mes_de_quem_recebe_no_mes_seguinte_fica_para_o_proximo(client, corretora):
+    eid = corretora["id"]
+    hoje = RECENTE
+    pid = _parceiro(client, eid, nome="Bruna Teste", pct=0.7)
+    db = _db()
+    for i in range(6):  # histórico: sempre pago no mês seguinte
+        d = date(2026, 1 + i, 10)
+        _hist(db, eid, pid, f"H{i}", d, "100", "70", "quitado", date(2026, 2 + i, 10))
+    _hist(db, eid, pid, "ANTERIOR", (hoje.replace(day=1) - timedelta(days=5)), "100", "70", "pendente")
+    _hist(db, eid, pid, "DESTE MES", hoje.replace(day=1), "100", "50", "pendente")
+    db.commit()
+    p = next(x for x in client.get(f"/api/entidades/{eid}/parceiros").json()["parceiros"] if x["id"] == pid)
+    assert p["a_pagar"] == 70 and p["proximo_mes"] == 50

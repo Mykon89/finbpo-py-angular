@@ -27,6 +27,8 @@ interface CartaoParceiro {
   observacao: string | null;
   a_pagar: number;
   pendentes: number;
+  proximo_mes: number;
+  proximo_linhas: number;
   atrasado: number;
   pendente_desde: string | null;
   pago_mes: number;
@@ -60,7 +62,14 @@ interface Acordo {
   finalizado: boolean;
 }
 interface Painel {
-  totais: { a_pagar: number; pago_mes: number; pago_ano: number; atrasado: number; aguardando: number };
+  totais: {
+    a_pagar: number;
+    pago_mes: number;
+    pago_ano: number;
+    atrasado: number;
+    aguardando: number;
+    proximo_mes: number;
+  };
   parceiros: CartaoParceiro[];
   inicio_regras: string;
   parceiros_desde: string | null;
@@ -288,6 +297,11 @@ export function textoRegra(pct: number, repassa = true, encargos = 0): string {
         <div class="numero destaque">
           <span>A pagar</span><strong>{{ p.totais.a_pagar | brl }}</strong>
         </div>
+        @if (p.totais.proximo_mes) {
+          <div class="numero" title="Comissões deste mês de quem recebe no mês seguinte">
+            <span>Para o próximo mês</span><strong>{{ p.totais.proximo_mes | brl }}</strong>
+          </div>
+        }
         <div class="numero" [class.alerta]="p.totais.atrasado > 0">
           <span>Pendente há mais de 30 dias</span><strong>{{ p.totais.atrasado | brl }}</strong>
         </div>
@@ -397,6 +411,11 @@ export function textoRegra(pct: number, repassa = true, encargos = 0): string {
               <span class="rotulo"
                 >{{ c.a_pagar < 0 ? 'a descontar (estornos)' : 'a pagar' }} · {{ c.pendentes }} linha(s)</span
               >
+              @if (c.proximo_mes) {
+                <span class="rotulo"
+                  >+ {{ c.proximo_mes | brl }} deste mês ({{ c.proximo_linhas }}), paga no mês seguinte</span
+                >
+              }
               @if (c.aguardando) {
                 <span class="rotulo">+ {{ c.aguardando | brl }} aguardando condição</span>
               }

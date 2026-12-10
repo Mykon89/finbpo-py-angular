@@ -19,6 +19,7 @@ from itertools import combinations
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
+from fastapi import HTTPException
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -220,6 +221,104 @@ def _limpar_versao_anterior(db, eid: int) -> int:
     return n
 
 
+CONTINUA = "parceiro_continua"
+_SEM_PARCEIRO = "PARCEIRO: NÃO"  # respondido na Central: essa comissão não tem parceiro
+
+
+def _chave_continua(c: Comissao) -> str:
+    return f"{norm(c.seguradora)}|{_nome_chave(c.cliente)}"[:255]
+
+
+def perguntar_continuacoes(db: Session, eid: int, casar, corte: dict, inicio: date, produtoras: set) -> int:
+    """Comissão sem parceiro na base que continua um seguro do parceiro (mesmo cliente e seguradora, até 1 ano antes:
+    TIAGO 7 a 12/12 depois do 1 A 6/12 da BRENDA). Não decide sozinho (parcela mensal pode não ser do parceiro: RAMON
+    recebe só as 3 primeiras): pergunta na Central; resposta com 'sempre' vale para as próximas do mesmo cliente."""
+    from app.services import decisoes
+
+    com_rep = dict(db.execute(select(RepasseParceiro.comissao_id, RepasseParceiro.parceiro_id).where(
+        RepasseParceiro.entidade_id == eid, RepasseParceiro.comissao_id.is_not(None))).all())
+    limite = date.today() - timedelta(days=400)
+    cs = db.scalars(select(Comissao).where(Comissao.entidade_id == eid, Comissao.data >= limite - timedelta(days=365))).all()
+    donos: dict[str, list[tuple[date, int]]] = defaultdict(list)
+    sem: list[Comissao] = []
+    for c in cs:
+        pid = com_rep.get(c.id)
+        if not pid and c.parceiro and norm(c.parceiro) not in produtoras:
+            achou = casar(c.parceiro)
+            pid = achou[0].id if achou else None
+        if pid:
+            donos[_chave_continua(c)].append((c.data, pid))
+        elif (not c.parceiro and c.data >= limite and c.bruta and c.origem != "ISADORA"
+              and _SEM_PARCEIRO not in (c.observacao or "")):
+            sem.append(c)
+    if not sem:
+        return 0
+    ativos = {p.id: p for p in db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid, Parceiro.ativo.is_(True),
+                                                                 Parceiro.repassa.is_(True)))}
+    grupos: dict[str, tuple[list[Comissao], set[int]]] = {}
+    aplicadas = 0
+    for c in sem:
+        k = _chave_continua(c)
+        cands = {pid for d, pid in donos.get(k, []) if pid in ativos and 0 < (c.data - d).days <= 365
+                 and c.data >= corte.get(pid, inicio)}
+        if not cands:
+            continue
+        r = decisoes.regra(db, eid, CONTINUA, k)
+        if r:  # já respondido com 'sempre'
+            if r.acao.get("parceiro"):
+                c.parceiro = r.acao["parceiro"]
+                aplicadas += 1
+            continue
+        g = grupos.setdefault(k, ([], set()))
+        g[0].append(c)
+        g[1].update(cands)
+    for k, (lst, cands) in grupos.items():
+        c0 = max(lst, key=lambda c: c.data)
+        nomes = [ativos[pid].nome for pid in sorted(cands, key=lambda i: ativos[i].nome)]
+        opcoes = [{"id": f"p:{pid}", "rotulo": f"Sim, é de {ativos[pid].nome}"} for pid in sorted(cands, key=lambda i: ativos[i].nome)]
+        opcoes.append({"id": "nao", "rotulo": "Não, essa comissão não tem parceiro"})
+        parcelas = ", ".join(sorted({c.parcela_texto or c.data.strftime("%d/%m/%Y") for c in lst}))[:120]
+        decisoes.perguntar(
+            db, eid, CONTINUA, k, f"{c0.cliente[:80]} ({c0.seguradora}) é de {' ou '.join(nomes)}?",
+            f"{len(lst)} comissão(ões) deste cliente sem parceiro na base ({parcelas}), mas o mesmo seguro já era de "
+            f"{' / '.join(nomes)}. Se for, o repasse é gerado. Marque 'sempre' para valer nas próximas parcelas.",
+            {"ids": [c.id for c in lst], "cliente": c0.cliente, "seguradora": c0.seguradora}, opcoes,
+            opcoes[0]["id"] if len(cands) == 1 else None)
+    # perguntas abertas que já se resolveram (parceiro preenchido na base) fecham
+    from app.models import Pendencia
+    for p in db.scalars(select(Pendencia).where(Pendencia.entidade_id == eid, Pendencia.tipo == CONTINUA,
+                                                Pendencia.status == "aberta")):
+        if p.chave not in grupos:
+            p.status = "resolvida"
+            p.resposta = {"opcao": "base", "valores": {}, "sempre": False}
+    return aplicadas
+
+
+def _resp_continua(db, p, opcao, valores, sempre, uid):
+    from app.services import decisoes
+
+    nome = None
+    if opcao.startswith("p:"):
+        par = db.get(Parceiro, int(opcao[2:]))
+        if not par or par.entidade_id != p.entidade_id:
+            raise HTTPException(422, "Parceiro inválido")
+        nome = par.nome
+    for c in db.scalars(select(Comissao).where(Comissao.id.in_(p.contexto.get("ids", [])),
+                                               Comissao.entidade_id == p.entidade_id)):
+        if nome:
+            c.parceiro = nome
+        else:
+            c.observacao = " | ".join(x for x in (c.observacao, _SEM_PARCEIRO) if x)[:255]
+    r = None
+    if sempre:
+        r = decisoes.aprender(db, p.entidade_id, CONTINUA, p.chave,
+                              f"{p.contexto.get('cliente')} ({p.contexto.get('seguradora')}) → {nome or 'sem parceiro'}",
+                              {"parceiro": nome}, uid)
+    db.flush()
+    sincronizar(db, p.entidade_id)
+    return r
+
+
 def _adotar_historico(c: Comissao, livres: list, regra: dict | None) -> RepasseParceiro | None:
     """Linha da planilha que a importação não ligou (cliente escrito diferente, data do extrato trocada): mesma pessoa,
     mesma comissão (bruta) ou mesmo repasse (valor pela regra), em até 120 dias. Na dúvida (duas iguais), nenhuma."""
@@ -272,6 +371,8 @@ def sincronizar(db: Session, eid: int, hoje: date | None = None) -> dict:
     for r in existentes:
         if r.origem == "planilha" and not r.comissao_id and not r.acordo_id:
             historico[r.parceiro_id].append(r)
+    perguntar_continuacoes(db, eid, casar, corte, inicio, produtoras)
+    db.flush()
     q = select(Comissao).where(Comissao.entidade_id == eid, Comissao.parceiro.is_not(None))
     for c in db.scalars(q.order_by(Comissao.data, Comissao.id)):
         achou = None if norm(c.parceiro) in produtoras else casar(c.parceiro)  # indicação da produtora: plano dela
@@ -918,6 +1019,20 @@ def _unico_grupo(rs: list, alvo: Decimal, maximo: int = 14) -> list:
     return achados[0] if achados else []
 
 
+def _unico_proximo(rs: list, alvo: Decimal, tol: Decimal = Decimal("1"), maximo: int = 16) -> list:
+    """O único grupo (qualquer tamanho) que soma o valor com diferença até `tol`; dois ou mais possíveis: nenhum."""
+    if not rs or len(rs) > maximo:
+        return []
+    achado = None
+    for n in range(1, len(rs) + 1):
+        for comb in combinations(rs, n):
+            if abs(sum(r.valor for r in comb) - alvo) <= tol:
+                if achado:
+                    return []
+                achado = list(comb)
+    return achado or []
+
+
 def _primeiro_grupo(rs: list, alvo: Decimal, maximo: int = 16) -> list:
     if not rs or len(rs) > maximo:
         return []
@@ -1263,8 +1378,10 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
         else:
             escolha, soma = exato, sum(r.valor for r in exato)
         if exato is None:
-            # não fecha com os pendentes: não adivinha quais foram pagos (fica como sobra para o usuário dizer)
-            escolha, soma = [], Decimal("0")
+            # não fecha exato: só vale o único grupo de pendentes que fecha com diferença menor que R$ 1 (arredondamento
+            # da planilha / tarifa); senão não adivinha quais foram pagos (fica como sobra para o usuário dizer)
+            escolha = _unico_proximo(pend, resta)
+            soma = sum((r.valor for r in escolha), Decimal("0"))
         for r in escolha:
             r.situacao, r.pago_em, r.titulo_id, r.pago_auto = "quitado", d, t.id, True
             abatidos += 1
@@ -1353,10 +1470,15 @@ def resumo(db, eid: int, hoje: date | None = None) -> dict:
     por: dict[int, list[RepasseParceiro]] = defaultdict(list)
     for r in rs:
         por[r.parceiro_id].append(r)
-    cartoes, tot = [], {"a_pagar": 0.0, "pago_mes": 0.0, "pago_ano": 0.0, "atrasado": 0.0, "aguardando": 0.0}
+    cartoes, tot = [], {"a_pagar": 0.0, "pago_mes": 0.0, "pago_ano": 0.0, "atrasado": 0.0, "aguardando": 0.0,
+                        "proximo_mes": 0.0}
+    mes_seguinte = _paga_no_mes_seguinte(rs)
     for p in ps:
         lst = por.get(p.id, [])
         pend = [r for r in lst if r.situacao == "pendente"]
+        # quem recebe no mês seguinte: comissão deste mês entra no pagamento do mês que vem
+        prox = [r for r in pend if p.id in mes_seguinte and _mes(r.data) >= _mes(hoje)]
+        pend = [r for r in pend if r not in prox]
         pagos = [r for r in lst if r.situacao == "quitado"]
         mais_antigo = min((r.data for r in pend), default=None)
         atrasado = sum(_f(r.valor) for r in pend if (hoje - r.data).days > 30)
@@ -1365,6 +1487,7 @@ def resumo(db, eid: int, hoje: date | None = None) -> dict:
             "repassa": p.repassa, "regras": p.regras or [], "apelidos": p.apelidos or [], "pix": p.pix,
             "observacao": p.observacao, "contraparte_id": p.contraparte_id,
             "a_pagar": round(sum(_f(r.valor) for r in pend), 2), "pendentes": len(pend),
+            "proximo_mes": round(sum(_f(r.valor) for r in prox), 2), "proximo_linhas": len(prox),
             "aguardando": round(sum(_f(r.valor) for r in lst if r.situacao == "aguardando"), 2),
             "atrasado": round(atrasado, 2), "pendente_desde": mais_antigo,
             "pago_mes": round(sum(_f(r.valor) for r in pagos if r.pago_em and (r.pago_em.year, r.pago_em.month) == (hoje.year, hoje.month)), 2),
@@ -1746,3 +1869,13 @@ def buscar(db, eid: int, q: str, limite: int = 200) -> list[dict]:
                     "parceiro": c.parceiro, "fonte": "base"})
     out.sort(key=lambda x: x["data"], reverse=True)
     return out[:limite]
+
+
+def _registrar_pergunta() -> None:
+    from app.services import decisoes
+
+    decisoes.RESPONDER[CONTINUA] = _resp_continua
+    decisoes.TIPOS[CONTINUA] = "Comissão de parceiro?"
+
+
+_registrar_pergunta()

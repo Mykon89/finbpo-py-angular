@@ -926,6 +926,7 @@ def responder(db: Session, p: Pendencia, opcao: str, valores: dict | None, sempr
 def _carregar_extensoes():
     import app.services.conciliacao_pagar  # noqa: F401  (registra os tipos de pergunta do PAGAR)
     import app.services.documentos_pagar  # noqa: F401  (boletos e recibos)
+    import app.services.parceiros  # noqa: F401  (comissão que continua o seguro de um parceiro)
 
 
 def apos_importar_banco(db: Session, entidade_id: int) -> None:
