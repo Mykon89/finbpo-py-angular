@@ -1002,6 +1002,7 @@ _CAT_REPASSE = re.compile(r"PARCEIR|REPASSE|COMISS|INDICA")
 # o valor inteiro: não é comissão da base, vira lançamento avulso pago por essa conta
 _PASSOU_DIRETO = re.compile(r"CONTA ERRADA|PAG[OA] (?:A|PARA A|NA) CORRETORA|REPASSE INTEGRAL|VALOR INTEGRAL")
 _OBS_PASSOU = "Repasse integral: a seguradora pagou à corretora a parte do parceiro"
+_OBS_ANTES = "Comissões anteriores ao histórico da planilha (pago antes do 1º pagamento registrado)"
 _NAO_REPASSE = re.compile(r"REEMBOLS|\bUBER\b|SALARI|ADIANTAMENT|COMBUSTIV|GASOLINA|PASSAGE|DIARIA|ALIMENTAC|TREINAMENT")
 TOL = Decimal("0.05")
 
@@ -1226,13 +1227,17 @@ def _conta_da_produtora(t: Titulo, texto: str, prod: tuple) -> bool:
 
 
 def _abater_acordos(db, t: Titulo, d: date, p: Parceiro, resta: Decimal, acordos: list, rs: list, usado) -> int:
-    from itertools import combinations
+    from itertools import combinations_with_replacement
 
     vals = [a for a in acordos if a.valor and a.valor > 0][:16]
     escolha = None
-    for n in range(1, min(4, len(vals)) + 1):
-        escolha = next((c for c in combinations(vals, n) if abs(sum(a.valor for a in c) - resta) <= TOL), None)
-        if escolha:
+    # a mesma cota pode vir mais de uma vez (HUGO: parcelas 3 e 4 da AF418 + parcela 2 da I0512 numa conta só);
+    # só vale se uma única combinação fecha, com o menor número de parcelas
+    for n in range(1, 5):
+        fecham = {tuple(sorted(a.id for a in c)): c for c in combinations_with_replacement(vals, n)
+                  if abs(sum(a.valor for a in c) - resta) <= TOL}
+        if fecham:
+            escolha = next(iter(fecham.values())) if len(fecham) == 1 else None
             break
     if not escolha:
         return 0
@@ -1456,6 +1461,11 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
     for r in rs:
         por_parc[r.parceiro_id].append(r)
     abatidos, sobras = 0, []
+    # início do histórico de cada parceiro: 1º pagamento registrado na planilha PARCEIROS
+    inicio_hist: dict[int, date] = {}
+    for r in rs:
+        if r.origem == "planilha" and r.pago_em and r.situacao == "quitado":
+            inicio_hist[r.parceiro_id] = min(inicio_hist.get(r.parceiro_id, r.pago_em), r.pago_em)
     contas = []
     for t in titulos.values():
         pg = _pagamento(t)
@@ -1527,6 +1537,18 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
         # 3) pagamento conjunto de valores fixos (ex.: R$ 212,50 + R$ 495,83 de duas cotas): reconhece as parcelas
         if pago - usado[t.id] > TOL and acordos_p.get(p.id):
             abatidos += _abater_acordos(db, t, d, p, pago - usado[t.id], acordos_p[p.id], por_parc[p.id], usado)
+        ini = inicio_hist.get(p.id)
+        if (usado[t.id] <= TOL and ini and d < ini - timedelta(days=ANTES_MAX)
+                and not any(r.origem == "planilha" and r.pago_em and not r.titulo_id and abs((r.pago_em - d).days) <= ANTES_MAX
+                            for r in por_parc[p.id])):
+            # pago antes do histórico começar (LORENA 120,76 em 20/01; 1º pagamento na planilha em 02/04): comissões de
+            # antes de 2026 / sem detalhe; fica no histórico sem ligar a comissão da base
+            r = RepasseParceiro(entidade_id=eid, parceiro_id=p.id, tipo="avulso", origem="conta", manual=True,
+                                bruta=Decimal("0"), cliente=(t.descricao or "")[:200], data=d, valor=pago,
+                                situacao="quitado", pago_em=d, titulo_id=t.id, pago_auto=True, observacao=_OBS_ANTES)
+            db.add(r)
+            por_parc[p.id].append(r)
+            usado[t.id] = pago
         if pago - usado[t.id] > TOL and _PASSOU_DIRETO.search(norm(t.descricao)):
             r = RepasseParceiro(entidade_id=eid, parceiro_id=p.id, tipo="avulso", origem="conta", manual=True,
                                 bruta=Decimal("0"), cliente=(t.descricao or "")[:200], data=d, valor=pago - usado[t.id],
@@ -1538,8 +1560,32 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
             sobras.append({"titulo_id": t.id, "parceiro_id": p.id, "parceiro": p.nome, "descricao": t.descricao, "data": d,
                            "pago": float(pago), "sem_repasse": float(pago - usado[t.id]),
                            "dica": _dica_sobra(t, p, acordos_p.get(p.id, []))})
+    _numerar_parcelas_das_contas([r for lst in por_parc.values() for r in lst], acordos_p)  # inclui as criadas agora
     db.flush()
     return {"abatidos": abatidos, "desfeitos": desfeitos, "sobras": sobras}
+
+
+def _numerar_parcelas_das_contas(rs: list, acordos_p: dict) -> None:
+    """Parcela reconhecida por conta a pagar: numerada pela ordem das datas entre todas as parcelas da cota que
+    aparecem (planilha e contas), contando do fim da lista de pagas (as primeiras foram pagas antes do histórico).
+    HUGO AF418 (5 pagas): contas de 30/01 (2) e 06/03 → 3ª, 4ª e 5ª."""
+    for lst in acordos_p.values():
+        for a in lst:
+            pagos = sorted({int(x) for x in a.pagos or []})
+            if not pagos:
+                continue
+            k = _nome_chave(a.cliente)
+            da_cota = [r for r in rs if r.situacao == "quitado" and (r.acordo_id == a.id or (
+                r.acordo_id is None and r.origem == "planilha" and a.grupo and a.grupo in (r.parcela or "")
+                and k and nomes_batem(k, _nome_chave(r.cliente))))]  # só as pagas: as futuras do acordo não contam
+            if not any(r.acordo_id == a.id and r.origem == "conta" for r in da_cota) or len(da_cota) > len(pagos):
+                continue
+            gc = f"{a.grupo}/{a.cota}" if a.grupo and a.cota else ""
+            fim = pagos[-len(da_cota):]
+            for r, seq in zip(sorted(da_cota, key=lambda r: (r.pago_em or r.data, r.id)), fim, strict=True):
+                if r.acordo_id == a.id and r.origem == "conta" and r.seq != seq:
+                    r.seq = seq
+                    r.parcela = f"{gc} · {seq}ª{'/' + str(a.meses) if a.meses else ''} · pago pela conta".strip(" ·")[:60]
 
 
 # ------------------------------------------------------------------------------------------------ cadastro

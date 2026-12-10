@@ -998,3 +998,42 @@ def test_reembolso_ao_parceiro_e_repasse_integral_nao_ficam_sem_repasse(client, 
     rs = _db().scalars(select(RepasseParceiro).where(RepasseParceiro.titulo_id.in_([fone, integral]))).all()
     assert [(x.parceiro_id, x.valor, x.situacao, x.tipo) for x in rs] == [(alef, Decimal("1874.56"), "quitado", "avulso")]
     assert "seguradora pagou à corretora" in rs[0].observacao
+
+
+def test_conta_com_duas_parcelas_da_mesma_cota_e_uma_de_outra(client, corretora):
+    """HUGO: R$ 920,83 = parcelas 3 e 4 da AF418 (R$ 212,50) + parcela 2 da I0512 (R$ 495,83)."""
+    eid = corretora["id"]
+    hugo = _parceiro(client, eid, nome="Hugo Teste", pct=0.7)
+    d = RECENTE - timedelta(days=40)
+    db = _db()
+    for g, cota, cli, v in (("AF418", "234", "ANA COTA", "212.50"), ("I0512", "0211", "MAYRON COTA", "495.83")):
+        db.add(AcordoParceiro(entidade_id=eid, parceiro_id=hugo, tipo="mensal", grupo=g, cota=cota, cliente=cli,
+                              valor=Decimal(v), inicio=d - timedelta(days=150), meses=12, condicao="calendario", parcela_n=1,
+                              pagos=[1, 2, 3, 4, 5], origem="planilha"))
+    db.commit()
+    tid = _conta_paga(client, eid, "PARCEIRO HUGO TESTE", "920.83", d)
+    r = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()
+    assert not r["pagamentos"]["sobras"], r["pagamentos"]["sobras"]
+    rs = _db().scalars(select(RepasseParceiro).where(RepasseParceiro.titulo_id == tid)).all()
+    assert sorted(x.valor for x in rs) == [Decimal("212.50"), Decimal("212.50"), Decimal("495.83")]
+    assert sorted(x.seq for x in rs if x.cliente == "ANA COTA") == [4, 5]  # as últimas pagas da cota, em ordem de data
+
+
+def test_pagamento_antes_do_historico_do_parceiro_vira_historico(client, corretora):
+    """LORENA/RAMON/TRUST/ANDREZA: pago antes do 1º pagamento registrado na planilha = comissão de antes do histórico,
+    fica no histórico sem ligar à base. Perto de um pagamento da planilha ainda sem conta: continua para conferir."""
+    eid = corretora["id"]
+    lorena = _parceiro(client, eid, nome="Lorena Teste", pct=0.4)
+    fabi = _parceiro(client, eid, nome="Fabi Teste", pct=0.7)
+    ini = RECENTE - timedelta(days=30)
+    db = _db()
+    _hist(db, eid, lorena, "CLIENTE L", ini - timedelta(days=10), "100", "40", "quitado", ini)
+    _hist(db, eid, fabi, "CLIENTE F", ini - timedelta(days=10), "1000", "700", "quitado", ini)
+    db.commit()
+    antes = _conta_paga(client, eid, "PARCEIRA LORENA TESTE", "120.76", ini - timedelta(days=70))
+    perto = _conta_paga(client, eid, "PARCEIRA FABI TESTE", "500.00", ini - timedelta(days=11))  # FABI: 09/01 x 20/01
+    r = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()
+    assert [s["titulo_id"] for s in r["pagamentos"]["sobras"]] == [perto]
+    [h] = _db().scalars(select(RepasseParceiro).where(RepasseParceiro.titulo_id == antes)).all()
+    assert (h.parceiro_id, h.valor, h.situacao, h.tipo) == (lorena, Decimal("120.76"), "quitado", "avulso")
+    assert "anteriores ao histórico" in h.observacao
