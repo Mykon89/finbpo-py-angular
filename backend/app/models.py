@@ -373,6 +373,18 @@ class ExtratoComissao(Base):
     transacao_id: Mapped[int | None] = mapped_column(ForeignKey("transacao.id", ondelete="SET NULL"))  # crédito no banco
 
 
+class ExtratoCredito(Base):
+    """Crédito a mais de um extrato pago em partes (ex.: Bradesco R$ 853,18 = R$ 810,82 + R$ 42,36 no mesmo dia).
+    O 1º crédito fica em `ExtratoComissao.transacao_id`; os outros ficam aqui."""
+
+    __tablename__ = "extrato_credito"
+    __table_args__ = (UniqueConstraint("extrato_id", "transacao_id", name="uq_extrato_credito"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    extrato_id: Mapped[int] = mapped_column(ForeignKey("extrato_comissao.id", ondelete="CASCADE"), index=True)
+    transacao_id: Mapped[int] = mapped_column(ForeignKey("transacao.id", ondelete="CASCADE"), index=True)
+
+
 class Comissao(Base):
     """Uma linha de comissão (apólice/parcela) de um extrato de seguradora — aba BASE da planilha."""
 

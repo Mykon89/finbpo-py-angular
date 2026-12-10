@@ -168,8 +168,62 @@ def casar_ja_baixados(db: Session, entidade_id: int, dias: int = 3) -> int:
     return feitos
 
 
+def planilha_vence_palpite(db: Session, entidade_id: int, dias: int = 3) -> int:
+    """Conta paga pela planilha (baixa sem banco) cujo débito do banco a conciliação automática ligou a OUTRA conta do
+    mesmo fornecedor e mesmo valor: o mesmo pagamento contava duas vezes. A planilha é o registro de quem pagou: o débito
+    passa para a baixa da planilha e a conta do palpite volta a ficar em aberto (aparece como vencida, se for o caso).
+    Só mexe em vínculo automático (marca "conciliado (...)"); vínculo feito à mão ou recusado pelo usuário fica."""
+    from app.models import Baixa
+    from app.services.conciliacao_pagar import _AUTO, desfazer_baixa
+    from app.services.decisoes import vinculos_recusados
+
+    tol = Decimal("0.05")
+    manuais = db.scalars(select(Baixa).join(Titulo).options(selectinload(Baixa.titulo)).where(
+        Titulo.entidade_id == entidade_id, Titulo.tipo == TipoTitulo.PAGAR, Titulo.status != StatusTitulo.CANCELADO,
+        Baixa.transacao_id.is_(None))).all()
+    if not manuais:
+        return 0
+    recusados = vinculos_recusados(db, entidade_id)
+    feitos = 0
+    for x in manuais:
+        tit = x.titulo
+        if not tit.contraparte_id:
+            continue
+        ts = db.scalars(select(Transacao).join(ContaFinanceira).where(
+            ContaFinanceira.entidade_id == entidade_id, Transacao.valor < 0, Transacao.conciliada.is_(True),
+            Transacao.data.between(x.data - timedelta(days=dias), x.data + timedelta(days=dias)))).all()
+        ts = sorted((t for t in ts if abs(-t.valor - x.valor) <= tol and f"{t.id}:tit:{tit.id}" not in recusados),
+                    key=lambda t: abs((t.data - x.data).days))
+        for t in ts:
+            bs = db.scalars(select(Baixa).options(selectinload(Baixa.titulo)).where(Baixa.transacao_id == t.id)).all()
+            if len(bs) != 1:
+                continue
+            outra = bs[0].titulo
+            if (outra.id == tit.id or outra.contraparte_id != tit.contraparte_id or abs(bs[0].valor - x.valor) > tol
+                    or not _AUTO.search(outra.observacao or "")):
+                continue
+            desfazer_baixa(db, outra, bs[0])
+            outra.observacao = ((outra.observacao or "") + f" · baixa automática desfeita: o débito de {t.data:%d/%m/%Y} "
+                                f"pagou {tit.descricao} (baixa da planilha)").strip(" ·")[:2000]
+            x.transacao_id = t.id
+            t.conciliada = True
+            feitos += 1
+            break
+    if feitos:
+        db.commit()
+    return feitos
+
+
 def conciliar_entidade(db: Session, entidade_id: int, tolerancia: int | None = None) -> ResultadoConciliacao:
+    from app.services.conciliacao_pagar import _desfazer_antecipados, _limpar_desfeitos
+
+    # antes de ligar o que a planilha já pagou: solta os débitos que a versão anterior ligou a contas que só vencem
+    # depois (senão o débito solto só acha a baixa da planilha na conciliação seguinte)
+    _desfazer_antecipados(db, entidade_id)
+    _limpar_desfeitos(db, entidade_id)
+    db.flush()
     ja = casar_ja_baixados(db, entidade_id)  # planilha já deu baixa: só liga ao banco
+    ja += planilha_vence_palpite(db, entidade_id)
     tol = settings.conciliacao_tolerancia_dias if tolerancia is None else tolerancia
     pendentes = db.scalars(
         select(Transacao)

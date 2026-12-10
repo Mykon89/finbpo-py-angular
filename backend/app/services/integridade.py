@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models import (
@@ -88,6 +88,37 @@ def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | Non
             baixas_tr[b.transacao_id].append(b)
         for e in db.scalars(select(ExtratoComissao).where(ExtratoComissao.transacao_id.in_(lote))):
             exts_tr[e.transacao_id].append(e)
+    from app.services import extrato_creditos
+
+    for tid, es in extrato_creditos.extratos_por_transacao(db, ids_tr).items():  # extrato pago em vários créditos
+        exts_tr[tid].extend(es)
+    partes = extrato_creditos.creditos_do_extrato(db, [e.id for es in exts_tr.values() for e in es])
+    valor_tr = {t.id: t.valor for t in trs}
+    fora = {i for e_id, tids in partes.items() for i in tids} | {
+        e.transacao_id for es in exts_tr.values() for e in es if e.id in partes}
+    fora -= set(valor_tr)
+    if fora:  # crédito de fora do período que pagou parte do mesmo extrato
+        valor_tr.update(db.execute(select(Transacao.id, Transacao.valor).where(Transacao.id.in_(fora))).tuples().all())
+
+    def _parte(e: ExtratoComissao, t: Transacao) -> Decimal:
+        """Quanto do extrato cabe a este crédito: o extrato inteiro ou, se ele foi pago em vários créditos, a parte
+        proporcional (soma das partes = recebido: cada crédito confere; soma diferente: aparece nos créditos)."""
+        rec = e.recebido_valor if e.recebido_valor is not None else e.liquido
+        if e.id not in partes:
+            return rec
+        total = sum((valor_tr[i] for i in [e.transacao_id, *partes[e.id]]), Decimal(0))
+        return (rec * t.valor / total).quantize(Decimal("0.01")) if total else rec
+
+    # período coberto pelo extrato do banco: antes do 1º lançamento importado não há como a baixa estar ligada ao banco
+    ini, fim = db.execute(select(func.min(Transacao.data), func.max(Transacao.data))
+                          .where(Transacao.conta_id.in_(contas))).one() if contas else (None, None)
+    ini = ini - timedelta(days=3) if ini else None  # 1º lançamento pode cair depois do 1º dia (fim de semana)
+
+    def _no_extrato(d: date) -> bool:
+        return ini is not None and ini <= d <= fim
+
+    periodo = f" Extrato do banco no sistema: {ini + timedelta(days=3):%d/%m/%Y} a {fim:%d/%m/%Y}; fora disso não é " \
+              "conferido." if ini else " Nenhum extrato do banco importado: nada a conferir."
 
     # ---------------------------------------------------------------- banco
     tits = db.scalars(select(Titulo).options(selectinload(Titulo.baixas)).where(
@@ -143,8 +174,7 @@ def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | Non
                 continue  # tarifa/transferência que o usuário mandou ignorar: certo não ter conta ligada
             (sem if t.conciliada else pend).add({**_tr(t), "possivel_conta": _par(t)}, t.valor)
             continue
-        ligado = sum((b.valor for b in bs), Decimal("0")) + sum(
-            (e.recebido_valor if e.recebido_valor is not None else e.liquido for e in es), Decimal("0"))
+        ligado = sum((b.valor for b in bs), Decimal("0")) + sum((_parte(e, t) for e in es), Decimal("0"))
         if abs(ligado - abs(t.valor)) > TOL:
             soma.add({**_tr(t), "ligado": str(ligado), "diferenca": str(abs(t.valor) - ligado)}, abs(t.valor) - ligado)
         for b in bs:
@@ -170,7 +200,7 @@ def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | Non
                          "Contas a pagar/receber: abra a conta e desfaça a baixa errada (ou baixe o que falta).")
     manual = Verificacao("baixa_sem_banco", "Contas pagas/recebidas desde o início do período sem lançamento do banco",
                          "conferir", "O extrato do banco já está no sistema: a baixa devia estar ligada ao lançamento. "
-                         "Desfaça a baixa e concilie pelo banco (ou ligue em Banco → Conciliação).")
+                         "Desfaça a baixa e concilie pelo banco (ou ligue em Banco → Conciliação)." + periodo)
     antes = Verificacao("baixa_antecipada", "Contas quitadas por lançamento mais de 5 dias antes do vencimento", "conferir",
                         "Contas a pagar → Revisar baixas automáticas → Desfazer, se o lançamento não for desta conta.")
     atras = Verificacao("vencida_aberta", "Contas vencidas no período ainda em aberto", "conferir",
@@ -182,7 +212,7 @@ def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | Non
                 or (t.status == StatusTitulo.ABERTO and saldo <= TOL) or pago - t.valor > TOL:
             status.add({**_tit(t), "baixado": str(pago), "saldo": str(saldo)}, saldo)
         for b in t.baixas:
-            if b.data >= desde and not b.transacao_id:
+            if b.data >= desde and not b.transacao_id and _no_extrato(b.data):
                 manual.add({**_tit(t), "baixa_em": b.data.isoformat(), "valor_baixa": str(b.valor),
                             "no_banco": _no_banco(b.valor, t.tipo == TipoTitulo.PAGAR, b.data)}, b.valor)
             elif b.transacao_id and (b.data - t.vencimento).days < -5:
@@ -197,7 +227,15 @@ def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | Non
     for t in tits:
         if t.vencimento >= desde - timedelta(days=60):
             gt[(t.tipo, _desc_base(t.descricao), t.valor, t.vencimento.year, t.vencimento.month, t.parcela)].append(t)
-    for g in gt.values():
+    def _linhas_diferentes(a: Titulo, b: Titulo) -> bool:
+        """Duas linhas diferentes da planilha (códigos diferentes) com vencimentos diferentes são pagamentos diferentes
+        (ex.: retirada do sócio de R$ 200 várias vezes no mês), não conta repetida."""
+        return bool(a.codigo_externo and b.codigo_externo and a.codigo_externo != b.codigo_externo
+                    and a.vencimento != b.vencimento)
+
+    for g0 in gt.values():
+        # repetida = tem outra do grupo que não seja linha diferente da planilha; compara com a mais parecida
+        g = [x for x in g0 if any(y is not x and not _linhas_diferentes(x, y) for y in g0)]
         if len(g) > 1 and len({_norm(x.descricao) for x in g}) == 1:
             def _como(x: Titulo) -> str:
                 if not x.baixas:
@@ -205,8 +243,9 @@ def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | Non
                 return f"{x.status.value}, " + ("pelo banco" if any(b.transacao_id for b in x.baixas) else "baixa sem banco")
 
             for t in g[1:]:
-                dupt.add({**_tit(t), "esta": _como(t), "outra": f"venc. {g[0].vencimento:%d/%m} · {_como(g[0])}",
-                          "igual_a": g[0].id}, t.valor)
+                o = next((y for y in g if y is not t and not _linhas_diferentes(t, y)), g[0])
+                dupt.add({**_tit(t), "esta": _como(t), "outra": f"venc. {o.vencimento:%d/%m} · {_como(o)}",
+                          "igual_a": o.id}, t.valor)
     vs += [status, manual, antes, atras, dupt]
 
     # ---------------------------------------------------------------- comissões
@@ -215,7 +254,8 @@ def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | Non
                           "Banco → Conciliação: ligue o crédito da seguradora ao extrato (pode ter vindo somado a outro "
                           "extrato ou com ISS descontado). Se ainda não caiu no banco, aguarde.")
     ext_pl = Verificacao("extrato_so_planilha", "Extratos dados como recebidos só pela planilha, sem o crédito do banco",
-                         "conferir", "Banco → Conciliação: ligue o crédito; o extrato do banco desse período já está no sistema.")
+                         "conferir", "Banco → Conciliação: ligue o crédito; o extrato do banco desse período já está no sistema."
+                         + periodo)
     ext_dif = Verificacao("extrato_valor", "Extrato com líquido diferente do crédito recebido", "conferir",
                           "Normal quando o ISS só aparece no banco (o sistema acerta o ISS). Diferença grande: confira se "
                           "o crédito é mesmo deste extrato.")
@@ -223,6 +263,8 @@ def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | Non
         if e.liquido <= 0 and (e.recebido_valor or 0) == 0:
             continue
         if e.transacao_id is None:
+            if e.recebido_valor is not None and not _no_extrato(e.recebido_em or e.data):
+                continue  # recebido antes do 1º extrato do banco importado: não há crédito para ligar
             (ext_pl if e.recebido_valor is not None else ext_sem).add(
                 {"extrato_id": e.id, "codigo": e.codigo, "seguradora": e.seguradora, "data": e.data.isoformat(),
                  "liquido": str(e.liquido), "recebido": str(e.recebido_valor) if e.recebido_valor is not None else None,

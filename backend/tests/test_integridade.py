@@ -134,9 +134,9 @@ def test_mostra_o_lancamento_do_banco_de_cada_conta_sem_banco(client, corretora)
     d = c.debito("800", date(2026, 11, 11), "PIX ALUGUEL", p)
     c.db.add(Baixa(titulo_id=copia.id, transacao_id=d.id, data=d.data, valor=Decimal("800")))
     copia.status = StatusTitulo.PAGO
-    c.db.add(ExtratoComissao(entidade_id=eid, codigo="SEG-9", seguradora="PORTO", data=date(2026, 11, 3),
+    c.db.add(ExtratoComissao(entidade_id=eid, codigo="SEG-9", seguradora="PORTO", data=date(2026, 11, 7),
                              bruto=Decimal("310"), liquido=Decimal("300"), recebido_valor=Decimal("300"),
-                             recebido_em=date(2026, 11, 3)))
+                             recebido_em=date(2026, 11, 7)))
     cred = c.debito("-300", date(2026, 11, 9), "TED PORTO")
     c.db.commit()
     vs = _por_codigo(integridade.verificar(c.db, eid, desde=date(2026, 11, 1), hoje=date(2026, 12, 1)))

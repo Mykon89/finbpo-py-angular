@@ -31,7 +31,7 @@ from app.schemas import (
     TransacaoLer,
     VinculoManual,
 )
-from app.services import decisoes
+from app.services import decisoes, extrato_creditos
 from app.services.categorizacao import aplicar_regras, criar_regra_de, sugerir
 from app.services.complemento import ArquivoInvalido, ler_complemento
 from app.services.conciliacao import abertos_para, candidatos, conciliar_entidade, vincular
@@ -88,6 +88,11 @@ def _com_vinculos(db, ts: list[Transacao]) -> None:
             por[e.transacao_id].append({"tipo": "comissao", "id": e.id, "baixa_id": None,
                                         "descricao": f"Extrato {e.seguradora} {e.codigo}", "data": e.data.isoformat(),
                                         "valor": str(e.recebido_valor if e.recebido_valor is not None else e.liquido)})
+        for tid, es in extrato_creditos.extratos_por_transacao(db, lote).items():  # extrato pago em vários créditos
+            for e in es:
+                por[tid].append({"tipo": "comissao", "id": e.id, "baixa_id": None,
+                                 "descricao": f"Extrato {e.seguradora} {e.codigo} (pago em partes)",
+                                 "data": e.data.isoformat(), "valor": str(e.recebido_valor)})
     for t in ts:
         t.vinculos = por[t.id]
 
@@ -108,12 +113,19 @@ def desvincular(transacao_id: int, entidade: EntidadeDep, db: DB, usuario: Usuar
                                  f"Não ligar o lançamento de {t.data:%d/%m/%Y} (R$ {abs(t.valor)}) à conta {tit.descricao}"[:255], usuario.id)
         desfazer_baixa(db, tit, b)  # também desfaz desconto/juros/ajuste da conciliação
         pagou_conta = pagou_conta or tit.tipo.value == "pagar"
-    for e in db.scalars(select(ExtratoComissao).where(ExtratoComissao.transacao_id == t.id)).all():
+    exts = db.scalars(select(ExtratoComissao).where(ExtratoComissao.transacao_id == t.id)).all()
+    exts += [e for e in extrato_creditos.extratos_por_transacao(db, [t.id]).get(t.id, []) if e not in exts]
+    for e in exts:  # extrato pago em vários créditos: solta o extrato inteiro (todos os créditos voltam à conciliação)
         decisoes.recusar_vinculo(db, entidade.id, t.id, f"ext:{e.id}",
                                  f"Não ligar o crédito de {t.data:%d/%m/%Y} (R$ {t.valor}) ao extrato {e.codigo}"[:255], usuario.id)
+        prim = db.get(Transacao, e.transacao_id) if e.transacao_id and e.transacao_id != t.id else None
+        extrato_creditos.soltar(db, e)
         e.transacao_id = None
         if e.arquivo != "planilha":
             e.recebido_valor = e.recebido_em = None
+        if prim:
+            db.flush()
+            prim.conciliada = extrato_creditos._tem_vinculo(db, prim.id)
     t.conciliada = False
     db.flush()
     if pagou_conta:

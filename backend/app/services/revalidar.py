@@ -112,7 +112,9 @@ def revalidar(db: Session, entidade_id: int) -> int:
     from app.services import parceiros
 
     parceiros.sincronizar(db, entidade_id)  # repasses dos parceiros acompanham reimportações e vínculos novos
-    vinculadas = set(db.scalars(select(ExtratoComissao.transacao_id).where(ExtratoComissao.transacao_id.is_not(None))))
+    from app.services import extrato_creditos
+
+    vinculadas = extrato_creditos.ids_ligados(db)
     fechadas = 0
     for p in db.scalars(select(Pendencia).where(Pendencia.entidade_id == entidade_id, Pendencia.status == "aberta")).all():
         m = _motivo(db, p, vinculadas)

@@ -469,6 +469,9 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str,
                 t = db.get(Transacao, ext.transacao_id) if ext.transacao_id else None
                 if t:
                     t.conciliada = False
+                from app.services import extrato_creditos
+
+                extrato_creditos.soltar(db, ext)  # pago em vários créditos: os outros também voltam
                 ext.recebido_valor = ext.recebido_em = ext.transacao_id = None
                 r.avisos.append(f"Conciliação do extrato {e.codigo} desfeita: o valor lido mudou; será conciliado de novo.")
             # extrato gravado por uma leitura antiga e errada (ex.: arquivo do mês lido como um dia só): refaz,

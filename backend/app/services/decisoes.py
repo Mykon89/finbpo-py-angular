@@ -26,8 +26,9 @@ from app.models import (
     Segmento,
     Transacao,
 )
+from app.services import extrato_creditos
 
-RAMOS = ["AUTO", "RE", "VIDA", "SAUDE", "ODONTO", "CONSORCIO", "VIAGEM", "FIANCA", "RC PROFISSIONAL", "PET", "OUTRO"]
+RAMOS =["AUTO", "RE", "VIDA", "SAUDE", "ODONTO", "CONSORCIO", "VIAGEM", "FIANCA", "RC PROFISSIONAL", "PET", "OUTRO"]
 TIPOS = {
     "categoria": "Lançamento sem categoria",
     "pagador": "Crédito de quem?",
@@ -302,7 +303,7 @@ def _fechar_pergunta_pagador(db: Session, entidade_id: int, chave: str, seg: str
 def _limpar_perguntas_pagador(db: Session, entidade_id: int) -> None:
     """Perguntas "Crédito de quem?" que já não fazem sentido saem da Central: o crédito já foi conciliado
     ou o nome do pagador é de uma seguradora conhecida (ex.: MAPFRE SEGUROS GERAIS)."""
-    vinculados = set(db.scalars(select(ExtratoComissao.transacao_id).where(ExtratoComissao.transacao_id.is_not(None))))
+    vinculados = extrato_creditos.ids_ligados(db)
     for p in db.scalars(select(Pendencia).where(Pendencia.entidade_id == entidade_id, Pendencia.tipo == "pagador",
                                                 Pendencia.status == "aberta")).all():
         ts = [t for t in (db.get(Transacao, i) for i in (p.contexto or {}).get("ids", [])) if t]
@@ -333,6 +334,7 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
     com tolerância de R$ 0,05. Pagador desconhecido ou crédito sem extrato vira pergunta."""
     from app.services.fechamento import norm_seguradora
 
+    extrato_creditos.completar_antigos(db, entidade_id)  # extrato pago em partes ligado só ao 1º crédito (versão anterior)
     _limpar_perguntas_pagador(db, entidade_id)
     _porto_a_pagar(db, entidade_id)
     recusados = vinculos_recusados(db, entidade_id)
@@ -353,7 +355,7 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
     inicio = min(e.data for e in abertos) - timedelta(days=5)
     # perguntas só para créditos a partir do extrato em aberto mais antigo (não reabre o histórico da planilha)
     inicio_perguntas = (min(e.data for e in sem_receber) - timedelta(days=5)) if sem_receber else date.max
-    vinculados = set(db.scalars(select(ExtratoComissao.transacao_id).where(ExtratoComissao.transacao_id.is_not(None))))
+    vinculados = extrato_creditos.ids_ligados(db)
     creditos = db.scalars(
         select(Transacao).join(ContaFinanceira).where(
             ContaFinanceira.entidade_id == entidade_id, Transacao.valor > 0, Transacao.conciliada.is_(False), Transacao.data >= inicio)
@@ -413,7 +415,7 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
         else:
             sobra.append((t, seg, nome))
     # um extrato pago em mais de um crédito (ex.: Bradesco R$ 853,18 = R$ 810,82 + R$ 42,36 no mesmo dia)
-    conciliados += _varios_creditos(sobra, por_seg)
+    conciliados += _varios_creditos(db, sobra, por_seg)
     for t, seg, nome in sobra:
         if t.conciliada:
             continue
@@ -451,7 +453,7 @@ def conciliar_receber(db: Session, entidade_id: int) -> dict:
     return {"conciliados": conciliados, "perguntas": perguntas}
 
 
-def _varios_creditos(sobra: list, por_seg: dict) -> int:
+def _varios_creditos(db: Session, sobra: list, por_seg: dict) -> int:
     """Extrato livre cujo líquido é a soma de 2 a 4 créditos da mesma seguradora em dias próximos."""
     from itertools import combinations
 
@@ -465,10 +467,7 @@ def _varios_creditos(sobra: list, por_seg: dict) -> int:
                 comb = next((c for c in combinations(livres, n)
                              if abs(sum((t.valor for t in c), Decimal(0)) - e.liquido) <= tol), None)
                 if comb:
-                    e.recebido_valor = sum((t.valor for t in comb), Decimal(0))
-                    e.recebido_em, e.transacao_id = max(t.data for t in comb), comb[0].id
-                    for t in comb:
-                        t.conciliada = True
+                    extrato_creditos.ligar(db, e, list(comb))  # todos os créditos ficam ligados (não só o 1º)
                     feitos += 1
                     break
     return feitos

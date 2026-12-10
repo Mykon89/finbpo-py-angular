@@ -50,6 +50,10 @@ def main(seg: str, de: str, ate: str, aplicar: bool) -> int:
         alvo = db.get(ExtratoComissao, alvo_id[0][0]) if alvo_id else None
         if alvo and e.recebido_valor is not None and alvo.recebido_valor is None:
             alvo.recebido_valor, alvo.recebido_em, alvo.transacao_id = e.recebido_valor, e.recebido_em, e.transacao_id
+            from app.models import ExtratoCredito  # pago em vários créditos: os outros também passam
+
+            for r in db.scalars(select(ExtratoCredito).where(ExtratoCredito.extrato_id == e.id)):
+                r.extrato_id = alvo.id
         sobras = [c for c, g in zip(cs, pares) if g is None]
         for c, g in zip(cs, pares):
             if g is not None:
