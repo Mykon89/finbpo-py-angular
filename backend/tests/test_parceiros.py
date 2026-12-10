@@ -894,3 +894,53 @@ def test_terceira_parcela_cheia_com_outro_valor_na_base_e_a_paga_pela_planilha(c
     rs = _db().scalars(select(RepasseParceiro).where(RepasseParceiro.parceiro_id == pid,
                                                      RepasseParceiro.situacao == "pendente")).all()
     assert [r.comissao_id for r in rs] == [mensal.id]
+
+
+def _conta_paga(client, eid, desc, valor, d, pagar=True):
+    base = f"/api/entidades/{eid}/titulos"
+    t = client.post(base, json={"tipo": "pagar", "descricao": desc, "valor": valor, "vencimento": d.isoformat()}).json()[0]
+    if pagar:
+        client.post(f"{base}/{t['id']}/baixar", json={"data": d.isoformat(), "valor": valor})
+    return t["id"]
+
+
+def test_data_de_pagamento_antes_da_comissao_volta_a_pendente_e_conta_acha_as_certas(client, corretora):
+    """TRUST: a planilha pôs DATA PAG 09/10 na SARAH de 10/11; a conta de 09/10 fecha com as de setembro."""
+    eid = corretora["id"]
+    hoje = RECENTE
+    pid = _parceiro(client, eid, nome="Truste Teste", pct=0.5)
+    d_pg = hoje - timedelta(days=60)
+    db = _db()
+    _hist(db, eid, pid, "ALEX", d_pg - timedelta(days=30), "400", "199.89", "quitado", d_pg)
+    _hist(db, eid, pid, "ANTONIO", d_pg - timedelta(days=20), "300", "151.32", "pendente")
+    _hist(db, eid, pid, "NILSON", d_pg - timedelta(days=15), "20", "9.97", "pendente")
+    _hist(db, eid, pid, "SARAH", hoje - timedelta(days=28), "144.50", "61.41", "quitado", d_pg)
+    db.commit()
+    tid = _conta_paga(client, eid, "PARCEIRA TRUSTE TESTE SETEMBRO", "361.18", d_pg)
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    rs = {r.cliente: r for r in _db().scalars(select(RepasseParceiro).where(RepasseParceiro.parceiro_id == pid))}
+    assert {k for k, r in rs.items() if r.titulo_id == tid} == {"ALEX", "ANTONIO", "NILSON"}
+    assert rs["SARAH"].situacao == "pendente" and rs["SARAH"].pago_em is None
+
+
+def test_repasse_pago_em_duas_contas_fica_metade_pendente(client, corretora):
+    """MUNDIAL CENTER: planilha diz quitado R$ 3.412,16, mas só a conta '1/2' (R$ 1.706,08) foi paga; a '2/2' está
+    em aberto: metade fica pendente até ela ser paga."""
+    eid = corretora["id"]
+    hoje = RECENTE
+    pid = _parceiro(client, eid, nome="Truste Teste", pct=0.5)
+    d = hoje - timedelta(days=50)
+    db = _db()
+    _hist(db, eid, pid, "MUNDIAL CENTER ATACADISTA SA", d, "8028.60", "3412.16", "quitado", d + timedelta(days=30))
+    db.commit()
+    t1 = _conta_paga(client, eid, "PARCEIRA TRUSTE TESTE OUTUBRO MUNDIAL CENTER 1/2", "1706.08", d + timedelta(days=30))
+    t2 = _conta_paga(client, eid, "PARCEIRA TRUSTE TESTE OUTUBRO MUNDIAL CENTER 2/2", "1706.08", hoje, pagar=False)
+    for _ in range(2):  # idempotente
+        client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+        rs = sorted(_db().scalars(select(RepasseParceiro).where(RepasseParceiro.parceiro_id == pid)), key=lambda r: r.id)
+        assert [(r.valor, r.situacao, r.titulo_id) for r in rs] == [
+            (Decimal("1706.08"), "quitado", t1), (Decimal("1706.08"), "pendente", None)]
+    client.post(f"/api/entidades/{eid}/titulos/{t2}/baixar", json={"data": hoje.isoformat(), "valor": "1706.08"})
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    rs = sorted(_db().scalars(select(RepasseParceiro).where(RepasseParceiro.parceiro_id == pid)), key=lambda r: r.id)
+    assert [(r.situacao, r.titulo_id) for r in rs] == [("quitado", t1), ("quitado", t2)]

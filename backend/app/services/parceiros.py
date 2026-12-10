@@ -1288,6 +1288,89 @@ def registrar_sobra(db: Session, eid: int, titulo_id: int, observacao: str | Non
     return r
 
 
+ANTES_MAX = 15  # dias: pago mais cedo que isso antes da comissão existir é engano de data na planilha
+
+
+def _ccc(chave: str | None) -> bool:
+    partes = (chave or "").split("|")
+    return len(partes) > 1 and partes[1].strip().endswith("CCC")
+
+
+def _pago_antes_da_comissao(rs) -> int:
+    """Linha da planilha 'paga' muito antes da comissão (TRUST: SARAH de 10/11 com DATA PAG 09/10; a conta de 09/10
+    fecha com as de setembro): a data de pagamento está na linha errada. Volta a pendente (CCC sem pagamento: sem
+    repasse, como na importação) e o abatimento acha a conta certa."""
+    n = 0
+    for r in rs:
+        if (r.origem == "planilha" and r.situacao == "quitado" and not r.acordo_id and r.pago_em and r.data
+                and (r.data - r.pago_em).days > ANTES_MAX):
+            r.situacao = "sem_repasse" if _ccc(r.chave_planilha) else "pendente"
+            r.pago_em, r.titulo_id, r.pago_auto = None, None, False
+            n += 1
+    return n
+
+
+_PARTE = re.compile(r"(?<![\d/])([1-9])\s*/\s*([2-6])(?![\d/])")
+
+
+def _dividir_parcelados(db, eid: int, rs: list, titulos: dict, parceiros, cats, cps) -> list:
+    """Repasse pago em partes (TRUST: 'OUTUBRO MUNDIAL CENTER 1/2' e '2/2', R$ 1.706,08 cada, de um repasse de
+    R$ 3.412,16 que a planilha marca quitado): divide o repasse nas M partes; a parte k fica com a conta k/M (paga:
+    quitada por ela; em aberto ou ainda sem conta: pendente). Só com um único repasse do parceiro que a conta cita
+    (nome do cliente na descrição) e que vale M vezes a conta."""
+    novos = []
+    por_chave = {r.chave_planilha: r for r in rs if r.chave_planilha}
+    for t in sorted(titulos.values(), key=lambda t: t.id):
+        if t.status == StatusTitulo.CANCELADO:
+            continue
+        desc = norm(t.descricao)
+        m = _PARTE.search(desc)
+        if not m or int(m[1]) > int(m[2]):
+            continue
+        k, mm = int(m[1]), int(m[2])
+        p = parceiro_da_conta(t, parceiros, cats, cps)
+        if not p:
+            continue
+        palavras = set(desc.split())
+        tol = Decimal("0.05") * mm
+
+        def citado(r):
+            ws = [w for w in _nome_chave(r.cliente).split() if len(w) > 2][:2]
+            return bool(ws) and all(w in palavras for w in ws)
+
+        raiz = [r for r in rs if r.parceiro_id == p.id and r.origem == "planilha" and not r.acordo_id
+                and r.chave_planilha and "#" not in r.chave_planilha and r.situacao != "sem_repasse" and citado(r)]
+        partes_de = {r.id: [por_chave.get(f"{r.chave_planilha}#{j}/{mm}") for j in range(2, mm + 1)] for r in raiz}
+        cands = [r for r in raiz if (abs(r.valor - t.valor * mm) <= tol and not any(partes_de[r.id]))
+                 or (any(partes_de[r.id]) and abs((r.valor if k == 1 else (partes_de[r.id][k - 2] or r).valor) - t.valor) <= TOL)]
+        if len(cands) != 1:
+            continue
+        r = cands[0]
+        if not any(partes_de[r.id]):  # divide: a raiz fica com a 1ª parte
+            total, bruta = r.valor, r.bruta or Decimal("0")
+            parte = (total / mm).quantize(C2, ROUND_HALF_UP)
+            for j in range(2, mm + 1):
+                x = RepasseParceiro(entidade_id=eid, parceiro_id=r.parceiro_id, tipo=r.tipo, origem="planilha",
+                                    manual=True, chave_planilha=f"{r.chave_planilha}#{j}/{mm}"[:255], data=r.data,
+                                    seguradora=r.seguradora, ramo=r.ramo, cliente=r.cliente,
+                                    parcela=f"{r.parcela or ''} · parte {j}/{mm}".strip(" ·")[:60],
+                                    bruta=(bruta / mm).quantize(C2, ROUND_HALF_UP), valor=parte, situacao="pendente")
+                db.add(x)
+                novos.append(x)
+                por_chave[x.chave_planilha] = x
+            r.valor = total - parte * (mm - 1)
+            r.bruta = bruta - (bruta / mm).quantize(C2, ROUND_HALF_UP) * (mm - 1)
+            r.situacao, r.pago_em, r.titulo_id, r.pago_auto = "pendente", None, None, False
+            db.flush()
+        alvo = r if k == 1 else por_chave[f"{r.chave_planilha}#{k}/{mm}"]
+        pg = _pagamento(t)
+        if pg and alvo.titulo_id in (None, t.id):
+            alvo.situacao, alvo.pago_em, alvo.titulo_id, alvo.pago_auto = "quitado", pg[1], t.id, True
+        elif not pg and alvo.titulo_id in (None, t.id) and alvo.situacao == "quitado" and alvo.pago_auto:
+            alvo.situacao, alvo.pago_em, alvo.titulo_id, alvo.pago_auto = "pendente", None, None, False
+    return novos
+
+
 def abater_pagamentos(db: Session, eid: int) -> dict:
     """As contas a pagar já pagas ao parceiro quitam os repasses dele: primeiro reconhece os que já estavam
     quitados naquela data (planilha / marcados à mão); depois abate os pendentes mais antigos até o valor pago
@@ -1345,6 +1428,8 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
             for r in autos:  # versão anterior quitou pendentes sem o valor da conta fechar: volta a pendente
                 r.situacao, r.pago_em, r.titulo_id, r.pago_auto = "pendente", None, None, False
                 desfeitos += 1
+    desfeitos += _pago_antes_da_comissao(rs)
+    rs += _dividir_parcelados(db, eid, rs, titulos, parceiros, cats, cps)
     acordos_p: dict[int, list[AcordoParceiro]] = defaultdict(list)
     for a in db.scalars(select(AcordoParceiro).where(AcordoParceiro.entidade_id == eid)):
         acordos_p[a.parceiro_id].append(a)
