@@ -7,6 +7,7 @@ Cada verificação devolve o que está errado ou precisa de conferência, com o 
 import re
 import unicodedata
 from collections import defaultdict
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
@@ -29,6 +30,20 @@ from app.models import (
 
 TOL = Decimal("0.05")
 LIMITE = 300  # itens mostrados por verificação (o total é contado inteiro)
+CONFERIDO = "verificacao_conferida"  # tipo da RegraAprendida: item que o usuário conferiu e disse que está certo
+# verificações de "conferir" cujo item pode ser marcado como certo (erro de dado se corrige; Central se responde lá)
+CONFERIVEIS = {"banco_sem_vinculo", "conciliado_sem_vinculo", "banco_duplicado", "baixa_sem_banco", "baixa_antecipada",
+               "vencida_aberta", "conta_duplicada", "extrato_sem_credito", "extrato_so_planilha", "extrato_valor",
+               "comissao_sem_vinculo", "parceiro_sem_repasse"}
+_IDS = ("titulo_id", "transacao_id", "extrato_id", "comissao_id", "repasse_id", "igual_a")
+_conferidos: ContextVar[set[str]] = ContextVar("_conferidos", default=set())
+
+
+def chave(codigo: str, item: dict) -> str | None:
+    """Identifica o item pelo que ele liga (conta + lançamento, as duas contas repetidas...): se o vínculo mudar, o item
+    é outro e volta a aparecer."""
+    partes = [f"{k}={item[k]}" for k in _IDS if item.get(k) is not None]
+    return f"{codigo}:" + ";".join(partes) if partes else None
 
 
 @dataclass
@@ -40,8 +55,15 @@ class Verificacao:
     itens: list[dict] = field(default_factory=list)
     total: int = 0
     valor: Decimal = Decimal("0")
+    conferidos: list[dict] = field(default_factory=list)  # marcados como certos pelo usuário (fora da contagem)
 
     def add(self, item: dict, valor: Decimal | None = None) -> None:
+        if self.gravidade == "conferir" and self.codigo in CONFERIVEIS:  # erro não se marca: corrige-se
+            item["chave"] = chave(self.codigo, item)
+            if item["chave"] and item["chave"] in _conferidos.get():
+                if len(self.conferidos) < LIMITE:
+                    self.conferidos.append(item)
+                return
         self.total += 1
         if valor is not None:
             self.valor += abs(valor)
@@ -75,6 +97,17 @@ def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | Non
     hoje = hoje or date.today()
     desde = desde or (hoje.replace(day=1) - timedelta(days=62)).replace(day=1)  # padrão: 3 meses
     vs: list[Verificacao] = []
+    from app.models import RegraAprendida
+
+    token = _conferidos.set(set(db.scalars(select(RegraAprendida.chave).where(
+        RegraAprendida.entidade_id == eid, RegraAprendida.tipo == CONFERIDO, RegraAprendida.ativa.is_(True)))))
+    try:
+        return _verificar(db, eid, desde, hoje, vs)
+    finally:
+        _conferidos.reset(token)
+
+
+def _verificar(db: Session, eid: int, desde: date, hoje: date, vs: list[Verificacao]) -> list[Verificacao]:
 
     contas = {c.id: c for c in db.scalars(select(ContaFinanceira).where(ContaFinanceira.entidade_id == eid))}
     trs = db.scalars(select(Transacao).where(Transacao.conta_id.in_(contas), Transacao.data >= desde)

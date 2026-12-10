@@ -57,6 +57,7 @@ const DINHEIRO = new Set([
 ]);
 const DATAS = new Set(['data', 'vencimento', 'baixa_em', 'pago_em', 'recebido_em']);
 const OCULTOS = new Set([
+  'chave',
   'igual_a',
   'transacao_id',
   'titulo_id',
@@ -102,7 +103,7 @@ const OCULTOS = new Set([
       </p>
       @for (v of ordenadas(); track v.codigo) {
         <section class="cartao" [class.erro-borda]="v.total && v.gravidade === 'erro'">
-          <button type="button" class="linha" (click)="alternar(v.codigo)" [disabled]="!v.total">
+          <button type="button" class="linha" (click)="alternar(v.codigo)" [disabled]="!v.total && !v.conferidos?.length">
             <span class="marca" [class]="v.total ? v.gravidade : 'ok'">
               {{ v.total ? (v.gravidade === 'erro' ? 'Erro' : 'Conferir') : 'OK' }}
             </span>
@@ -119,6 +120,9 @@ const OCULTOS = new Set([
                     @for (c of colunas(v); track c) {
                       <th>{{ rotulo(c) }}</th>
                     }
+                    @if (conferivel(v)) {
+                      <th></th>
+                    }
                   </tr>
                 </thead>
                 <tbody>
@@ -126,6 +130,21 @@ const OCULTOS = new Set([
                     <tr>
                       @for (c of colunas(v); track c) {
                         <td [class.num]="dinheiro(c)">{{ fmt(c, i[c]) }}</td>
+                      }
+                      @if (conferivel(v)) {
+                        <td>
+                          @if (i['chave']) {
+                            <button
+                              type="button"
+                              class="secundario pequeno"
+                              title="Está certo: não mostrar mais este item"
+                              (click)="conferir(i, true)"
+                              [disabled]="salvando()"
+                            >
+                              Conferido
+                            </button>
+                          }
+                        </td>
                       }
                     </tr>
                   }
@@ -135,6 +154,28 @@ const OCULTOS = new Set([
             @if (v.total > v.itens.length) {
               <p class="sutil">Mostrando {{ v.itens.length }} de {{ v.total }}.</p>
             }
+          }
+          @if (v.conferidos?.length) {
+            <details class="conferidos">
+              <summary class="sutil">
+                {{ v.conferidos.length }} marcado(s) como conferido(s), fora da contagem
+              </summary>
+              <ul>
+                @for (i of v.conferidos; track i['chave']) {
+                  <li>
+                    {{ resumoItem(i) }}
+                    <button
+                      type="button"
+                      class="secundario pequeno"
+                      (click)="conferir(i, false)"
+                      [disabled]="salvando()"
+                    >
+                      Desmarcar
+                    </button>
+                  </li>
+                }
+              </ul>
+            </details>
           }
         </section>
       }
@@ -184,6 +225,20 @@ const OCULTOS = new Set([
     .rolar {
       overflow-x: auto;
     }
+    .pequeno {
+      padding: 2px 8px;
+      font-size: 0.78rem;
+    }
+    .conferidos {
+      margin-top: 6px;
+    }
+    .conferidos li {
+      font-size: 0.82rem;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
     td {
       font-size: 0.82rem;
     }
@@ -207,6 +262,7 @@ export class Verificacao {
   desde = signal(this.padrao());
   dados = signal<Integridade | null>(null);
   carregando = signal(false);
+  salvando = signal(false);
   erro = signal('');
   copiado = signal(false);
   aberto = signal<string | null>(null);
@@ -245,6 +301,35 @@ export class Verificacao {
       error: (e) => {
         this.erro.set(mensagemErro(e));
         this.carregando.set(false);
+      },
+    });
+  }
+
+  conferivel(v: VerificacaoDados) {
+    return v.itens.some((i) => !!i['chave']);
+  }
+
+  resumoItem(i: Record<string, string | number | null>) {
+    const partes = [i['descricao'] ?? i['codigo'] ?? i['cliente'] ?? i['parceiro'] ?? ''];
+    for (const c of ['vencimento', 'data', 'pago_em', 'valor', 'liquido']) {
+      if (i[c] !== undefined && i[c] !== null) partes.push(this.fmt(c, i[c]));
+    }
+    return partes.filter((x) => x !== '').join(' · ');
+  }
+
+  conferir(i: Record<string, string | number | null>, sim: boolean) {
+    const eid = this.ent.id();
+    const chave = i['chave'];
+    if (!eid || !chave) return;
+    this.salvando.set(true);
+    this.api.marcarConferido(eid, String(chave), sim, this.resumoItem(i)).subscribe({
+      next: () => {
+        this.salvando.set(false);
+        this.rodar();
+      },
+      error: (e) => {
+        this.erro.set(mensagemErro(e));
+        this.salvando.set(false);
       },
     });
   }

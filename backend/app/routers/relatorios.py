@@ -1,7 +1,8 @@
 from datetime import date
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
@@ -31,7 +32,37 @@ def integridade(entidade: EntidadeDep, db: DB, desde: date | None = None):
     db.rollback()  # garantia: a verificação nunca grava
     return {"resumo": integ.resumo(vs), "verificacoes": [
         {"codigo": v.codigo, "titulo": v.titulo, "gravidade": v.gravidade, "como_corrigir": v.como_corrigir,
-         "total": v.total, "valor": str(v.valor), "itens": v.itens} for v in vs]}
+         "total": v.total, "valor": str(v.valor), "itens": v.itens, "conferidos": v.conferidos} for v in vs]}
+
+
+class _Conferido(BaseModel):
+    chave: str = Field(max_length=255)
+    conferido: bool = True
+    descricao: str = Field("", max_length=200)
+
+
+@router.post("/integridade/conferido")
+def marcar_conferido(dados: _Conferido, entidade: EntidadeDep, db: DB,
+                     usuario=Depends(somente_admin)):  # noqa: B008
+    """Item da verificação que o usuário conferiu e está certo (ex.: conta paga antecipada de propósito, duas retiradas
+    iguais no mesmo dia): sai da contagem. Desmarcar volta a mostrar."""
+    from app.models import RegraAprendida
+    from app.services import decisoes
+    from app.services import integridade as integ
+
+    codigo = dados.chave.split(":", 1)[0]
+    if ":" not in dados.chave or codigo == "central_aberta" or codigo not in integ.CONFERIVEIS:
+        raise HTTPException(422, "Este item não pode ser marcado como conferido")
+    if dados.conferido:
+        decisoes.aprender(db, entidade.id, integ.CONFERIDO, dados.chave,
+                          f"Verificação conferida: {dados.descricao or dados.chave}", {}, usuario.id)
+    else:
+        r = db.scalar(select(RegraAprendida).where(RegraAprendida.entidade_id == entidade.id,
+                                                   RegraAprendida.tipo == integ.CONFERIDO, RegraAprendida.chave == dados.chave))
+        if r:
+            r.ativa = False
+    db.commit()
+    return {"chave": dados.chave, "conferido": dados.conferido}
 
 
 @router.get("/dre", response_model=DRE)

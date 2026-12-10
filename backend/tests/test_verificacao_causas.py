@@ -310,3 +310,46 @@ def test_estorno_prefere_a_saida_livre_e_nao_mexe_em_conta_paga(client, corretor
     assert c.db.get(Transacao, b.id).categoria_origem == "estorno" and c.db.get(Transacao, a.id).categoria_origem != "estorno"
     vs = _v(c.db, eid, desde=date(2026, 11, 1))
     assert vs["banco_duplicado"].total == 0 and vs["conciliado_sem_vinculo"].total == 0
+
+
+def test_item_conferido_sai_da_contagem_e_volta_se_mudar(client, corretora):
+    """Pagamento antecipado de propósito (NEOENERGIA) e duas retiradas iguais no mesmo dia: o usuário marca como
+    conferido e elas saem da contagem; desmarcar ou mudar o vínculo faz voltar."""
+    eid = corretora["id"]
+    c = Cenario(eid)
+    luz = c.cp("NEOENERGIA")
+    t = c.titulo("NEOENERGIA SALA 102", "203.46", date(2026, 11, 23), luz)
+    d = c.debito("203.46", date(2026, 11, 4), "PIX", luz)
+    c.db.add(Baixa(titulo_id=t.id, transacao_id=d.id, data=d.data, valor=Decimal("203.46")))
+    t.status = StatusTitulo.PAGO
+    k = c.cp("KETTE")
+    for cod in ("M0764", "M0765"):
+        r = c.titulo("RETIRADA KETTE", "300", date(2026, 11, 25), k)
+        r.codigo_externo = cod
+    c.db.commit()
+    url = f"/api/entidades/{eid}/relatorios/integridade?desde=2026-11-01"
+    j = {v["codigo"]: v for v in client.get(url).json()["verificacoes"]}
+    ant, dup = j["baixa_antecipada"]["itens"][0], j["conta_duplicada"]["itens"][0]
+    assert ant["chave"] == f"baixa_antecipada:titulo_id={t.id};transacao_id={d.id}"
+    for i in (ant, dup):
+        r = client.post(f"/api/entidades/{eid}/relatorios/integridade/conferido",
+                        json={"chave": i["chave"], "descricao": i["descricao"]})
+        assert r.status_code == 200, r.text
+    j = {v["codigo"]: v for v in client.get(url).json()["verificacoes"]}
+    assert j["baixa_antecipada"]["total"] == 0 and j["conta_duplicada"]["total"] == 0
+    assert [i["chave"] for i in j["baixa_antecipada"]["conferidos"]] == [ant["chave"]]
+    # erro e Central não se marcam
+    for ch in ("soma_vinculos:transacao_id=1", "central_aberta:pendencia_id=1", "qualquer"):
+        assert client.post(f"/api/entidades/{eid}/relatorios/integridade/conferido", json={"chave": ch}).status_code == 422
+    # desmarcar volta a mostrar
+    client.post(f"/api/entidades/{eid}/relatorios/integridade/conferido", json={"chave": dup["chave"], "conferido": False})
+    j = {v["codigo"]: v for v in client.get(url).json()["verificacoes"]}
+    assert j["conta_duplicada"]["total"] == 1
+    # o débito passou para outra conta antecipada: é outro item, volta a aparecer
+    c.db.expire_all()
+    b = c.db.scalar(select(Baixa).where(Baixa.transacao_id == d.id))
+    t2 = c.titulo("NEOENERGIA SALA 104", "203.46", date(2026, 11, 23), luz)
+    b.titulo_id = t2.id
+    c.db.commit()
+    j = {v["codigo"]: v for v in client.get(url).json()["verificacoes"]}
+    assert j["baixa_antecipada"]["total"] == 1

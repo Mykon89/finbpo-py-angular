@@ -531,6 +531,12 @@ export class Api {
       params: params({ desde }),
     });
   }
+  marcarConferido(eid: number, chave: string, conferido: boolean, descricao = '') {
+    return this.http.post<{ chave: string; conferido: boolean }>(
+      `${this.e(eid)}/relatorios/integridade/conferido`,
+      { chave, conferido, descricao },
+    );
+  }
 
   aging(eid: number, tipo: TipoTitulo, data_base?: string) {
     return this.http.get<Aging>(`${this.e(eid)}/relatorios/aging`, {

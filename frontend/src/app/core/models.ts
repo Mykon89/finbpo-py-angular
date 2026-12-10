@@ -797,6 +797,7 @@ export interface VerificacaoDados {
   total: number;
   valor: string;
   itens: Record<string, string | number | null>[];
+  conferidos: Record<string, string | number | null>[]; // marcados como certos: fora da contagem
 }
 
 export interface Integridade {
