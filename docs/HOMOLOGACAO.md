@@ -6,7 +6,7 @@ só recebe a mudança depois que você aprovar.
 ## Testar uma versão nova
 1. Com o sistema principal rodando, na pasta do projeto (PowerShell):
    ```
-   .\scripts\homologar.ps1
+   powershell -ExecutionPolicy Bypass -File .\scripts\homologar.ps1
    ```
    Na 1ª vez ele baixa o código para a pasta `..\finbpo-homolog`. Ele copia os dados de hoje do principal para um banco
    separado e sobe a versão nova em **http://localhost:8081** (mesmo usuário e senha).

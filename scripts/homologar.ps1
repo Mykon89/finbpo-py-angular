@@ -1,5 +1,5 @@
 # Sobe a versão em teste (ramo "homologacao") numa cópia do sistema, com uma cópia dos dados de hoje.
-# Uso, na pasta do projeto (PowerShell):   .\scripts\homologar.ps1
+# Uso, na pasta do projeto (PowerShell):   powershell -ExecutionPolicy Bypass -File .\scripts\homologar.ps1
 # Depois abra http://localhost:8081 (mesmo usuário e senha). O sistema principal (porta 8080) não é tocado.
 $ErrorActionPreference = "Stop"
 $principal = (Resolve-Path "$PSScriptRoot\..").Path
