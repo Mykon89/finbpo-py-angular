@@ -20,6 +20,7 @@ from app.models import (
     Comissao,
     ContaFinanceira,
     ExtratoComissao,
+    Parceiro,
     Pendencia,
     RepasseParceiro,
     StatusTitulo,
@@ -34,7 +35,8 @@ CONFERIDO = "verificacao_conferida"  # tipo da RegraAprendida: item que o usuár
 # verificações de "conferir" cujo item pode ser marcado como certo (erro de dado se corrige; Central se responde lá)
 CONFERIVEIS = {"banco_sem_vinculo", "conciliado_sem_vinculo", "banco_duplicado", "baixa_sem_banco", "baixa_antecipada",
                "vencida_aberta", "conta_duplicada", "extrato_sem_credito", "extrato_so_planilha", "extrato_valor",
-               "comissao_sem_vinculo", "parceiro_sem_repasse"}
+               "comissao_sem_vinculo", "parceiro_sem_repasse",
+               "comissao_sem_repasse", "repasse_pendente_antigo"}
 _IDS = ("titulo_id", "transacao_id", "extrato_id", "comissao_id", "repasse_id", "igual_a")
 _conferidos: ContextVar[set[str]] = ContextVar("_conferidos", default=set())
 
@@ -328,12 +330,45 @@ def _verificar(db: Session, eid: int, desde: date, hoje: date, vs: list[Verifica
     sobras = Verificacao("parceiro_sem_repasse", "Contas pagas a parceiros sem repasse correspondente", "conferir",
                          "Comissões dos parceiros → Pagamentos sem repasse: confira se falta comissão na base, se foi "
                          "adiantamento ou se a conta é de outro parceiro.")
+    sem_cad = Verificacao("parceiro_sem_cadastro", "Parceiros escritos na base de comissões sem cadastro", "conferir",
+                          "Comissões dos parceiros → Importar planilha PARCEIROS, ou Cadastrar / \"É o mesmo que...\" no "
+                          "quadro \"Parceiros na base sem cadastro\". Sem cadastro, a comissão não gera repasse.")
+    falta = Verificacao("comissao_sem_repasse", "Comissões de parceiro cadastrado sem repasse", "conferir",
+                        "Comissões dos parceiros → Atualizar da base (gera o repasse pela regra do parceiro).")
+    dup_r = Verificacao("repasse_repetido", "Mais de um repasse para a mesma comissão", "erro",
+                        "Comissões dos parceiros → extrato do parceiro: apague o repasse repetido.")
+    antigo = Verificacao("repasse_pendente_antigo", "Repasses a parceiros pendentes há mais de 45 dias", "conferir",
+                         "Comissões dos parceiros: pague, marque como pago (se já foi) ou ajuste o repasse.")
+    por_com: dict[int, list[RepasseParceiro]] = defaultdict(list)
+    nomes_p = {p.id: p.nome for p in db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid))}
+    for r in db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid)):
+        if r.comissao_id:
+            por_com[r.comissao_id].append(r)
+        if r.situacao == "pendente" and r.valor > 0 and r.data >= desde - timedelta(days=365) and (hoje - r.data).days > 45:
+            antigo.add({"repasse_id": r.id, "parceiro": nomes_p.get(r.parceiro_id), "data": r.data.isoformat(),
+                        "cliente": r.cliente, "valor": str(r.valor), "dias": (hoje - r.data).days}, r.valor)
+    for cid, lst in por_com.items():
+        if len(lst) > 1:
+            dup_r.add({"comissao_id": cid, "parceiro": nomes_p.get(lst[0].parceiro_id), "cliente": lst[0].cliente,
+                       "data": lst[0].data.isoformat(), "valor": str(lst[0].valor)}, sum(r.valor for r in lst[1:]))
     try:
         from app.services import parceiros
 
-        sp = db.begin_nested()  # o abatimento grava; aqui só se quer saber o que sobra (desfeito no fim)
+        # a sincronização grava; aqui só se quer saber o que ela faria (desfeito no fim)
+        sp = db.begin_nested()
         try:
-            res = parceiros.abater_pagamentos(db, eid)["sobras"]
+            antes = set(db.scalars(select(RepasseParceiro.id).where(RepasseParceiro.entidade_id == eid)))
+            sinc = parceiros.sincronizar(db, eid, hoje)
+            res = sinc["pagamentos"]["sobras"]
+            for s in sinc["sem_cadastro"]:
+                sem_cad.add({"parceiro": s["texto"], "linhas": s["linhas"], "bruta": str(s["bruta"])},
+                            Decimal(str(s["bruta"])))
+            for r in db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid,
+                                                              RepasseParceiro.origem == "sistema")):
+                if r.id not in antes and r.data >= desde:
+                    falta.add({"comissao_id": r.comissao_id, "parceiro": nomes_p.get(r.parceiro_id),
+                               "data": r.data.isoformat(), "cliente": r.cliente, "bruta": str(r.bruta),
+                               "valor": str(r.valor)}, r.valor)
         finally:
             sp.rollback()
         for s in res:
@@ -346,7 +381,7 @@ def _verificar(db: Session, eid: int, desde: date, hoje: date, vs: list[Verifica
         db.rollback()
         sobras.gravidade = "erro"
         sobras.add({"falha": f"Não foi possível conferir: {type(e).__name__}"})
-    vs += [rep, sobras]
+    vs += [sem_cad, falta, dup_r, rep, sobras, antigo]
 
     # ---------------------------------------------------------------- Central de decisões
     cen = Verificacao("central_aberta", "Perguntas abertas na Central de decisões", "conferir",

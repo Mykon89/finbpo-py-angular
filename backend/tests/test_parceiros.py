@@ -562,3 +562,118 @@ def test_conta_que_cita_parcela_e_cliente_vincula(client, corretora):
     assert r["pagamentos"]["sobras"] == []
     ligados = {x.id for x in _db().scalars(select(RepasseParceiro).where(RepasseParceiro.titulo_id == t["id"]))}
     assert ligados == {ids[0], ids[1]}
+
+
+def _consorcio_planilha(*linhas) -> bytes:
+    wb = openpyxl.Workbook()
+    k = wb.active
+    k.title = "PARC. CONSÓRCIO"
+    k.append(["CONSORCIADOS 2026"])
+    k.append(["MÊS", "CLIENTE", "PRODUTO", "ADM", "GRUPO/COTA", "CRÉDITO", "PARCEIRO", "PROD", "COMISSÃO BRUTA",
+              "COMISSÃO LÍQUIDA ", "VALOR PARCEIRO", "1ª", "2ª", "3ª"])
+    for x in linhas:
+        k.append(x)
+    f = io.BytesIO()
+    wb.save(f)
+    return f.getvalue()
+
+
+def test_planilha_com_consorcios_de_parceiros_novos_importa(client, corretora):
+    """Planilha real quebrava: o acordo do 1º consórcio ia ao banco sem data de início quando o 2º parceiro era criado."""
+    eid = corretora["id"]
+    arq = _consorcio_planilha(
+        ["AGOSTO", "CLIENTE UM", "CONSÓRCIO", "AUTO", "AF1/1", 125000, "HUGO TESTE", "KETTE", 1250, 1062.5, 212.5, "PG", None, None],
+        ["AGOSTO", "CLIENTE DOIS", "CONSÓRCIO", "AUTO", "AF2/2", 125000, "MANU TESTE", "KETTE", 1250, 1062.5, 212.5, "PG", None, None])
+    r = client.post(f"/api/entidades/{eid}/parceiros/importar-planilha",
+                    files={"arquivo": ("PARCEIROS.xlsx", arq, "application/octet-stream")})
+    assert r.status_code == 200, r.text
+    assert r.json()["acordos"] == 2
+    assert all(a.inicio for a in _db().scalars(select(AcordoParceiro)))
+
+
+def test_parcela_do_consorcio_em_aberto_antes_das_regras_nao_some(client, corretora):
+    """2ª parcela em aberto na planilha (a 1ª paga) sem a comissão dela na base ainda: continua a pagar."""
+    eid = corretora["id"]
+    nina = _parceiro(client, eid, nome="Nina Teste")
+    _cota(_db(), eid, 1, date(2026, 10, 9), parceiro=None)
+    db = _db()
+    db.add(AcordoParceiro(entidade_id=eid, parceiro_id=nina, tipo="mensal", grupo="I0999", cota="136", cliente="CLIENTE COTA",
+                          valor=Decimal("425"), inicio=date(2026, 10, 1), meses=12, condicao="calendario", parcela_n=1,
+                          pagos=[1], origem="planilha", ativo=True))
+    db.add(RepasseParceiro(entidade_id=eid, parceiro_id=nina, data=date(2026, 10, 1), cliente="CLIENTE COTA", tipo="comissao",
+                           origem="planilha", manual=True, valor=Decimal("425"), situacao="quitado", pago_em=date(2026, 11, 19)))
+    db.add(RepasseParceiro(entidade_id=eid, parceiro_id=nina, data=date(2026, 11, 1), cliente="CLIENTE COTA", tipo="comissao",
+                           origem="planilha", manual=True, valor=Decimal("425"), situacao="pendente"))
+    db.commit()
+    for _ in range(2):
+        client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+        p = next(x for x in client.get(f"/api/entidades/{eid}/parceiros").json()["parceiros"] if x["id"] == nina)
+        assert p["a_pagar"] == 425
+
+
+def test_pagamento_que_nao_fecha_nao_quita_pendentes(client, corretora):
+    """Pix ao parceiro que não fecha com os pendentes: não adivinha quais foram pagos (vira sobra para conferir); o que a
+    versão anterior quitou assim volta a pendente."""
+    eid = corretora["id"]
+    hoje = RECENTE
+    db = _db()
+    for i, v in enumerate(("100.00", "200.00", "300.00")):
+        _com(db, eid, f"CLIENTE {i}", v, "BETO FICTICIO", data=hoje - timedelta(days=10 - i))
+    db.commit()
+    _parceiro(client, eid, nome="Beto Ficticio", pct=0.5)  # repasses 50 / 100 / 150
+    base = f"/api/entidades/{eid}/titulos"
+    t = client.post(base, json={"tipo": "pagar", "descricao": "COMISSAO PARCEIRO BETO FICTICIO",
+                                "valor": "120", "vencimento": hoje.isoformat()}).json()[0]
+    client.post(f"{base}/{t['id']}/baixar", json={"data": hoje.isoformat(), "valor": "120"})
+    assert all(r.situacao == "pendente" and not r.titulo_id for r in _db().scalars(select(RepasseParceiro)))
+    sinc = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()
+    assert [s["titulo_id"] for s in sinc["pagamentos"]["sobras"]] == [t["id"]]
+    # versão anterior: quitou o de 50 por esse Pix de 120
+    db = _db()
+    r50 = next(r for r in db.scalars(select(RepasseParceiro)) if r.valor == Decimal("50.00"))
+    r50.situacao, r50.titulo_id, r50.pago_auto, r50.pago_em = "quitado", t["id"], True, hoje
+    db.commit()
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    r50 = _db().get(RepasseParceiro, r50.id)
+    assert r50.situacao == "pendente" and not r50.titulo_id
+
+
+def test_pagamento_fecha_com_parte_dos_quitados_do_dia(client, corretora):
+    """Dois Pix no mesmo dia: cada um fica com o único grupo de quitados (planilha) que fecha o seu valor."""
+    eid = corretora["id"]
+    hoje = RECENTE
+    p = _parceiro(client, eid, nome="Beto Ficticio", pct=0.5)
+    db = _db()
+    for cli, v in (("A", "96.17"), ("B", "54.99"), ("C", "96.76"), ("D", "257.99"), ("E", "107.19"), ("F", "3412.16")):
+        db.add(RepasseParceiro(entidade_id=eid, parceiro_id=p, data=hoje - timedelta(days=30), cliente=f"CLIENTE {cli}",
+                               tipo="comissao", origem="planilha", manual=True, valor=Decimal(v), situacao="quitado",
+                               pago_em=hoje))
+    db.commit()
+    base = f"/api/entidades/{eid}/titulos"
+    t = client.post(base, json={"tipo": "pagar", "descricao": "PARCEIRO BETO FICTICIO 10/2026",
+                                "valor": "613.10", "vencimento": hoje.isoformat()}).json()[0]
+    client.post(f"{base}/{t['id']}/baixar", json={"data": hoje.isoformat(), "valor": "613.10"})
+    sinc = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()
+    ligados = {r.cliente for r in _db().scalars(select(RepasseParceiro)) if r.titulo_id == t["id"]}
+    assert ligados == {"CLIENTE A", "CLIENTE B", "CLIENTE C", "CLIENTE D", "CLIENTE E"}
+    assert not sinc["pagamentos"]["sobras"]
+
+
+def test_verificacao_aponta_parceiro_sem_cadastro_e_pendente_antigo(client, corretora):
+    eid = corretora["id"]
+    hoje = RECENTE
+    db = _db()
+    _com(db, eid, "CLIENTE X", "100.00", "PARCEIRA SEM CADASTRO", data=hoje - timedelta(days=3))
+    db.commit()
+    url = f"/api/entidades/{eid}/relatorios/integridade?desde={(hoje - timedelta(days=90)).isoformat()}"
+    j = {v["codigo"]: v for v in client.get(url).json()["verificacoes"]}
+    assert j["parceiro_sem_cadastro"]["total"] == 1
+    assert j["parceiro_sem_cadastro"]["itens"][0]["parceiro"] == "PARCEIRA SEM CADASTRO"
+    p = _parceiro(client, eid, nome="Beto Ficticio")
+    db = _db()
+    db.add(RepasseParceiro(entidade_id=eid, parceiro_id=p, data=hoje - timedelta(days=60), cliente="CLIENTE VELHO",
+                           tipo="comissao", origem="planilha", manual=True, valor=Decimal("80"), situacao="pendente"))
+    db.commit()
+    j = {v["codigo"]: v for v in client.get(url).json()["verificacoes"]}
+    assert [i["cliente"] for i in j["repasse_pendente_antigo"]["itens"]] == ["CLIENTE VELHO"]
+    assert j["repasse_repetido"]["total"] == 0 and j["comissao_sem_repasse"]["total"] == 0

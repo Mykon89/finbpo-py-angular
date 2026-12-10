@@ -15,6 +15,7 @@ import io
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from itertools import combinations
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -712,12 +713,14 @@ def sincronizar_acordos(db: Session, eid: int, hoje: date, inicio_reg: date) -> 
                     x.situacao, x.observacao = "pendente", None
             abertos = sorted((x for x in meus_soltos if x.situacao == "pendente" and x.origem == "planilha"),
                              key=lambda x: (x.data, x.id))
+        usou_aberto = False
         for seq, (d, sit) in sorted(desejo.items()):
             r = meus.get(seq)
             if not r and a.tipo == "mensal" and k:
                 if pagos_a:
                     # parcela em aberto = linha pendente da planilha do cliente (a mesma parcela se repete mês a mês)
                     r = abertos.pop(0) if abertos else None
+                    usou_aberto = usou_aberto or r is not None
                 else:
                     r = next((x for x in soltos if x.parceiro_id == a.parceiro_id and (x.data.year, x.data.month) == (d.year, d.month)
                               and nomes_batem(k, _nome_chave(x.cliente))), None)
@@ -754,7 +757,8 @@ def sincronizar_acordos(db: Session, eid: int, hoje: date, inicio_reg: date) -> 
             if r.situacao != "sem_repasse":
                 r.situacao = sit
         if pagos_a and k:
-            for x in abertos:  # pendente repetida no mês seguinte para a mesma parcela: não soma de novo
+            # a 1ª em aberto é a parcela que está devendo (ex.: antes do início das regras, a regra não a gera)
+            for x in abertos[0 if usou_aberto else 1:]:  # pendente repetida no mês seguinte: não soma de novo
                 x.situacao, x.observacao = "sem_repasse", _DUP
         for seq, r in list(meus.items()):
             if seq not in desejo and r.situacao != "quitado" and not r.manual:
@@ -855,6 +859,20 @@ def _citados_na_conta(t, livres: list, resta: Decimal) -> list:
     return out
 
 
+def _unico_grupo(rs: list, alvo: Decimal, maximo: int = 14) -> list:
+    """O grupo de linhas que soma exatamente o valor, se for o único possível (na dúvida, nenhum)."""
+    if not 1 < len(rs) <= maximo:
+        return []
+    achados = []
+    for n in range(1, len(rs)):
+        for comb in combinations(rs, n):
+            if abs(sum(r.valor for r in comb) - alvo) <= TOL:
+                achados.append(list(comb))
+                if len(achados) > 1:
+                    return []
+    return achados[0] if achados else []
+
+
 def _quitados_do_pagamento(livres: list, d: date, resta: Decimal) -> list:
     """Quitados (planilha / à mão) que formam este pagamento: os do mesmo dia; senão, dias próximos (até 7) somados
     do mais perto para o mais longe, parando quando fecha o valor."""
@@ -866,6 +884,10 @@ def _quitados_do_pagamento(livres: list, d: date, resta: Decimal) -> list:
     for x in dias:  # um dia só
         if abs(sum(r.valor for r in por_dia[x]) - resta) <= Decimal("1"):
             return por_dia[x]
+    for x in dias:  # parte do dia (dois Pix no mesmo dia): só se um único grupo fecha o valor exato
+        g = _unico_grupo(por_dia[x], resta)
+        if g:
+            return g
     acum: list = []
     for x in dias:
         acum += por_dia[x]
@@ -1046,6 +1068,17 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
             r.situacao, r.pago_em, r.pago_auto = "pendente", None, False
             desfeitos += 1
     rs = vivos
+    por_conta: dict[int, list[RepasseParceiro]] = defaultdict(list)
+    for r in rs:
+        if r.titulo_id:
+            por_conta[r.titulo_id].append(r)
+    for tid, lst in por_conta.items():
+        pg_t = _pagamento(titulos[tid]) if tid in titulos else None
+        autos = [r for r in lst if r.pago_auto and r.origem != "conta" and not r.acordo_id]
+        if pg_t and autos and abs(sum(r.valor for r in lst) - pg_t[0]) > TOL:
+            for r in autos:  # versão anterior quitou pendentes sem o valor da conta fechar: volta a pendente
+                r.situacao, r.pago_em, r.titulo_id, r.pago_auto = "pendente", None, None, False
+                desfeitos += 1
     acordos_p: dict[int, list[AcordoParceiro]] = defaultdict(list)
     for a in db.scalars(select(AcordoParceiro).where(AcordoParceiro.entidade_id == eid)):
         acordos_p[a.parceiro_id].append(a)
@@ -1095,7 +1128,7 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
             livres = [r for r in por_parc[p.id] if not r.titulo_id and r.situacao != "sem_repasse"]
         # 2) pendentes até a data do pagamento, mais antigos primeiro
         # parceiro que recebe no mês seguinte (ex.: dia 10): o pagamento não quita comissão do próprio mês
-        pend = sorted((r for r in livres if r.situacao in ("pendente", "aguardando") and r.data <= d
+        pend = sorted((r for r in livres if r.situacao in ("pendente", "aguardando") and r.data <= d and r.valor
                        and (p.id not in mes_seguinte or _mes(r.data) < _mes(d))),
                       key=lambda r: (r.situacao != "pendente", r.data, r.id))
         escolha, soma = [], Decimal("0")
@@ -1115,6 +1148,9 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
                 soma += r.valor
         else:
             escolha, soma = exato, sum(r.valor for r in exato)
+        if exato is None:
+            # não fecha com os pendentes: não adivinha quais foram pagos (fica como sobra para o usuário dizer)
+            escolha, soma = [], Decimal("0")
         for r in escolha:
             r.situacao, r.pago_em, r.titulo_id, r.pago_auto = "quitado", d, t.id, True
             abatidos += 1
@@ -1464,6 +1500,8 @@ def importar_planilha(db: Session, eid: int, conteudo: bytes) -> dict:
                     a.grupo, a.cota, a.cliente = grupo, cota, cliente.strip()[:200]
                     a.valor, a.pagos = valor.quantize(C2, ROUND_HALF_UP), pgs
                     inicios.append((a, ini))
+                    if a.inicio is None:  # provisório (o certo é ajustado no fim da aba): não pode ir vazio se gravar antes
+                        a.inicio = _inicio_consorcio(*ini, date.today())
                     a.meses = (min(xs) - 1) if xs else (max(marcas) if marcas else None)
                 continue
             base_chave = "|".join([aba, nome, d.isoformat(), _nome_chave(cliente)[:40], str(bruta), str(valor),

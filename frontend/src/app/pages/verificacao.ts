@@ -41,6 +41,7 @@ const ROTULOS: Record<string, string> = {
   sem_repasse: 'Sem repasse',
   titulo: 'Pergunta',
   falha: 'Falha',
+  linhas: 'Linhas',
 };
 const DINHEIRO = new Set([
   'valor',
