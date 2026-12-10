@@ -12,6 +12,10 @@ const ROTULOS: Record<string, string> = {
   descricao: 'Descrição',
   favorecido: 'Favorecido',
   possivel_conta: 'Possível conta',
+  no_banco: 'No banco (mesmo valor)',
+  recebido_em: 'Recebido em',
+  esta: 'Esta',
+  outra: 'A outra',
   ligado: 'Ligado',
   diferenca: 'Diferença',
   conta: 'Conta',
@@ -51,8 +55,9 @@ const DINHEIRO = new Set([
   'pago',
   'sem_repasse',
 ]);
-const DATAS = new Set(['data', 'vencimento', 'baixa_em', 'pago_em']);
+const DATAS = new Set(['data', 'vencimento', 'baixa_em', 'pago_em', 'recebido_em']);
 const OCULTOS = new Set([
+  'igual_a',
   'transacao_id',
   'titulo_id',
   'extrato_id',

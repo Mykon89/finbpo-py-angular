@@ -119,3 +119,29 @@ def test_endpoint_integridade_so_admin(client, corretora):
     h = _leitor(client, eid, ["painel", "pagar", "lancamentos"])
     assert client.get(f"/api/entidades/{eid}/relatorios/aging?tipo=pagar", headers=h).status_code == 200
     assert client.get(f"/api/entidades/{eid}/relatorios/integridade", headers=h).status_code == 403
+
+
+def test_mostra_o_lancamento_do_banco_de_cada_conta_sem_banco(client, corretora):
+    """Conta paga pela planilha sem banco + cópia (recorrência) paga pelo banco: a verificação mostra a que o
+    lançamento de mesmo valor está ligado, e na conta repetida como cada uma foi paga."""
+    eid = corretora["id"]
+    c = Cenario(eid)
+    p = c.cp("FORNECEDOR DUP")
+    plan = c.titulo("ALUGUEL 11/2026", "800", date(2026, 11, 10), p)
+    c.db.add(Baixa(titulo_id=plan.id, data=date(2026, 11, 10), valor=Decimal("800")))
+    plan.status = StatusTitulo.PAGO
+    copia = c.titulo("ALUGUEL 11/2026", "800", date(2026, 11, 12), p)
+    d = c.debito("800", date(2026, 11, 11), "PIX ALUGUEL", p)
+    c.db.add(Baixa(titulo_id=copia.id, transacao_id=d.id, data=d.data, valor=Decimal("800")))
+    copia.status = StatusTitulo.PAGO
+    c.db.add(ExtratoComissao(entidade_id=eid, codigo="SEG-9", seguradora="PORTO", data=date(2026, 11, 3),
+                             bruto=Decimal("310"), liquido=Decimal("300"), recebido_valor=Decimal("300"),
+                             recebido_em=date(2026, 11, 3)))
+    cred = c.debito("-300", date(2026, 11, 9), "TED PORTO")
+    c.db.commit()
+    vs = _por_codigo(integridade.verificar(c.db, eid, desde=date(2026, 11, 1), hoje=date(2026, 12, 1)))
+    assert vs["baixa_sem_banco"].itens[0]["no_banco"] == "11/11 FORNECEDOR DUP — ligado a: ALUGUEL 11/2026"
+    dup = vs["conta_duplicada"].itens[0]
+    assert {dup["esta"], dup["outra"].split(" · ")[1]} == {"pago, pelo banco", "pago, baixa sem banco"}
+    assert vs["extrato_so_planilha"].itens[0]["no_banco"] == "09/11 TED PORTO — livre"
+    assert cred.valor == Decimal("300")

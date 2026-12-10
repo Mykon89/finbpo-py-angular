@@ -120,6 +120,22 @@ def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | Non
                        "Banco → Lançamentos → Desvincular e ligar de novo às contas/extratos certos.")
     sinal = Verificacao("sinal_trocado", "Saída do banco ligada a conta a receber (ou entrada ligada a conta a pagar)",
                         "erro", "Banco → Lançamentos → Desvincular.")
+    por_valor: dict[Decimal, list[Transacao]] = defaultdict(list)
+    for t in trs:
+        por_valor[abs(t.valor)].append(t)
+
+    def _no_banco(valor: Decimal, saida: bool, dia: date, antes: int = 10, depois: int = 10) -> str | None:
+        """Lançamento do banco de mesmo valor perto da data, e a que ele está ligado hoje: mostra por que a conta/extrato
+        ficou sem banco (lançamento ligado a outra conta repetida, data diferente na planilha...)."""
+        cs = sorted((t for t in por_valor.get(abs(valor), []) if (t.valor < 0) == saida
+                     and -antes <= (t.data - dia).days <= depois), key=lambda t: abs((t.data - dia).days))
+        if not cs:
+            return None
+        t = cs[0]
+        lig = [b.titulo.descricao for b in baixas_tr.get(t.id, [])] + [e.codigo for e in exts_tr.get(t.id, [])]
+        txt = f"{t.data:%d/%m} {(t.contraparte_nome or t.descricao)[:40]}"
+        return f"{txt} — ligado a: {', '.join(lig)[:80]}" if lig else f"{txt} — livre"
+
     for t in trs:
         bs, es = baixas_tr.get(t.id, []), exts_tr.get(t.id, [])
         if not bs and not es:
@@ -167,7 +183,8 @@ def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | Non
             status.add({**_tit(t), "baixado": str(pago), "saldo": str(saldo)}, saldo)
         for b in t.baixas:
             if b.data >= desde and not b.transacao_id:
-                manual.add({**_tit(t), "baixa_em": b.data.isoformat(), "valor_baixa": str(b.valor)}, b.valor)
+                manual.add({**_tit(t), "baixa_em": b.data.isoformat(), "valor_baixa": str(b.valor),
+                            "no_banco": _no_banco(b.valor, t.tipo == TipoTitulo.PAGAR, b.data)}, b.valor)
             elif b.transacao_id and (b.data - t.vencimento).days < -5:
                 antes.add({**_tit(t), "pago_em": b.data.isoformat(), "dias": (b.data - t.vencimento).days,
                            "transacao_id": b.transacao_id}, b.valor)
@@ -182,8 +199,14 @@ def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | Non
             gt[(t.tipo, _desc_base(t.descricao), t.valor, t.vencimento.year, t.vencimento.month, t.parcela)].append(t)
     for g in gt.values():
         if len(g) > 1 and len({_norm(x.descricao) for x in g}) == 1:
+            def _como(x: Titulo) -> str:
+                if not x.baixas:
+                    return f"{x.status.value}, sem baixa"
+                return f"{x.status.value}, " + ("pelo banco" if any(b.transacao_id for b in x.baixas) else "baixa sem banco")
+
             for t in g[1:]:
-                dupt.add({**_tit(t), "igual_a": g[0].id}, t.valor)
+                dupt.add({**_tit(t), "esta": _como(t), "outra": f"venc. {g[0].vencimento:%d/%m} · {_como(g[0])}",
+                          "igual_a": g[0].id}, t.valor)
     vs += [status, manual, antes, atras, dupt]
 
     # ---------------------------------------------------------------- comissões
@@ -202,7 +225,9 @@ def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | Non
         if e.transacao_id is None:
             (ext_pl if e.recebido_valor is not None else ext_sem).add(
                 {"extrato_id": e.id, "codigo": e.codigo, "seguradora": e.seguradora, "data": e.data.isoformat(),
-                 "liquido": str(e.liquido)}, e.liquido)
+                 "liquido": str(e.liquido), "recebido": str(e.recebido_valor) if e.recebido_valor is not None else None,
+                 "recebido_em": e.recebido_em.isoformat() if e.recebido_em else None,
+                 "no_banco": _no_banco(e.recebido_valor or e.liquido, False, e.recebido_em or e.data, 5, 25)}, e.liquido)
         elif e.recebido_valor is not None and abs(e.recebido_valor - e.liquido) > max(TOL, e.bruto * Decimal("0.02")):
             ext_dif.add({"extrato_id": e.id, "codigo": e.codigo, "liquido": str(e.liquido),
                          "recebido": str(e.recebido_valor)}, e.recebido_valor - e.liquido)
