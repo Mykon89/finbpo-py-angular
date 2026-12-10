@@ -944,3 +944,26 @@ def test_repasse_pago_em_duas_contas_fica_metade_pendente(client, corretora):
     client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
     rs = sorted(_db().scalars(select(RepasseParceiro).where(RepasseParceiro.parceiro_id == pid)), key=lambda r: r.id)
     assert [(r.situacao, r.titulo_id) for r in rs] == [("quitado", t1), ("quitado", t2)]
+
+
+def test_estorno_de_outra_apolice_nao_pergunta_se_e_do_parceiro(client, corretora):
+    """MUNDIAL CENTER: a comissão da TRUST é da apólice da renovação; o estorno de -118,59 é da apólice anterior
+    (endosso de maio, sem parceiro): não é continuação do seguro da TRUST."""
+    from app.models import Pendencia
+
+    eid = corretora["id"]
+    hoje = RECENTE
+    _parceiro(client, eid, nome="Truste Teste", pct=0.5)
+    db = _db()
+    _com(db, eid, "MUNDIAL TESTE", "8028.60", "TRUSTE TESTE", data=hoje - timedelta(days=20), h="m1").apolice = "310920260922979"
+    _com(db, eid, "MUNDIAL TESTE", "-118.59", None, data=hoje - timedelta(days=10), h="m2").apolice = "310920250894603"
+    db.commit()
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    assert not _db().scalars(select(Pendencia).where(Pendencia.tipo == "parceiro_continua")).all()
+    # mesma apólice: pergunta
+    db = _db()
+    _com(db, eid, "MUNDIAL TESTE", "-50.00", None, data=hoje - timedelta(days=5), h="m3").apolice = "310920260922979"
+    db.commit()
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    p = _db().scalars(select(Pendencia).where(Pendencia.tipo == "parceiro_continua")).one()
+    assert len(p.contexto["ids"]) == 1

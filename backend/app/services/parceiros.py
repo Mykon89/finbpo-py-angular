@@ -249,7 +249,7 @@ def perguntar_continuacoes(db: Session, eid: int, casar, corte: dict, inicio: da
         RepasseParceiro.entidade_id == eid, RepasseParceiro.comissao_id.is_not(None))).all())
     limite = date.today() - timedelta(days=400)
     cs = db.scalars(select(Comissao).where(Comissao.entidade_id == eid, Comissao.data >= limite - timedelta(days=365))).all()
-    donos: dict[str, list[tuple[date, int]]] = defaultdict(list)
+    donos: dict[str, list[tuple[date, int, str]]] = defaultdict(list)
     sem: list[Comissao] = []
     for c in cs:
         pid = com_rep.get(c.id)
@@ -257,7 +257,7 @@ def perguntar_continuacoes(db: Session, eid: int, casar, corte: dict, inicio: da
             achou = casar(c.parceiro)
             pid = achou[0].id if achou else None
         if pid:
-            donos[_chave_continua(c)].append((c.data, pid))
+            donos[_chave_continua(c)].append((c.data, pid, _apolice(c.apolice)))
         elif (not c.parceiro and c.data >= limite and c.bruta and c.origem != "ISADORA"
               and _SEM_PARCEIRO not in (c.observacao or "")):
             sem.append(c)
@@ -269,7 +269,11 @@ def perguntar_continuacoes(db: Session, eid: int, casar, corte: dict, inicio: da
     aplicadas = 0
     for c in sem:
         k = _chave_continua(c)
-        cands = {pid for d, pid in donos.get(k, []) if pid in ativos and 0 < (c.data - d).days <= 365
+        ap = _apolice(c.apolice)
+        # outra apólice não é continuação (MUNDIAL: estorno -118,59 da apólice 2025/endosso de maio, sem parceiro;
+        # a da TRUST é a renovação de 2026)
+        cands = {pid for d, pid, ap2 in donos.get(k, []) if pid in ativos and 0 < (c.data - d).days <= 365
+                 and (not ap or not ap2 or ap == ap2)
                  and c.data >= corte.get(pid, inicio)}
         if not cands:
             continue
@@ -317,6 +321,10 @@ def _confirmadas(db, eid: int) -> set[int]:
         if str((pd.resposta or {}).get("opcao", "")).startswith("p:"):
             ids.update((pd.contexto or {}).get("ids", []))
     return ids
+
+
+def _apolice(a: str | None) -> str:
+    return re.sub(r"\D", "", a or "").lstrip("0")
 
 
 def _resp_continua(db, p, opcao, valores, sempre, uid):
