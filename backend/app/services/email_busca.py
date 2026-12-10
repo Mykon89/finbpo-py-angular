@@ -13,6 +13,7 @@ from email.header import decode_header, make_header
 from email.utils import parseaddr, parsedate_to_datetime
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -202,8 +203,13 @@ def consultar(db: Session, entidade_id: int, cliente: str, seguradora: str) -> l
         a["seguradora"] = seg if seg and seg in a.pop("_texto") else None
     achados = [a for a in achados if a["proposta"] or a["seguradora"]]
     if not c:
-        c = ConsultaEmail(entidade_id=entidade_id, chave=chave)
-        db.add(c)
+        # outra busca do mesmo cliente ao mesmo tempo (importação x tarefa diária) pode ter gravado antes
+        try:
+            with db.begin_nested():
+                db.add(ConsultaEmail(entidade_id=entidade_id, chave=chave, resultado=achados, consultado_em=agora))
+            return achados
+        except IntegrityError:
+            c = db.scalar(select(ConsultaEmail).where(ConsultaEmail.entidade_id == entidade_id, ConsultaEmail.chave == chave))
     c.resultado, c.consultado_em = achados, agora
     db.flush()
     return achados

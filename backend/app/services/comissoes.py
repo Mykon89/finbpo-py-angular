@@ -644,7 +644,10 @@ def gravar(db: Session, entidade_id: int, extratos: list[Extrato], arquivo: str,
             pendentes_div.append((e, ext))
     db.flush()
     _perguntas_da_importacao(db, entidade_id, novas, pendentes_div)
-    from app.services import parceiros
+    from app.services import apolice_nova, parceiros
+
+    # cliente achado na BASE sem parceiro, mas com apólice nova: FECHAMENTO e e-mail dizem se é de parceiro
+    apolice_nova.verificar(db, entidade_id, [c.id for _e, _x, c in novas])
 
     parceiros.sincronizar(db, entidade_id)  # repasse dos parceiros já sai com o extrato (e religa no reimportar)
     db.commit()

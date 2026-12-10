@@ -66,6 +66,12 @@ def _motivo(db: Session, p: Pendencia, vinculadas: set[int]) -> str | None:
                     if not c.ramo or c.ramo == "?":
                         c.ramo = r.acao["ramo"]
                 return "regra aprendida"
+    elif tipo == "apolice_nova":
+        cs = _comissoes(db, p)
+        if not cs:
+            return "comissões apagadas ou reimportadas"
+        if all(c.parceiro for c in cs):
+            return "parceiro já preenchido"
     elif tipo == "divergencia":
         if ctx.get("extrato_id") and not db.get(ExtratoComissao, ctx["extrato_id"]):
             return "extrato apagado"

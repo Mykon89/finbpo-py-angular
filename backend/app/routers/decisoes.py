@@ -166,6 +166,11 @@ def verificar(entidade: EntidadeDep, db: DB):
 
     ram = ramos.detalhar(db, entidade.id) if entidade.segmento == Segmento.CORRETORA else {}  # atualiza opções e fecha resolvidas
     vinc = decisoes.revisar_vinculos(db, entidade.id) if entidade.segmento == Segmento.CORRETORA else 0
+    if entidade.segmento == Segmento.CORRETORA:
+        from app.services import apolice_nova
+
+        apolice_nova.verificar(db, entidade.id, buscas_email=0)  # rápido; as buscas novas no e-mail ficam na tarefa diária
+        db.commit()
     from app.services.revalidar import revalidar
 
     revalidadas = revalidar(db, entidade.id)  # por último: fecha o que ficou sem sentido depois de tudo acima

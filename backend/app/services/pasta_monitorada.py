@@ -207,7 +207,7 @@ def _comissoes(db) -> None:
     from app.services import comissao_produtor as cp
     from app.services import fechamento
 
-    for passo in ("fechamento", "saude", "contas"):
+    for passo in ("fechamento", "saude", "contas", "apolice_nova"):
         try:
             if passo == "fechamento":
                 fechamento.verificar_todas(db)
@@ -217,6 +217,10 @@ def _comissoes(db) -> None:
                     cp.sincronizar_saude(db, p)
             elif passo == "contas":
                 cp.gerar_contas_do_mes(db)
+            elif passo == "apolice_nova":  # depois do FECHAMENTO novo: apólice nova de cliente da BASE é de parceiro?
+                from app.services import apolice_nova
+
+                apolice_nova.verificar_todas(db)
         except Exception:  # noqa: BLE001
             db.rollback()
             log.exception("Comissões: falha no passo %s", passo)
