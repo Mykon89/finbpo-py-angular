@@ -34,8 +34,15 @@ Push-Location $homolog
 try {
     Rodar "subir o banco da homologação" { docker compose -p finbpo-homolog -f docker-compose.homolog.yml up -d --wait db }
     $dbPrincipal = (docker compose --project-directory $principal ps -q db)
+    if (-not $dbPrincipal) {
+        # principal subido com outro nome de projeto: procura o banco (serviço "db") que não é o da homologação
+        $outros = @(docker ps --filter "label=com.docker.compose.service=db" --format '{{.ID}} {{.Label "com.docker.compose.project"}}' |
+            Where-Object { $_ -and ($_ -notmatch ' finbpo-homolog$') })
+        if ($outros.Count -eq 1) { $dbPrincipal = $outros[0].Split(' ')[0] }
+        elseif ($outros.Count -gt 1) { throw "Achei mais de um banco rodando: $($outros -join ', '). Deixe só o do sistema principal ligado." }
+    }
     $dbHomolog = (docker compose -p finbpo-homolog -f docker-compose.homolog.yml ps -q db)
-    if (-not $dbPrincipal) { throw "O sistema principal não está rodando: na pasta $principal rode  docker compose up -d  e depois este comando de novo." }
+    if (-not $dbPrincipal) { throw "O sistema principal não está rodando: na pasta $principal rode  docker compose up -d  (confira com  docker ps) e depois este comando de novo." }
     $arq = Join-Path $env:TEMP "finbpo-homolog.dump"
     Rodar "copiar os dados do principal" { docker exec $dbPrincipal pg_dump -U finbpo -Fc -f /tmp/homolog.dump finbpo }
     Rodar "copiar os dados do principal" { docker cp "${dbPrincipal}:/tmp/homolog.dump" $arq }
