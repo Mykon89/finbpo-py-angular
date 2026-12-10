@@ -215,15 +215,19 @@ def planilha_vence_palpite(db: Session, entidade_id: int, dias: int = 3) -> int:
 
 
 def conciliar_entidade(db: Session, entidade_id: int, tolerancia: int | None = None) -> ResultadoConciliacao:
+    from app.services import estornos
     from app.services.conciliacao_pagar import _desfazer_antecipados, _limpar_desfeitos
 
-    # antes de ligar o que a planilha já pagou: solta os débitos que a versão anterior ligou a contas que só vencem
-    # depois (senão o débito solto só acha a baixa da planilha na conciliação seguinte)
+    # antes de ligar o que a planilha já pagou: pagamento estornado pelo banco não paga conta (Pix que voltou no mesmo
+    # dia), e os débitos que a versão anterior ligou a contas que só vencem depois ficam soltos (senão o débito solto só
+    # acha a baixa da planilha na conciliação seguinte)
+    estornos.parear(db, entidade_id)
     _desfazer_antecipados(db, entidade_id)
     _limpar_desfeitos(db, entidade_id)
     db.flush()
     ja = casar_ja_baixados(db, entidade_id)  # planilha já deu baixa: só liga ao banco
     ja += planilha_vence_palpite(db, entidade_id)
+    ja += estornos.pagar_refeitos(db, entidade_id)  # Pix devolvido e enviado de novo: o refeito paga a conta reaberta
     tol = settings.conciliacao_tolerancia_dias if tolerancia is None else tolerancia
     pendentes = db.scalars(
         select(Transacao)

@@ -170,8 +170,8 @@ def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | Non
     for t in trs:
         bs, es = baixas_tr.get(t.id, []), exts_tr.get(t.id, [])
         if not bs and not es:
-            if t.conciliada and _ignorado(t):
-                continue  # tarifa/transferência que o usuário mandou ignorar: certo não ter conta ligada
+            if t.conciliada and (_ignorado(t) or t.categoria_origem == "estorno"):
+                continue  # tarifa/transferência mandada ignorar, ou pagamento e estorno que se anulam: certo não ter conta
             (sem if t.conciliada else pend).add({**_tr(t), "possivel_conta": _par(t)}, t.valor)
             continue
         ligado = sum((b.valor for b in bs), Decimal("0")) + sum((_parte(e, t) for e in es), Decimal("0"))
@@ -187,7 +187,8 @@ def verificar(db: Session, eid: int, desde: date | None = None, hoje: date | Non
                       "se houve mesmo dois lançamentos; se não, apague o repetido.")
     grupos: dict[tuple, list[Transacao]] = defaultdict(list)
     for t in trs:
-        grupos[(t.conta_id, t.data, t.valor, _norm(t.descricao))].append(t)
+        if t.categoria_origem != "estorno":  # o Pix estornado não é cópia do que ficou (ex.: 2 Pix ao posto, 1 devolvido)
+            grupos[(t.conta_id, t.data, t.valor, _norm(t.descricao))].append(t)
     for g in grupos.values():
         if len(g) > 1:
             for t in g[1:]:

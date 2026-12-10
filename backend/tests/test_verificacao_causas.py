@@ -206,3 +206,107 @@ def test_palpite_automatico_dentro_do_prazo_perde_para_a_planilha(client, corret
     assert "baixa automática desfeita" in c.db.get(Titulo, palpite.id).observacao
     assert [b.transacao_id for b in c.db.get(Titulo, mao.id).baixas] == [d2.id]
     assert [b.transacao_id for b in c.db.get(Titulo, plan2.id).baixas] == [None]
+
+
+def _tr(c: Cenario, valor, dia, desc, compl=None, cat=None, conciliada=False, origem=None):
+    c.n += 1
+    t = Transacao(conta_id=c.conta.id, data=dia, valor=Decimal(valor), descricao=desc, complemento=compl,
+                  origem=OrigemTransacao.OFX, hash=hashlib.sha256(f"e{c.n}".encode()).hexdigest(),
+                  categoria_id=cat.id if cat else None, categoria_origem=origem, conciliada=conciliada)
+    c.db.add(t)
+    c.db.flush()
+    return t
+
+
+def _prolabore(c: Cenario):
+    """Pró-labore de 25/11: Pix enviado, devolvido no mesmo dia (estorno), e refeito em 26/11. A planilha deu a conta de
+    10/2026 como paga em 25/11 (o Pix que voltou) e a de 11/2026 em 26/11."""
+    k = c.cp("KETTE")
+    out = c.titulo("PRO-LABORE KETTE 10/2026", "1780", date(2026, 11, 25), k)
+    nov = c.titulo("PRO-LABORE KETTE 11/2026", "1780", date(2026, 12, 25), k)
+    _paga_planilha(c, out, date(2026, 11, 25))
+    _paga_planilha(c, nov, date(2026, 11, 26))
+    aporte = c.cat("Aporte de sócios") or c.cat("Benefícios")
+    pix = _tr(c, "-1780", date(2026, 11, 25), "Pix enviado Kette Barbara Soares PIX EMITIDO OUTRA IF",
+              "Pix enviado Kette Barbara Soares Ferreira ***.476.251-** pro labore")
+    est = _tr(c, "1780", date(2026, 11, 25), "Estorno Pix ***.476.251-** pro l ESTORNO PIX EMITIDO",
+              "ESTORNO PIX EMITIDO Pix Estorno Pix ***.476.251-** pro labore", cat=aporte, conciliada=True, origem="manual")
+    pix2 = _tr(c, "-1780", date(2026, 11, 26), "Pix enviado Kette Barbara Soares PIX EMITIDO OUTRA IF",
+               "Pix enviado Kette Barbara Soares Ferreira ***.476.251-** pro labore")
+    return out, nov, pix, est, pix2
+
+
+def test_pix_estornado_nao_paga_a_conta_que_a_planilha_deu_como_paga(client, corretora):
+    eid = corretora["id"]
+    c = Cenario(eid)
+    out, nov, pix, est, pix2 = _prolabore(c)
+    c.db.commit()
+    conciliar_entidade(c.db, eid)
+    c.db.expire_all()
+    for t in (pix, est):
+        assert c.db.get(Transacao, t.id).categoria_origem == "estorno" and c.db.get(Transacao, t.id).conciliada
+    # o Pix refeito em 26/11 paga a de 10/2026 (venceu 25/11); a de 11/2026 (vence 25/12) volta a ficar em aberto
+    o = c.db.get(Titulo, out.id)
+    assert [b.transacao_id for b in o.baixas] == [pix2.id] and "estornado pelo banco" in o.observacao
+    n = c.db.get(Titulo, nov.id)
+    assert n.status == StatusTitulo.ABERTO and not n.baixas and "refeito" in n.observacao
+    vs = _v(c.db, eid, desde=date(2026, 11, 1))
+    assert vs["conciliado_sem_vinculo"].total == 0 and vs["banco_duplicado"].total == 0
+
+
+def test_pix_estornado_ja_ligado_pela_versao_anterior_e_desfeito(client, corretora):
+    """Como ficou no banco: o Pix de 25/11 ligado à conta de 10/2026 (baixa da planilha), o estorno com categoria à mão."""
+    eid = corretora["id"]
+    c = Cenario(eid)
+    out, nov, pix, est, pix2 = _prolabore(c)
+    out.baixas[0].transacao_id, nov.baixas[0].transacao_id = pix.id, pix2.id
+    pix.conciliada = pix2.conciliada = True
+    c.db.commit()
+    vs = _v(c.db, eid, desde=date(2026, 11, 1))
+    assert [i["transacao_id"] for i in vs["conciliado_sem_vinculo"].itens] == [est.id]
+    conciliar_entidade(c.db, eid)
+    c.db.expire_all()
+    assert c.db.get(Transacao, pix.id).categoria_origem == "estorno"
+    assert [b.transacao_id for b in c.db.get(Titulo, out.id).baixas] == [pix2.id]
+    assert c.db.get(Titulo, nov.id).status == StatusTitulo.ABERTO
+    vs = _v(c.db, eid, desde=date(2026, 11, 1))
+    assert vs["conciliado_sem_vinculo"].total == 0 and vs["baixa_antecipada"].total == 0
+    assert vs["vencida_aberta"].total == 0
+    conciliar_entidade(c.db, eid)  # rodar de novo não muda nada
+    c.db.expire_all()
+    assert [b.transacao_id for b in c.db.get(Titulo, out.id).baixas] == [pix2.id]
+    assert c.db.get(Titulo, nov.id).status == StatusTitulo.ABERTO
+
+
+def test_estornado_sem_refeito_fica_em_aberto_para_conferir(client, corretora):
+    """Sem pagamento refeito do mesmo fornecedor, a conta reaberta pelo estorno fica em aberto (aparece vencida)."""
+    eid = corretora["id"]
+    c = Cenario(eid)
+    out, nov, pix, est, pix2 = _prolabore(c)
+    pix2.valor = Decimal("-1700")  # outro valor: não é o refeito
+    c.db.commit()
+    conciliar_entidade(c.db, eid)
+    c.db.expire_all()
+    assert c.db.get(Titulo, out.id).status == StatusTitulo.ABERTO
+    vs = _v(c.db, eid, desde=date(2026, 11, 1))
+    assert [i["titulo_id"] for i in vs["vencida_aberta"].itens] == [out.id]
+
+
+def test_estorno_prefere_a_saida_livre_e_nao_mexe_em_conta_paga(client, corretora):
+    """Dois Pix iguais ao posto, um já quitou o abastecimento e o outro está solto: o estorno anula o solto."""
+    eid = corretora["id"]
+    c = Cenario(eid)
+    posto = c.cp("AUTO POSTO VIA ESTRUTURAL")
+    ab = c.titulo("ABASTECIMENTO", "226.18", date(2026, 12, 1), posto)
+    a = _tr(c, "-226.18", date(2026, 12, 1), "Pix enviado Auto Posto Via Estru PIX EMITIDO", "Auto Posto Via Estrutural 23.597.031 0001-77")
+    b = _tr(c, "-226.18", date(2026, 12, 1), "Pix enviado Auto Posto Via Estru PIX EMITIDO", "Auto Posto Via Estrutural 23.597.031 0001-77")
+    c.db.add(Baixa(titulo_id=ab.id, transacao_id=a.id, data=a.data, valor=Decimal("226.18")))
+    ab.status, a.conciliada = StatusTitulo.PAGO, True
+    _tr(c, "226.18", date(2026, 12, 1), "Estorno Pix 23.597.031 0001-77 ESTORNO PIX EMITIDO")
+    c.db.commit()
+    conciliar_entidade(c.db, eid)
+    c.db.expire_all()
+    assert c.db.get(Titulo, ab.id).status == StatusTitulo.PAGO
+    assert c.db.get(Transacao, b.id).categoria_origem == "estorno" and c.db.get(Transacao, a.id).categoria_origem != "estorno"
+    vs = _v(c.db, eid, desde=date(2026, 11, 1))
+    assert vs["banco_duplicado"].total == 0 and vs["conciliado_sem_vinculo"].total == 0
