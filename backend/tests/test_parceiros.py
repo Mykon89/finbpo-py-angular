@@ -1061,3 +1061,30 @@ def test_pagamento_antes_do_historico_do_parceiro_vira_historico(client, correto
     [h] = _db().scalars(select(RepasseParceiro).where(RepasseParceiro.titulo_id == antes)).all()
     assert (h.parceiro_id, h.valor, h.situacao, h.tipo) == (lorena, Decimal("120.76"), "quitado", "avulso")
     assert "anteriores ao histórico" in h.observacao
+
+
+def test_pago_a_menos_no_dia_e_completado_depois(client, corretora):
+    """FABI: a planilha marca ADILSON + GEYSON (R$ 205,35) pagos em 06/11 e a conta foi R$ 200 (adiantamento); em 13/11
+    pagou R$ 2,56 a mais e o resto veio na linha DIFERENÇA DE PAGAMENTO. Nada fica sem repasse; diferença grande fica."""
+    eid = corretora["id"]
+    beto = _parceiro(client, eid, nome="Beto Ficticio")
+    d1, d2 = RECENTE - timedelta(days=7), RECENTE
+    db = _db()
+    for cli, v, pg in (("CLIENTE UM", "113.35", d1), ("CLIENTE DOIS", "92.00", d1), ("CLIENTE TRES", "326.44", d2),
+                       ("CLIENTE QUATRO", "100.00", d2 - timedelta(days=3))):
+        db.add(RepasseParceiro(entidade_id=eid, parceiro_id=beto, data=d1 - timedelta(days=20), cliente=cli, tipo="comissao",
+                               origem="planilha", manual=True, valor=Decimal(v), situacao="quitado", pago_em=pg))
+    db.commit()
+    base = f"/api/entidades/{eid}/titulos"
+    ids = {}
+    for nome, v, d in (("um", "200", d1), ("dois", "329", d2), ("tres", "80", d2 - timedelta(days=3))):
+        t = client.post(base, json={"tipo": "pagar", "descricao": "PARCEIRO BETO FICTICIO", "valor": v,
+                                    "vencimento": d.isoformat()}).json()[0]
+        client.post(f"{base}/{t['id']}/baixar", json={"data": d.isoformat(), "valor": v})
+        ids[nome] = t["id"]
+    for _ in range(2):
+        s = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()["pagamentos"]["sobras"]
+        assert [x["titulo_id"] for x in s] == [ids["tres"]]  # a de R$ 80 continua para conferir
+        rs = {x.cliente: x.titulo_id for x in _db().scalars(select(RepasseParceiro))}
+        assert rs["CLIENTE UM"] == rs["CLIENTE DOIS"] == ids["um"] and rs["CLIENTE TRES"] == ids["dois"]
+        assert rs["CLIENTE QUATRO"] is None  # R$ 80 por R$ 100: diferença grande demais, não liga

@@ -1005,6 +1005,9 @@ _OBS_PASSOU = "Repasse integral: a seguradora pagou à corretora a parte do parc
 _OBS_ANTES = "Comissões anteriores ao histórico da planilha (pago antes do 1º pagamento registrado)"
 _NAO_REPASSE = re.compile(r"REEMBOLS|\bUBER\b|SALARI|ADIANTAMENT|COMBUSTIV|GASOLINA|PASSAGE|DIARIA|ALIMENTAC|TREINAMENT")
 TOL = Decimal("0.05")
+# pago a menos que a planilha marcou como pago no dia (FABI: R$ 200 por R$ 205,35): até 5% / R$ 20; a falta é coberta
+# por pagamentos a mais pequenos nos 30 dias seguintes (R$ 2,56 em 13/11) e pela linha "DIFERENÇA DE PAGAMENTO"
+FALTA_PCT, FALTA_MAX, FALTA_DIAS = Decimal("0.05"), Decimal("20"), 30
 
 
 def _mes(d: date) -> tuple[int, int]:
@@ -1475,10 +1478,13 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
         if p and p.repassa:
             contas.append((pg[1], t.id, t, p, pg[0]))
     _grupo_em_varias_contas(contas, por_parc, usado)
+    faltas: dict[int, list] = defaultdict(list)  # parceiro -> [[data, quanto faltou pagar]]
     for d, _i, t, p, pago in sorted(contas, key=lambda x: (x[0], x[1])):
         if not p.contraparte_id and t.contraparte_id:
             p.contraparte_id = t.contraparte_id  # aprende: próximas contas dessa contraparte são do parceiro
         resta = pago - usado[t.id]
+        if resta < -TOL and -resta <= min(FALTA_MAX, pago * FALTA_PCT):
+            faltas[p.id].append([d, -resta])
         if resta <= TOL:
             continue
         livres = [r for r in por_parc[p.id] if not r.titulo_id and r.situacao != "sem_repasse"]
@@ -1490,7 +1496,14 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
             usado[t.id] += sum(r.valor for r in perto)
             continue
         mesmo_dia = [r for r in livres if r.situacao == "quitado" and r.pago_em == d]
-        if mesmo_dia and sum(r.valor for r in mesmo_dia) < resta:
+        soma_dia = sum((r.valor for r in mesmo_dia), Decimal("0"))
+        if mesmo_dia and not usado[t.id] and resta < soma_dia - TOL and soma_dia - resta <= min(FALTA_MAX, pago * FALTA_PCT):
+            for r in mesmo_dia:  # a planilha diz que foram pagos neste dia, com a conta um pouco menor: pago a menos
+                r.titulo_id = t.id
+            usado[t.id] += soma_dia
+            faltas[p.id].append([d, soma_dia - resta])
+            continue
+        if mesmo_dia and soma_dia < resta:
             for r in mesmo_dia:  # a planilha diz que foram pagos neste dia: fazem parte desta conta
                 r.titulo_id = t.id
             usado[t.id] += sum(r.valor for r in mesmo_dia)
@@ -1556,6 +1569,12 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
             db.add(r)
             por_parc[p.id].append(r)
             usado[t.id] = pago
+        sobra = pago - usado[t.id]
+        for f in faltas[p.id]:  # pagamento a mais pequeno completa o que faltou pagar antes
+            if sobra > TOL and f[1] > TOL and 0 < (d - f[0]).days <= FALTA_DIAS and sobra <= f[1] + TOL:
+                f[1] -= sobra
+                usado[t.id] = pago
+                sobra = Decimal("0")
         if pago - usado[t.id] > TOL:
             sobras.append({"titulo_id": t.id, "parceiro_id": p.id, "parceiro": p.nome, "descricao": t.descricao, "data": d,
                            "pago": float(pago), "sem_repasse": float(pago - usado[t.id]),
