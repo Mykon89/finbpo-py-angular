@@ -447,6 +447,30 @@ def test_pagamento_fora_da_base_vira_avulso_pago(client, corretora):
     assert client.post(f"/api/entidades/{eid}/parceiros/sobras/{t['id']}", json={}).status_code == 409
 
 
+def test_diferenca_de_pagamento_registra_so_o_que_sobrou(client, corretora):
+    """Conta que quitou comissões e pagou a mais (RAMON: R$ 2.506,95 para R$ 2.324,35 da planilha): registrar a sobra
+    guarda só a diferença no histórico; as comissões já ligadas continuam ligadas."""
+    eid = corretora["id"]
+    beto = _parceiro(client, eid, nome="Beto Ficticio")
+    db = _db()
+    db.add(RepasseParceiro(entidade_id=eid, parceiro_id=beto, data=RECENTE - timedelta(days=20), cliente="CLIENTE UM",
+                           tipo="comissao", origem="planilha", manual=True, valor=Decimal("50"), situacao="quitado",
+                           pago_em=RECENTE))
+    db.commit()
+    base = f"/api/entidades/{eid}/titulos"
+    t = client.post(base, json={"tipo": "pagar", "descricao": "PARCEIRO BETO FICTICIO", "valor": "80",
+                                "vencimento": RECENTE.isoformat()}).json()[0]
+    client.post(f"{base}/{t['id']}/baixar", json={"data": RECENTE.isoformat(), "valor": "80"})
+    s = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()["pagamentos"]["sobras"]
+    assert [(x["pago"], x["sem_repasse"]) for x in s] == [(80.0, 30.0)]
+    r = client.post(f"/api/entidades/{eid}/parceiros/sobras/{t['id']}", json={"observacao": "Diferença de pagamento"})
+    assert r.status_code == 201 and float(r.json()["valor"]) == 30
+    for _ in range(2):
+        assert client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()["pagamentos"]["sobras"] == []
+    rs = sorted((x.tipo, x.valor, x.situacao, x.titulo_id) for x in _db().scalars(select(RepasseParceiro)))
+    assert rs == [("avulso", Decimal("30.00"), "quitado", t["id"]), ("comissao", Decimal("50.00"), "quitado", t["id"])]
+
+
 def test_acordo_sai_da_base_sem_reimportar_planilha(client, corretora):
     """Consórcio da base com PARCEIRO vira acordo: valor da planilha, ou o que sobra da conta que cita as cotas,
     ou o valor escrito na base (indicação). A conta conjunta vincula sem reimportar a planilha."""

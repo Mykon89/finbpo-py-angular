@@ -330,8 +330,13 @@ export function textoRegra(pct: number, repassa = true, encargos = 0): string {
                 @if (x.dica) {
                   <span class="sutil pequeno">{{ x.dica }}</span>
                 }
-                <button type="button" class="botao" title="Ex.: a seguradora pagou à corretora a parte do parceiro e ela só repassou; adiantamento"
-                  (click)="registrarSobra(x)">Pago fora da base</button>
+                @if (x.sem_repasse < x.pago) {
+                  <button type="button" class="botao" title="Parte da conta já quitou comissões; o restante foi pago a mais que a planilha registra"
+                    (click)="registrarSobra(x)">Registrar diferença de pagamento</button>
+                } @else {
+                  <button type="button" class="botao" title="Ex.: a seguradora pagou à corretora a parte do parceiro e ela só repassou; adiantamento"
+                    (click)="registrarSobra(x)">Pago fora da base</button>
+                }
               </li>
             }
           </ul>
@@ -1366,7 +1371,9 @@ export class Parceiros {
   protected registrarSobra(x: Sobra) {
     const obs = prompt(
       `${x.parceiro}: ${x.descricao}\nO que foi esse pagamento? (fica no extrato do parceiro como pago)`,
-      'Seguradora pagou à corretora a parte do parceiro; repassado',
+      x.sem_repasse < x.pago
+        ? 'Diferença de pagamento: pago a mais que as comissões registradas na planilha'
+        : 'Seguradora pagou à corretora a parte do parceiro; repassado',
     );
     if (obs === null) return;
     this.http.post(this.url(`/sobras/${x.titulo_id}`), { observacao: obs }).subscribe({
