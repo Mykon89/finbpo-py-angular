@@ -1164,4 +1164,32 @@ def test_cota_paga_so_depois_do_mes_e_na_conta_do_dia_da_planilha(client, corret
         assert {pl[8], pl[9]} == {("quitado", c1), ("quitado", c2)}
         assert pl[10][0] == "pendente" and pl[10][1] is None  # outubro não é pago em setembro
         contas = [x.titulo_id for x in db.scalars(select(RepasseParceiro).where(RepasseParceiro.origem == "conta"))]
+        # cada linha mostra a parcela que está sendo paga (4 pagas: 30/06 → 1ª, julho → 2ª, agosto/setembro → 3ª e 4ª)
+        rot = {x.data.month: x.parcela for x in db.scalars(select(RepasseParceiro).where(RepasseParceiro.situacao == "quitado"))}
+        assert rot == {6: "I0999/136 · 1ª/12 · pago pela conta", 7: "I0999/136 · 2ª/12", 8: "I0999/136 · 3ª/12",
+                       9: "I0999/136 · 4ª/12"}
         assert contas == [c[date(2026, 6, 30)]], [(x.id, x.titulo_id, x.seq, x.parcela, x.data) for x in db.scalars(select(RepasseParceiro).where(RepasseParceiro.origem == "conta"))]  # a de 30/06 é a parcela anterior à planilha; a de 23/09 não conta duas vezes
+
+
+def test_parcela_em_aberto_fica_no_mes_do_extrato(client, corretora):
+    """GISELE: a planilha repete a parcela em aberto em outubro e novembro; a 11ª só veio no extrato de 24/11: a linha
+    em aberto é a de novembro (a de outubro é a repetida). Sem extrato no mês, vale a mais antiga."""
+    eid = corretora["id"]
+    nina = _parceiro(client, eid, nome="Nina Teste")
+    db = _db()
+    for n, d in ((1, date(2026, 9, 10)), (2, date(2026, 11, 24))):
+        _cota(db, eid, n, d, parceiro=None)
+    db = _db()
+    db.add(AcordoParceiro(entidade_id=eid, parceiro_id=nina, tipo="mensal", grupo="I0999", cota="136", cliente="CLIENTE COTA",
+                          valor=Decimal("85"), inicio=date(2026, 9, 1), meses=3, condicao="calendario", parcela_n=1,
+                          pagos=[1], origem="planilha", ativo=True))
+    for d in (date(2026, 10, 1), date(2026, 11, 1)):
+        db.add(RepasseParceiro(entidade_id=eid, parceiro_id=nina, data=d, cliente="CLIENTE COTA", tipo="comissao", ramo="CONSÓRCIO",
+                               origem="planilha", manual=True, valor=Decimal("85"), situacao="pendente"))
+    db.commit()
+    for _ in range(2):
+        client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+        rs = {x.data.month: (x.situacao, x.seq) for x in _db().scalars(select(RepasseParceiro).where(
+            RepasseParceiro.origem == "planilha"))}
+        assert rs == {10: ("sem_repasse", None), 11: ("pendente", 2)}
+        assert _db().scalars(select(RepasseParceiro).where(RepasseParceiro.situacao == "pendente")).one().parcela == "I0999/136 · 2ª/3"

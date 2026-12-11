@@ -560,11 +560,15 @@ export function textoRegra(pct: number, repassa = true, encargos = 0): string {
                                   } @else {
                                     <span class="sutil">〃</span>
                                   }
-                                  @if (r.parcela) {
-                                    <span class="chip">{{ r.parcela }}</span>
-                                  }
-                                  @if (tipo[r.tipo]) {
-                                    <span class="chip">{{ tipo[r.tipo] }}</span>
+                                  @if (r.parcela || tipo[r.tipo]) {
+                                    <div class="pequeno">
+                                      @if (r.parcela) {
+                                        <span class="chip" title="Parcela que está sendo paga">{{ r.parcela }}</span>
+                                      }
+                                      @if (tipo[r.tipo]) {
+                                        <span class="chip">{{ tipo[r.tipo] }}</span>
+                                      }
+                                    </div>
                                   }
                                   @if (r.observacao) {
                                     <div class="obs pequeno">{{ r.observacao }}</div>

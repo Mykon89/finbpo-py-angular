@@ -920,8 +920,13 @@ def sincronizar_acordos(db: Session, eid: int, hoje: date, inicio_reg: date) -> 
             r = meus.get(seq)
             if not r and a.tipo == "mensal" and k:
                 if pagos_a:
-                    # parcela em aberto = linha pendente da planilha do cliente (a mesma parcela se repete mês a mês)
-                    r = abertos.pop(0) if abertos else None
+                    # parcela em aberto = linha pendente da planilha do cliente (a mesma parcela se repete mês a mês);
+                    # fica no mês em que a corretora recebeu a parcela (GISELE: a 11ª veio no extrato de 24/11, não em
+                    # outubro); sem extrato dela, a mais antiga
+                    rec = parc.get(seq)
+                    r = next((x for x in abertos if rec and _mes(x.data) == _mes(rec.data)), abertos[0] if abertos else None)
+                    if r:
+                        abertos.remove(r)
                     usou_aberto = usou_aberto or r is not None
                 else:
                     r = next((x for x in soltos if x.parceiro_id == a.parceiro_id and (x.data.year, x.data.month) == (d.year, d.month)
@@ -929,6 +934,8 @@ def sincronizar_acordos(db: Session, eid: int, hoje: date, inicio_reg: date) -> 
                 if r:
                     soltos.remove(r)
                     r.acordo_id, r.seq = a.id, seq
+                    if r.origem == "planilha":  # mostra qual parcela está em aberto
+                        r.parcela = _rotulo_parcela(a, seq)[:60]
                     meus[seq] = r
                     continue  # já lançado (planilha / à mão): vale como está
             if not r and a.tipo == "indicacao" and k:  # indicação já lançada na planilha / à mão
@@ -1619,10 +1626,16 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
     return {"abatidos": abatidos, "desfeitos": desfeitos, "sobras": sobras}
 
 
+def _rotulo_parcela(a: AcordoParceiro, seq: int) -> str:
+    gc = f"{a.grupo}/{a.cota}" if a.grupo and a.cota else ""
+    return f"{gc} · {seq}ª{'/' + str(a.meses) if a.meses else ''}".strip(" ·")
+
+
 def _numerar_parcelas_das_contas(rs: list, acordos_p: dict) -> None:
     """Parcela reconhecida por conta a pagar: numerada pela ordem das datas entre todas as parcelas da cota que
     aparecem (planilha e contas), contando do fim da lista de pagas (as primeiras foram pagas antes do histórico).
-    HUGO AF418 (5 pagas): contas de 30/01 (2) e 06/03 → 3ª, 4ª e 5ª."""
+    HUGO AF418 (5 pagas): contas de 30/01 (2) e 06/03 → 3ª, 4ª e 5ª. As linhas da planilha também mostram a parcela
+    (GISELE: agosto e setembro pagos em 23/09 → 9ª e 10ª), para acompanhar qual está sendo paga."""
     for lst in acordos_p.values():
         for a in lst:
             pagos = sorted({int(x) for x in a.pagos or []})
@@ -1632,14 +1645,13 @@ def _numerar_parcelas_das_contas(rs: list, acordos_p: dict) -> None:
             da_cota = [r for r in rs if r.situacao == "quitado" and (r.acordo_id == a.id or (
                 r.acordo_id is None and r.origem == "planilha" and a.grupo and a.grupo in (r.parcela or "")
                 and k and nomes_batem(k, _nome_chave(r.cliente))))]  # só as pagas: as futuras do acordo não contam
-            if not any(r.acordo_id == a.id and r.origem == "conta" for r in da_cota) or len(da_cota) > len(pagos):
+            if not da_cota or len(da_cota) > len(pagos):
                 continue
-            gc = f"{a.grupo}/{a.cota}" if a.grupo and a.cota else ""
             fim = pagos[-len(da_cota):]
             for r, seq in zip(sorted(da_cota, key=lambda r: (r.pago_em or r.data, r.id or 10**12)), fim, strict=True):
-                if r.acordo_id == a.id and r.origem == "conta" and r.seq != seq:
-                    r.seq = seq
-                    r.parcela = f"{gc} · {seq}ª{'/' + str(a.meses) if a.meses else ''} · pago pela conta".strip(" ·")[:60]
+                txt = _rotulo_parcela(a, seq) + (" · pago pela conta" if r.origem == "conta" else "")
+                if r.origem in ("conta", "planilha") and (r.seq != seq or r.parcela != txt[:60]):
+                    r.seq, r.parcela = seq, txt[:60]
 
 
 # ------------------------------------------------------------------------------------------------ cadastro
