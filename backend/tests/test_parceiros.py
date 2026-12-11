@@ -918,6 +918,22 @@ def test_terceira_parcela_cheia_com_outro_valor_na_base_e_a_paga_pela_planilha(c
     rs = _db().scalars(select(RepasseParceiro).where(RepasseParceiro.parceiro_id == pid,
                                                      RepasseParceiro.situacao == "pendente")).all()
     assert [r.comissao_id for r in rs] == [mensal.id]
+    # a resposta 'sempre' foi engano (RAMON recebe só as 3 primeiras): desligar a regra em "O que o sistema aprendeu"
+    # desfaz também as parcelas que a pergunta da Central confirmou
+    from app.models import Pendencia, RegraAprendida
+    db = _db()
+    db.add(Pendencia(entidade_id=eid, tipo="parceiro_continua", chave=f"PORTO|{_nome_chave('JC TESTE BOMBAS')}",
+                     titulo="JC é de RAMON?", status="resolvida", contexto={"ids": [mensal.id]},
+                     resposta={"opcao": f"p:{pid}", "valores": {}, "sempre": True}))
+    db.commit()
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    assert len(_db().scalars(select(RepasseParceiro).where(RepasseParceiro.parceiro_id == pid,
+                                                           RepasseParceiro.situacao == "pendente")).all()) == 1
+    regra = _db().scalars(select(RegraAprendida).where(RegraAprendida.tipo == "parceiro_continua")).one()
+    assert client.patch(f"/api/entidades/{eid}/aprendizado/a:{regra.id}", json={"ativa": False}).status_code == 200
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    assert not _db().scalars(select(RepasseParceiro).where(RepasseParceiro.parceiro_id == pid,
+                                                           RepasseParceiro.situacao == "pendente")).all()
 
 
 def _conta_paga(client, eid, desc, valor, d, pagar=True):
@@ -1088,3 +1104,64 @@ def test_pago_a_menos_no_dia_e_completado_depois(client, corretora):
         rs = {x.cliente: x.titulo_id for x in _db().scalars(select(RepasseParceiro))}
         assert rs["CLIENTE UM"] == rs["CLIENTE DOIS"] == ids["um"] and rs["CLIENTE TRES"] == ids["dois"]
         assert rs["CLIENTE QUATRO"] is None  # R$ 80 por R$ 100: diferença grande demais, não liga
+
+
+def test_parceiro_inativo_nao_recebe_mais_e_nao_vira_sem_cadastro(client, corretora):
+    """RAMON abriu a própria corretora: desmarcado 'Ativo', as comissões com o nome dele são 100% da corretora (o
+    pendente sai e não aparece em 'sem cadastro'); o histórico pago continua."""
+    eid = corretora["id"]
+    pid = _parceiro(client, eid, nome="Ramon Teste", pct=0.5)
+    db = _db()
+    db.add(RepasseParceiro(entidade_id=eid, parceiro_id=pid, data=RECENTE - timedelta(days=90), cliente="CLIENTE PAGO",
+                           tipo="comissao", origem="planilha", manual=True, valor=Decimal("100"), situacao="quitado",
+                           pago_em=RECENTE - timedelta(days=80)))
+    _com(db, eid, "CLIENTE NOVO", "85.15", "RAMON TESTE", data=RECENTE - timedelta(days=5))
+    db.commit()
+    client.post(f"/api/entidades/{eid}/parceiros/sincronizar")
+    assert _db().scalars(select(RepasseParceiro).where(RepasseParceiro.situacao == "pendente")).one().cliente == "CLIENTE NOVO"
+    assert client.put(f"/api/entidades/{eid}/parceiros/{pid}", json={"nome": "Ramon Teste", "pct": 0.5, "ativo": False}).status_code == 200
+    for _ in range(2):
+        r = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()
+        assert r["sem_cadastro"] == []
+        rs = _db().scalars(select(RepasseParceiro)).all()
+        assert [(x.cliente, x.situacao) for x in rs] == [("CLIENTE PAGO", "quitado")]
+
+
+def test_cota_paga_so_depois_do_mes_e_na_conta_do_dia_da_planilha(client, corretora):
+    """GISELE: a planilha dá agosto, setembro e outubro pagos em 23/09, mas só há 2 contas nesse dia; o parceiro só
+    recebe depois que a corretora recebe: outubro volta a pendente. Versão anterior ligou julho (pago em 27/07) à conta
+    de 30/06 e criou parcela pela conta de 23/09: cada mês volta para a conta do dia que a planilha diz."""
+    eid = corretora["id"]
+    nina = _parceiro(client, eid, nome="Nina Teste")
+    db = _db()
+    a = AcordoParceiro(entidade_id=eid, parceiro_id=nina, tipo="mensal", grupo="I0999", cota="136", cliente="CLIENTE COTA",
+                       valor=Decimal("85"), inicio=date(2026, 6, 1), meses=12, condicao="calendario", parcela_n=1,
+                       pagos=[1, 2, 3, 4], origem="planilha", ativo=True)
+    db.add(a)
+    linhas = {}
+    for mes, pg in ((7, date(2026, 7, 27)), (8, date(2026, 9, 23)), (9, date(2026, 9, 23)), (10, date(2026, 9, 23))):
+        linhas[mes] = RepasseParceiro(entidade_id=eid, parceiro_id=nina, data=date(2026, mes, 1), cliente="CLIENTE COTA",
+                                      tipo="comissao", ramo="CONSÓRCIO", origem="planilha", manual=True, parcela="I0999/136",
+                                      valor=Decimal("85"), situacao="quitado", pago_em=pg)
+        db.add(linhas[mes])
+    db.commit()
+    c = {d: _conta_paga(client, eid, "PARCEIRA NINA TESTE COTA", "85", d)
+         for d in (date(2026, 6, 30), date(2026, 7, 27))}
+    c1, c2 = (_conta_paga(client, eid, "PARCEIRA NINA TESTE COTA", "85", date(2026, 9, 23)) for _ in range(2))
+    db = _db()  # como a versão anterior deixou: julho na conta de 30/06 e uma parcela criada pela 2ª conta de 23/09
+    db.get(RepasseParceiro, linhas[7].id).titulo_id = c[date(2026, 6, 30)]
+    db.add(RepasseParceiro(entidade_id=eid, parceiro_id=nina, acordo_id=a.id, tipo="mensal", origem="conta", manual=True,
+                           cliente="CLIENTE COTA", data=date(2026, 9, 23), valor=Decimal("85"), situacao="quitado",
+                           pago_em=date(2026, 9, 23), titulo_id=c2, pago_auto=True))
+    db.commit()
+    for _ in range(2):
+        r = client.post(f"/api/entidades/{eid}/parceiros/sincronizar").json()
+        assert r["pagamentos"]["sobras"] == []
+        db = _db()
+        pl = {x.data.month: (x.situacao, x.titulo_id) for x in db.scalars(select(RepasseParceiro).where(
+            RepasseParceiro.origem == "planilha"))}
+        assert pl[7] == ("quitado", c[date(2026, 7, 27)])
+        assert {pl[8], pl[9]} == {("quitado", c1), ("quitado", c2)}
+        assert pl[10][0] == "pendente" and pl[10][1] is None  # outubro não é pago em setembro
+        contas = [x.titulo_id for x in db.scalars(select(RepasseParceiro).where(RepasseParceiro.origem == "conta"))]
+        assert contas == [c[date(2026, 6, 30)]], [(x.id, x.titulo_id, x.seq, x.parcela, x.data) for x in db.scalars(select(RepasseParceiro).where(RepasseParceiro.origem == "conta"))]  # a de 30/06 é a parcela anterior à planilha; a de 23/09 não conta duas vezes

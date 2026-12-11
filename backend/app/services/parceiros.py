@@ -312,13 +312,20 @@ def perguntar_continuacoes(db: Session, eid: int, casar, corte: dict, inicio: da
 def _confirmadas(db, eid: int) -> set[int]:
     """Comissões que o usuário disse na Central serem do parceiro (a pergunta e as aplicadas depois pela regra 'sempre').
     Só elas passam do combinado da planilha (01/03..03/03): a 3ª parcela cheia, já paga pela planilha, não volta."""
-    from app.models import Pendencia
+    from app.models import Pendencia, RegraAprendida
 
-    ids = set(db.scalars(select(Comissao.id).where(Comissao.entidade_id == eid,
-                                                   Comissao.observacao.like(f"%{_CONFIRMADO}%"))))
+    # resposta com 'sempre' vale enquanto a regra aprendida estiver ligada: desligada/excluída em "O que o sistema
+    # aprendeu" (RAMON: CM e JC só as 3 primeiras), as parcelas confirmadas por ela voltam ao combinado da planilha
+    vale = {r.chave for r in db.scalars(select(RegraAprendida).where(
+        RegraAprendida.entidade_id == eid, RegraAprendida.tipo == CONTINUA, RegraAprendida.ativa.is_(True)))
+        if (r.acao or {}).get("parceiro")}
+    ids = {c.id for c in db.scalars(select(Comissao).where(Comissao.entidade_id == eid,
+                                                           Comissao.observacao.like(f"%{_CONFIRMADO}%")))
+           if _chave_continua(c) in vale}
     for pd in db.scalars(select(Pendencia).where(Pendencia.entidade_id == eid, Pendencia.tipo == CONTINUA,
                                                  Pendencia.status == "resolvida")):
-        if str((pd.resposta or {}).get("opcao", "")).startswith("p:"):
+        if str((pd.resposta or {}).get("opcao", "")).startswith("p:") and (
+                not (pd.resposta or {}).get("sempre") or pd.chave in vale):
             ids.update((pd.contexto or {}).get("ids", []))
     return ids
 
@@ -383,6 +390,9 @@ def sincronizar(db: Session, eid: int, hoje: date | None = None) -> dict:
     encerrados = _clientes_encerrados(db, eid)
     parceiros = db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid, Parceiro.ativo.is_(True))).all()
     casar = Casador(parceiros)
+    # parceiro inativo não recebe mais (RAMON abriu a própria corretora): comissão nova com o nome dele é 100% da
+    # corretora; não gera repasse nem aparece como "sem cadastro" (o histórico pago continua)
+    inativo = Casador(db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid, Parceiro.ativo.is_(False))).all())
     produtoras = _indicacoes_das_produtoras(db, eid) | set(_produtoras(db, eid)[0])
     existentes = db.scalars(select(RepasseParceiro).where(RepasseParceiro.entidade_id == eid,
                                                           RepasseParceiro.tipo == "comissao")).all()
@@ -433,7 +443,7 @@ def sincronizar(db: Session, eid: int, hoje: date | None = None) -> dict:
             continue  # período coberto pelo histórico do parceiro (ou anterior ao controle): não gera repasse
         if not achou:
             t = norm(c.parceiro)
-            if t not in produtoras and not _NAO_NOME.search(t):
+            if t not in produtoras and not _NAO_NOME.search(t) and not inativo(c.parceiro):
                 s = sem_cadastro.setdefault(t, {"texto": t, "linhas": 0, "bruta": Decimal("0")})
                 s["linhas"] += 1
                 s["bruta"] += c.bruta or 0
@@ -1251,8 +1261,12 @@ def _abater_acordos(db, t: Titulo, d: date, p: Parceiro, resta: Decimal, acordos
         # parcela em aberto do acordo (a mais antiga) ou linha da planilha do mesmo cliente perto da data
         cands = sorted((r for r in livres if r.acordo_id == a.id and r.situacao == "pendente" and r.data <= d + timedelta(days=31)),
                        key=lambda r: r.data)
+        # linha que a planilha dá como paga em outro dia não é desta conta; comissão de mês seguinte ainda não foi
+        # recebida pela corretora, não pode ser paga por ela (GISELE: a conta de 30/01 pegava a cota de março)
         cands += sorted((r for r in livres if abs((r.data - d).days) <= 45 and (r.acordo_id == a.id or (
-            r.acordo_id is None and k and nomes_batem(k, _nome_chave(r.cliente))))), key=lambda r: abs((r.data - d).days))
+            r.acordo_id is None and k and nomes_batem(k, _nome_chave(r.cliente))))
+            and (abs((r.pago_em - d).days) <= 7 if r.situacao == "quitado" and r.pago_em else _mes(r.data) <= _mes(d))),
+            key=lambda r: abs((r.data - d).days))
         if cands:
             r = cands[0]
             if r.situacao != "quitado":
@@ -1321,12 +1335,13 @@ def _ccc(chave: str | None) -> bool:
 
 def _pago_antes_da_comissao(rs) -> int:
     """Linha da planilha 'paga' muito antes da comissão (TRUST: SARAH de 10/11 com DATA PAG 09/10; a conta de 09/10
-    fecha com as de setembro): a data de pagamento está na linha errada. Volta a pendente (CCC sem pagamento: sem
+    fecha com as de setembro) ou num mês anterior ao dela (GISELE: cota de outubro 'paga' em 23/09; o parceiro só
+    recebe depois que a corretora recebe a comissão): a data de pagamento está na linha errada. Volta a pendente (CCC sem pagamento: sem
     repasse, como na importação) e o abatimento acha a conta certa."""
     n = 0
     for r in rs:
         if (r.origem == "planilha" and r.situacao == "quitado" and not r.acordo_id and r.pago_em and r.data
-                and (r.data - r.pago_em).days > ANTES_MAX):
+                and ((r.data - r.pago_em).days > ANTES_MAX or (r.valor > 0 and _mes(r.pago_em) < _mes(r.data)))):
             r.situacao = "sem_repasse" if _ccc(r.chave_planilha) else "pendente"
             r.pago_em, r.titulo_id, r.pago_auto = None, None, False
             n += 1
@@ -1431,6 +1446,11 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
             desfeitos += 1
             continue
         vivos.append(r)
+        if (r.origem == "planilha" and r.titulo_id and pg_t and r.situacao == "quitado" and r.pago_em and not r.pago_auto
+                and abs((pg_t[1] - r.pago_em).days) > 7):  # mesma folga de _quitados_do_pagamento
+            # versão anterior ligou a linha à conta de outro dia (GISELE: março, pago em 27/03, na conta de 30/01)
+            r.titulo_id = None
+            desfeitos += 1
         if r.titulo_id and (not t or not _pagamento(t)):
             if r.pago_auto:
                 r.situacao, r.pago_em = "pendente", None
@@ -1452,6 +1472,21 @@ def abater_pagamentos(db: Session, eid: int) -> dict:
                 r.situacao, r.pago_em, r.titulo_id, r.pago_auto = "pendente", None, None, False
                 desfeitos += 1
     desfeitos += _pago_antes_da_comissao(rs)
+    # parcela do acordo criada pela conta quando a linha da planilha daquele pagamento estava presa em outra conta:
+    # com a linha solta, ela é o registro desse pagamento (não conta duas vezes)
+    # (ou ligada à mesma conta: o pagamento contaria duas vezes)
+    soltas = [r for r in rs if r.origem == "planilha" and not r.titulo_id and r.situacao == "quitado" and r.pago_em]
+    for r in [r for r in rs if r.origem == "conta" and r.acordo_id and r.pago_auto and r.titulo_id and r.pago_em]:
+        mesma = [x for x in rs if x.origem == "planilha" and x.titulo_id == r.titulo_id and x.situacao == "quitado" and x.pago_em]
+        x = next((x for x in mesma + soltas if x.parceiro_id == r.parceiro_id and abs(x.valor - r.valor) <= TOL
+                  and abs((x.pago_em - r.pago_em).days) <= 7
+                  and (norm(r.cliente) == norm(x.cliente) or nomes_batem(_nome_chave(r.cliente), _nome_chave(x.cliente)))), None)
+        if x:
+            if x in soltas:
+                soltas.remove(x)
+            db.delete(r)
+            rs.remove(r)
+            desfeitos += 1
     rs += _dividir_parcelados(db, eid, rs, titulos, parceiros, cats, cps)
     acordos_p: dict[int, list[AcordoParceiro]] = defaultdict(list)
     for a in db.scalars(select(AcordoParceiro).where(AcordoParceiro.entidade_id == eid)):
@@ -1601,7 +1636,7 @@ def _numerar_parcelas_das_contas(rs: list, acordos_p: dict) -> None:
                 continue
             gc = f"{a.grupo}/{a.cota}" if a.grupo and a.cota else ""
             fim = pagos[-len(da_cota):]
-            for r, seq in zip(sorted(da_cota, key=lambda r: (r.pago_em or r.data, r.id)), fim, strict=True):
+            for r, seq in zip(sorted(da_cota, key=lambda r: (r.pago_em or r.data, r.id or 10**12)), fim, strict=True):
                 if r.acordo_id == a.id and r.origem == "conta" and r.seq != seq:
                     r.seq = seq
                     r.parcela = f"{gc} · {seq}ª{'/' + str(a.meses) if a.meses else ''} · pago pela conta".strip(" ·")[:60]
