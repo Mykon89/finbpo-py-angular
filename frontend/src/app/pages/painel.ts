@@ -1,14 +1,15 @@
 import { Component, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { forkJoin } from 'rxjs';
 import { Api } from '../core/api';
 import { EntidadeAtual } from '../core/entidade-atual';
 import { BrlPipe, DataBrPipe } from '../core/formato';
-import { Aging, Conta, DRE, PainelPagar } from '../core/models';
+import { Aging, Conta, DRE, PainelCaixa, PainelPagar } from '../core/models';
 
 @Component({
   selector: 'app-painel',
-  imports: [FormsModule, BrlPipe, DataBrPipe],
+  imports: [FormsModule, RouterLink, BrlPipe, DataBrPipe],
   template: `
     <header class="cabecalho">
       <h1>Painel</h1>
@@ -23,6 +24,218 @@ import { Aging, Conta, DRE, PainelPagar } from '../core/models';
     @if (!ent.id()) {
       <p class="sutil">Cadastre uma entidade em <strong>Entidades</strong> para começar.</p>
     } @else {
+      @if (caixa(); as cx) {
+        <section class="cartao caixa">
+          <div class="caixa-topo">
+            <div>
+              <h2>Caixa da corretora</h2>
+              <p class="sutil">
+                Em {{ cx.data_base | dataBr }}: o dinheiro no banco que é realmente da corretora.
+              </p>
+            </div>
+            <div class="caixa-numeros">
+              <div class="kpi">
+                <span>Descontados os parceiros</span
+                ><strong [class.neg]="cx.caixa_antes_vencidas < 0">{{
+                  cx.caixa_antes_vencidas | brl
+                }}</strong>
+              </div>
+              <div class="kpi">
+                <span>Depois das contas vencidas</span
+                ><strong [class.neg]="cx.caixa < 0">{{ cx.caixa | brl }}</strong>
+              </div>
+            </div>
+          </div>
+          <table class="conta-caixa">
+            <tbody>
+              <tr>
+                <td>
+                  Saldo em banco
+                  <small class="sutil"
+                    >{{ cx.contas_banco }} conta(s), sem cartão de crédito</small
+                  >
+                </td>
+                <td class="num">{{ cx.saldo_banco | brl }}</td>
+              </tr>
+              <tr>
+                <td>
+                  (−) Dos parceiros, ainda não repassado
+                  <small class="sutil"
+                    >repasses em aberto de comissões que já caíram no banco</small
+                  >
+                </td>
+                <td class="num neg">{{ -cx.parceiros.em_caixa | brl }}</td>
+              </tr>
+              <tr class="subtotal">
+                <td>= Caixa da corretora</td>
+                <td class="num" [class.neg]="cx.caixa_antes_vencidas < 0">
+                  {{ cx.caixa_antes_vencidas | brl }}
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  (−) Contas a pagar vencidas
+                  <small class="sutil"
+                    >{{ cx.contas_vencidas.qtd }} conta(s) em aberto que venceram antes de
+                    {{ cx.data_base | dataBr
+                    }}@if (+cx.contas_vencidas.de_parceiros > 0) {<span
+                        >; as contas de parceiros ({{ cx.contas_vencidas.de_parceiros | brl }}) só
+                      entram no que passar dos repasses em aberto, para não contar duas vezes</span
+                      >
+                    }</small
+                  >
+                </td>
+                <td class="num neg">{{ -cx.contas_vencidas.no_caixa | brl }}</td>
+              </tr>
+              <tr class="total">
+                <td>= Caixa livre depois das contas vencidas</td>
+                <td class="num" [class.neg]="cx.caixa < 0">{{ cx.caixa | brl }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="sutil nota">
+            Não entram no caixa: o a receber ({{ cx.a_receber.total | brl }}), porque ainda não caiu
+            no banco, e as contas que ainda vão vencer.
+          </p>
+        </section>
+
+        <section class="grade-kpi">
+          <div class="cartao kpi">
+            <span>A receber</span><strong>{{ cx.a_receber.total | brl }}</strong>
+            <small class="sutil">extratos que ainda não caíram no banco</small>
+          </div>
+          <div class="cartao kpi">
+            <span>Recebido no mês</span><strong>{{ cx.recebido.total | brl }}</strong>
+            <small class="sutil"
+              >{{ cx.recebido.extratos }} extrato(s); {{ cx.recebido.no_banco | brl }} com o crédito
+              do banco ligado</small
+            >
+          </div>
+          <div class="cartao kpi">
+            <span>A pagar a parceiros</span
+            ><strong [class.neg]="cx.parceiros.em_aberto > 0">{{
+              cx.parceiros.em_aberto | brl
+            }}</strong>
+            <small class="sutil">em aberto (repasses ainda não pagos)</small>
+          </div>
+          <div class="cartao kpi">
+            <span>Pago a parceiros no mês</span><strong>{{ cx.parceiros.pago_mes | brl }}</strong>
+            <small class="sutil">{{ cx.parceiros.pagos_mes_qtd }} repasse(s)</small>
+          </div>
+        </section>
+
+        <div class="tres-colunas">
+          <section class="cartao">
+            <h2>A receber</h2>
+            <table>
+              <tbody>
+                @for (e of cx.a_receber.extratos; track e.id) {
+                  <tr>
+                    <td>{{ e.data | dataBr }}</td>
+                    <td>{{ e.seguradora }}</td>
+                    <td class="num">{{ e.valor | brl }}</td>
+                  </tr>
+                }
+                @for (t of cx.a_receber.titulos; track t.id) {
+                  <tr>
+                    <td>{{ t.vencimento | dataBr }}</td>
+                    <td>{{ t.descricao }}</td>
+                    <td class="num">{{ t.valor | brl }}</td>
+                  </tr>
+                }
+                @if (!cx.a_receber.extratos.length && !cx.a_receber.titulos.length) {
+                  <tr>
+                    <td class="sutil">Nenhuma comissão esperando crédito no banco.</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+            @if (+cx.a_receber.dos_parceiros) {
+              <p class="sutil nota">
+                Desse valor, {{ cx.a_receber.dos_parceiros | brl }} é dos parceiros: para a
+                corretora ficam {{ cx.a_receber.liquido_corretora | brl }}.
+              </p>
+            }
+            @if (cx.a_receber.previsto_mes != null) {
+              <p class="sutil nota">
+                Previsão de comissões ainda neste mês (estimativa, valor bruto):
+                {{ cx.a_receber.previsto_mes | brl }} — ver <a routerLink="/previsao">Previsão</a>.
+              </p>
+            }
+            @if (cx.a_receber.antigos_qtd) {
+              <p class="sutil nota">
+                Fora do total: {{ cx.a_receber.antigos_qtd }} extrato(s) de antes do extrato
+                bancário ({{ cx.inicio_extrato | dataBr }}) sem recebimento marcado,
+                {{ cx.a_receber.antigos_valor | brl }}. Não dá para conferir no banco; confira em
+                <a routerLink="/extratos">Extratos</a>.
+              </p>
+            }
+          </section>
+
+          <section class="cartao">
+            <h2>Recebido no mês por seguradora</h2>
+            <table>
+              <tbody>
+                @for (s of cx.recebido.por_seguradora; track s.seguradora) {
+                  <tr>
+                    <td>{{ s.seguradora }} <span class="sutil">({{ s.extratos }})</span></td>
+                    <td class="num">{{ s.valor | brl }}</td>
+                  </tr>
+                } @empty {
+                  <tr>
+                    <td class="sutil">Nenhuma comissão recebida no mês.</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+            @if (+cx.recebido.sem_banco > 0) {
+              <p class="sutil nota">
+                {{ cx.recebido.sem_banco | brl }} marcado como recebido sem o crédito do banco
+                ligado (planilha ou à mão).
+              </p>
+            }
+            <p class="sutil nota">
+              Comissão bruta desses extratos: {{ cx.recebido.bruto | brl }}.
+            </p>
+          </section>
+
+          <section class="cartao">
+            <h2>Parceiros a repassar</h2>
+            <table>
+              <tbody>
+                @for (p of cx.parceiros.lista; track p.parceiro_id) {
+                  <tr>
+                    <td>
+                      {{ p.nome }}
+                      @if (p.desde) {
+                        <small class="sutil">desde {{ p.desde | dataBr }}</small>
+                      }
+                      @if (p.conta_vencida) {
+                        <small class="sutil"
+                          >conta a pagar vencida: {{ p.conta_vencida | brl }}</small
+                        >
+                      }
+                    </td>
+                    <td class="num">{{ p.em_caixa + p.a_receber | brl }}</td>
+                  </tr>
+                } @empty {
+                  <tr>
+                    <td class="sutil">Nada a repassar.</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+            @if (+cx.parceiros.a_receber) {
+              <p class="sutil nota">
+                {{ cx.parceiros.a_receber | brl }} é de comissões que ainda não caíram no banco: só
+                sai do caixa quando a comissão chegar.
+              </p>
+            }
+            <p class="sutil nota"><a routerLink="/parceiros">Abrir Parceiros</a></p>
+          </section>
+        </div>
+      }
+
       <section class="grade-kpi">
         <div class="cartao kpi">
           <span>Saldo em contas</span><strong>{{ saldoTotal() | brl }}</strong>
@@ -199,6 +412,44 @@ import { Aging, Conta, DRE, PainelPagar } from '../core/models';
     .dias {
       width: 70px;
     }
+    .caixa {
+      margin-bottom: 16px;
+    }
+    .caixa-topo {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .caixa-topo h2 {
+      margin-bottom: 2px;
+    }
+    .caixa-numeros {
+      display: flex;
+      gap: 24px;
+    }
+    .conta-caixa {
+      margin-top: 8px;
+    }
+    td small {
+      display: block;
+      font-size: 0.75rem;
+    }
+    .kpi small {
+      font-size: 0.75rem;
+    }
+    .nota {
+      font-size: 0.8rem;
+      margin: 8px 0 0;
+    }
+    .tres-colunas {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      align-items: start;
+      margin-bottom: 16px;
+    }
     .duas-colunas {
       display: grid;
       grid-template-columns: 3fr 2fr;
@@ -234,6 +485,7 @@ export class Painel {
   agings = signal<Aging[]>([]);
   saldoTotal = signal(0);
   pagar = signal<PainelPagar | null>(null);
+  caixa = signal<PainelCaixa | null>(null);
   dias = signal(7);
   hoje = new Date().toISOString().slice(0, 10);
 
@@ -246,6 +498,12 @@ export class Painel {
   }
 
   constructor() {
+    effect(() => {
+      const eid = this.ent.id();
+      const base = this.dataBase();
+      this.caixa.set(null);
+      if (eid) this.api.painelCaixa(eid, base).subscribe((c) => this.caixa.set(c));
+    });
     effect(() => {
       const eid = this.ent.id();
       if (eid)
@@ -268,7 +526,9 @@ export class Painel {
             .filter((c) => c.tipo !== 'cartao')
             .reduce((s, c) => s + Number(c.saldo_atual), 0),
         );
-        this.agings.set([r.pagar, r.receber]);
+        // a receber sem nenhuma conta (corretora: o a receber vem dos extratos, no quadro de cima) não aparece
+        const temReceber = r.receber.faixas.some((f) => f.quantidade > 0);
+        this.agings.set(temReceber ? [r.pagar, r.receber] : [r.pagar]);
       });
     });
   }

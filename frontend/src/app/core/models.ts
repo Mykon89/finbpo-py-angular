@@ -282,6 +282,52 @@ export interface Aging {
   faixas: { faixa: string; quantidade: number; valor: string }[];
 }
 
+/** Painel: a receber, recebido, parceiros e o caixa que é da corretora (valores em número). */
+export interface PainelCaixa {
+  data_base: string;
+  inicio_extrato: string | null;
+  saldo_banco: number;
+  contas_banco: number;
+  a_receber: {
+    total: number;
+    extratos: { id: number; codigo: string; seguradora: string; data: string; valor: number }[];
+    titulos: { id: number; descricao: string; vencimento: string; valor: number }[];
+    dos_parceiros: number;
+    liquido_corretora: number;
+    antigos_qtd: number;
+    antigos_valor: number;
+    previsto_mes: number | null;
+  };
+  recebido: {
+    total: number;
+    bruto: number;
+    no_banco: number;
+    sem_banco: number;
+    extratos: number;
+    por_seguradora: { seguradora: string; valor: number; extratos: number; no_banco: number }[];
+  };
+  parceiros: {
+    em_caixa: number;
+    a_receber: number;
+    em_aberto: number;
+    pago_mes: number;
+    pagos_mes_qtd: number;
+    lista: {
+      parceiro_id: number;
+      nome: string;
+      ativo: boolean;
+      em_caixa: number;
+      a_receber: number;
+      linhas: number;
+      desde: string | null;
+      conta_vencida: number;
+    }[];
+  };
+  contas_vencidas: { total: number; qtd: number; de_parceiros: number; no_caixa: number };
+  caixa_antes_vencidas: number;
+  caixa: number;
+}
+
 export const SEGMENTOS: Record<Segmento, string> = {
   corretora: 'Corretora de seguros',
   clinica: 'Clínica de estética',

@@ -91,3 +91,13 @@ def aging(entidade: EntidadeDep, db: DB, tipo: TipoTitulo, data_base: date | Non
                 sel.append(t)
         faixas.append(AgingFaixa(faixa=rotulo, quantidade=len(sel), valor=sum((t.saldo for t in sel), Decimal("0"))))
     return Aging(tipo=tipo, data_base=base, faixas=faixas)
+
+
+@router.get("/painel-caixa")
+def painel_caixa(entidade: EntidadeDep, db: DB, data_base: date | None = None):
+    """A receber, recebido no mês, repasses dos parceiros e o caixa que é da corretora na data-base."""
+    from fastapi.encoders import jsonable_encoder
+
+    from app.services import painel_caixa as svc
+
+    return jsonable_encoder(svc.calcular(db, entidade.id, data_base))

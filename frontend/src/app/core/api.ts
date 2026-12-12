@@ -2,6 +2,7 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import {
   AnaliseOFX,
+  PainelCaixa,
   ApuracaoComissao,
   HistoricoComissao,
   MetaMes,
@@ -541,6 +542,12 @@ export class Api {
   aging(eid: number, tipo: TipoTitulo, data_base?: string) {
     return this.http.get<Aging>(`${this.e(eid)}/relatorios/aging`, {
       params: params({ tipo, data_base }),
+    });
+  }
+
+  painelCaixa(eid: number, data_base?: string) {
+    return this.http.get<PainelCaixa>(`${this.e(eid)}/relatorios/painel-caixa`, {
+      params: params({ data_base }),
     });
   }
 
