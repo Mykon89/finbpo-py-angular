@@ -157,12 +157,6 @@ import { Aging, Conta, DRE, PainelCaixa, PainelPagar } from '../core/models';
                 corretora ficam {{ cx.a_receber.liquido_corretora | brl }}.
               </p>
             }
-            @if (cx.a_receber.previsto_mes != null) {
-              <p class="sutil nota">
-                Previsão de comissões ainda neste mês (estimativa, valor bruto):
-                {{ cx.a_receber.previsto_mes | brl }} — ver <a routerLink="/previsao">Previsão</a>.
-              </p>
-            }
             @if (cx.a_receber.antigos_qtd) {
               <p class="sutil nota">
                 Fora do total: {{ cx.a_receber.antigos_qtd }} extrato(s) de antes do extrato
@@ -251,6 +245,117 @@ import { Aging, Conta, DRE, PainelCaixa, PainelPagar } from '../core/models';
             <p class="sutil nota"><a routerLink="/parceiros">Abrir Parceiros</a></p>
           </section>
         </div>
+
+        <section class="cartao esperado">
+          <h2>Comissão esperada x recebida no mês</h2>
+          <p class="sutil">
+            Esperada: a previsão como era no 1º dia do mês (parcelas que faltam, recorrentes e
+            propostas fechadas). Recebida: os relatórios de comissão com data no mês, até
+            {{ cx.data_base | dataBr }}. Valores brutos.
+          </p>
+          <div class="grade-kpi">
+            <div class="kpi">
+              <span>Esperada</span><strong>{{ cx.esperado.esperado | brl }}</strong>
+            </div>
+            <div class="kpi">
+              <span>Recebida</span><strong>{{ cx.esperado.recebido | brl }}</strong>
+              @if (cx.esperado.pct != null) {
+                <small class="sutil">{{ cx.esperado.pct }}% do esperado</small>
+              }
+            </div>
+            <div class="kpi">
+              <span>Diferença</span
+              ><strong [class.neg]="cx.esperado.diferenca < 0">{{
+                cx.esperado.diferenca | brl
+              }}</strong>
+            </div>
+            <div class="kpi">
+              <span>Esperada que ainda não veio</span
+              ><strong>{{ cx.esperado.falta_valor | brl }}</strong>
+              <small class="sutil">{{ cx.esperado.falta_qtd }} item(ns)</small>
+            </div>
+            <div class="kpi">
+              <span>Recebida fora da previsão</span
+              ><strong>{{ cx.esperado.fora_previsao | brl }}</strong>
+              <small class="sutil">seguros novos, endossos e o que não estava previsto</small>
+            </div>
+          </div>
+          <div class="duas-iguais">
+            <div>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Seguradora</th>
+                    <th class="num">Esperada</th>
+                    <th class="num">Recebida</th>
+                    <th class="num">Diferença</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (s of cx.esperado.por_seguradora; track s.seguradora) {
+                    <tr>
+                      <td>{{ s.seguradora }}</td>
+                      <td class="num">{{ s.esperado | brl }}</td>
+                      <td class="num">{{ s.recebido | brl }}</td>
+                      <td class="num" [class.neg]="s.recebido - s.esperado < 0">
+                        {{ s.recebido - s.esperado | brl }}
+                      </td>
+                    </tr>
+                  } @empty {
+                    <tr>
+                      <td class="sutil">Nada esperado nem recebido no mês.</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+              @if (cx.esperado.por_tipo.length) {
+                <table class="por-tipo">
+                  <thead>
+                    <tr>
+                      <th>Esperada por tipo</th>
+                      <th class="num">Esperada</th>
+                      <th class="num">Já veio</th>
+                      <th class="num">Falta</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (t of cx.esperado.por_tipo; track t.tipo) {
+                      <tr>
+                        <td>{{ rotuloTipo[t.tipo] || t.tipo }}</td>
+                        <td class="num">{{ t.esperado | brl }}</td>
+                        <td class="num">{{ t.veio | brl }}</td>
+                        <td class="num">{{ t.falta | brl }}</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              }
+            </div>
+            <div>
+              <h3>Maiores esperadas que ainda não vieram</h3>
+              <table>
+                <tbody>
+                  @for (f of cx.esperado.faltando; track $index) {
+                    <tr>
+                      <td>
+                        {{ f.cliente }}
+                        <small class="sutil">{{ f.seguradora }} · {{ f.detalhe }}</small>
+                      </td>
+                      <td class="num">{{ f.valor | brl }}</td>
+                    </tr>
+                  } @empty {
+                    <tr>
+                      <td class="sutil">Tudo o que era esperado já veio.</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+              <p class="sutil nota">
+                Lista completa em <a routerLink="/previsao">Previsão</a>.
+              </p>
+            </div>
+          </div>
+        </section>
       }
 
       <section class="grade-kpi">
@@ -460,6 +565,29 @@ import { Aging, Conta, DRE, PainelCaixa, PainelPagar } from '../core/models';
       font-size: 0.8rem;
       margin: 8px 0 0;
     }
+    .esperado {
+      margin-bottom: 16px;
+    }
+    .esperado .grade-kpi {
+      margin: 12px 0;
+    }
+    .duas-iguais {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+      align-items: start;
+    }
+    .duas-iguais > div {
+      max-height: 460px;
+      overflow: auto;
+    }
+    .por-tipo {
+      margin-top: 16px;
+    }
+    .esperado h3 {
+      font-size: 0.95rem;
+      margin: 0 0 6px;
+    }
     .tres-colunas {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
@@ -486,6 +614,12 @@ import { Aging, Conta, DRE, PainelCaixa, PainelPagar } from '../core/models';
       font-weight: 700;
       border-top: 2px solid var(--borda);
     }
+    @media (max-width: 1100px) {
+      .duas-iguais,
+      .tres-colunas {
+        grid-template-columns: 1fr;
+      }
+    }
     @media (max-width: 900px) {
       .duas-colunas {
         grid-template-columns: 1fr;
@@ -503,6 +637,11 @@ export class Painel {
   saldoTotal = signal(0);
   pagar = signal<PainelPagar | null>(null);
   caixa = signal<PainelCaixa | null>(null);
+  rotuloTipo: Record<string, string> = {
+    parcela: 'Parcelas que faltam',
+    recorrente: 'Recorrentes (saúde, odonto, vida)',
+    proposta: 'Propostas fechadas',
+  };
   dias = signal(7);
   hoje = new Date().toISOString().slice(0, 10);
 

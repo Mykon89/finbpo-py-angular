@@ -145,3 +145,33 @@ def test_painel_caixa_sem_dados(client, corretora):
     cx = client.get(f"/api/entidades/{corretora['id']}/relatorios/painel-caixa").json()
     assert cx["saldo_banco"] == 0 and cx["caixa"] == 0 and cx["a_receber"]["extratos"] == []
     assert cx["parceiros"]["lista"] == []
+
+
+def test_esperado_x_recebido(client, corretora):
+    """Esperada: a previsão como era no 1º dia do mês (aqui, as parcelas seguintes de outubro)."""
+    eid = corretora["id"]
+    db = _db()
+
+    def com(d, cliente, parcela, bruta):
+        db.add(Comissao(entidade_id=eid, data=d, seguradora="SEG FICTICIA", cliente=cliente, parcela_texto=parcela,
+                        bruta=Decimal(bruta), imposto=Decimal("0"), liquida=Decimal(bruta), hash=f"{cliente}-{parcela}"))
+
+    com(D(2026, 10, 15), "CLIENTE PARCELADO", "1/3", "100")
+    com(D(2026, 10, 15), "CLIENTE ATRASADO", "1/2", "50")
+    com(D(2026, 11, 14), "CLIENTE PARCELADO", "2/3", "110")  # veio
+    com(D(2026, 11, 20), "CLIENTE NOVO", None, "30")  # fora da previsão
+    com(D(2026, 12, 2), "CLIENTE PARCELADO", "3/3", "100")  # depois da data-base
+    db.commit()
+
+    es = client.get(f"/api/entidades/{eid}/relatorios/painel-caixa", params={"data_base": "2026-11-30"}).json()["esperado"]
+    assert es["esperado"] == 150 and es["recebido"] == 140 and es["diferenca"] == -10
+    assert es["veio_qtd"] == 1 and es["veio_valor"] == 100
+    assert es["falta_qtd"] == 1 and es["falta_valor"] == 50
+    assert es["faltando"][0]["cliente"] == "CLIENTE ATRASADO"
+    assert es["fora_previsao"] == 30
+    assert es["por_tipo"] == [{"tipo": "parcela", "esperado": 150, "veio": 100, "falta": 50}]
+    assert es["por_seguradora"] == [{"seguradora": "SEG FICTICIA", "esperado": 150, "recebido": 140, "falta": 50}]
+
+    # dezembro: a 3/3 era esperada e veio; a 2/2 atrasada continua prevista
+    es = client.get(f"/api/entidades/{eid}/relatorios/painel-caixa", params={"data_base": "2026-12-31"}).json()["esperado"]
+    assert es["recebido"] == 100 and es["veio_qtd"] == 1

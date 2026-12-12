@@ -296,7 +296,20 @@ export interface PainelCaixa {
     liquido_corretora: number;
     antigos_qtd: number;
     antigos_valor: number;
-    previsto_mes: number | null;
+  };
+  esperado: {
+    esperado: number;
+    recebido: number;
+    diferenca: number;
+    pct: number | null;
+    veio_qtd: number;
+    veio_valor: number;
+    falta_qtd: number;
+    falta_valor: number;
+    fora_previsao: number;
+    por_tipo: { tipo: string; esperado: number; veio: number; falta: number }[];
+    por_seguradora: { seguradora: string; esperado: number; recebido: number; falta: number }[];
+    faltando: { seguradora: string; cliente: string; tipo: string; detalhe: string; valor: number }[];
   };
   recebido: {
     bruta: number;

@@ -125,12 +125,15 @@ class Previsao:
 _N_DE_T = re.compile(r"(\d+)\s*/\s*(\d+)\s*$")
 
 
-def prever(db: Session, entidade_id: int, meses: int = 6, hoje: date | None = None) -> Previsao:
+def prever(db: Session, entidade_id: int, meses: int = 6, hoje: date | None = None,
+           corte: date | None = None) -> Previsao:
+    """`corte`: só usa comissões anteriores a essa data (a previsão como era naquele dia, para esperado x recebido)."""
     hoje = hoje or date.today()
     mes_atual = _mes(hoje)
     horizonte = [_mes(hoje, i) for i in range(meses)]
     linhas = db.scalars(
-        select(Comissao).where(Comissao.entidade_id == entidade_id, Comissao.data >= _mes(hoje, -14)).order_by(Comissao.data, Comissao.id)
+        select(Comissao).where(Comissao.entidade_id == entidade_id, Comissao.data >= _mes(hoje, -14),
+                               *([Comissao.data < corte] if corte else [])).order_by(Comissao.data, Comissao.id)
     ).all()
     itens: list[ItemPrevisao] = []
     atrasados: list[ItemPrevisao] = []

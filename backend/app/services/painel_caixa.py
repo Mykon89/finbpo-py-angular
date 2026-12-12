@@ -4,6 +4,7 @@ Na data-base (hoje, ou o último dia do mês escolhido):
 - saldo em banco (contas correntes/poupança/investimento, sem cartão);
 - a receber: extratos de comissão que ainda não caíram no banco e contas a receber em aberto;
 - recebido no mês: pelos relatórios de comissão das seguradoras (linhas com data no mês, como na tela Comissões);
+- esperado x recebido: a previsão como era no 1º dia do mês contra os relatórios de comissão do mês;
 - parceiros: repasses devidos (em aberto e pagos no mês);
 - caixa da corretora = saldo em banco − o que é dos parceiros e ainda não foi repassado − contas a pagar vencidas.
 
@@ -167,16 +168,7 @@ def calcular(db, eid: int, base: date | None = None) -> dict:
                                "linhas": 0, "desde": None, "conta_vencida": _q(v)})
     lista_parc.sort(key=lambda x: -(x["em_caixa"] + x["a_receber"] + x["conta_vencida"]))
 
-    # previsão do resto do mês (só no mês atual: em mês passado, o que não veio não é mais previsão)
-    previsto_mes = None
-    if (base.year, base.month) == (date.today().year, date.today().month):
-        from app.services.previsao import prever
-
-        try:
-            m = prever(db, eid, meses=1, hoje=base).meses
-            previsto_mes = _q(m[0]["total"]) if m else Z
-        except Exception:  # previsão é só informativa: não derruba o painel
-            previsto_mes = None
+    esperado = esperado_x_recebido(db, eid, ini_mes, base)
 
     return {
         "data_base": base,
@@ -193,7 +185,6 @@ def calcular(db, eid: int, base: date | None = None) -> dict:
             "liquido_corretora": _q(receber_total - parc_a_receber),
             "antigos_qtd": len(antigos),
             "antigos_valor": _q(sum((v for _, v in antigos), Z)),
-            "previsto_mes": previsto_mes,
         },
         "recebido": {
             "bruta": _q(rec["bruta"]),
@@ -205,6 +196,7 @@ def calcular(db, eid: int, base: date | None = None) -> dict:
                                        "linhas": g["qtd"]} for k, g in por_seg.items()),
                                      key=lambda x: -x["bruta"]),
         },
+        "esperado": esperado,
         "parceiros": {
             "em_caixa": _q(parc_em_caixa),
             "a_receber": _q(parc_a_receber),
@@ -221,4 +213,61 @@ def calcular(db, eid: int, base: date | None = None) -> dict:
         },
         "caixa_antes_vencidas": _q(caixa_antes),
         "caixa": _q(caixa),
+    }
+
+
+def esperado_x_recebido(db, eid: int, ini_mes: date, base: date) -> dict:
+    """Comissão esperada no mês (a previsão como era no 1º dia dele: parcelas, recorrentes e propostas fechadas)
+    contra a recebida pelos relatórios de comissão até a data-base. Valores brutos, como na tela Previsão."""
+    from app.services.comissoes import _nome_chave, nomes_batem
+    from app.services.fechamento import norm_seguradora
+    from app.services.previsao import _chave, prever
+
+    itens = [i for i in prever(db, eid, meses=1, hoje=ini_mes, corte=ini_mes).itens if i.mes == f"{ini_mes:%Y-%m}"]
+    linhas = db.scalars(select(Comissao).where(
+        Comissao.entidade_id == eid, Comissao.data >= ini_mes, Comissao.data <= base)).all()
+    por_seg_linhas: dict[str, list] = defaultdict(list)
+    for c in linhas:
+        por_seg_linhas[norm_seguradora(c.seguradora)].append(c)
+    usadas: set[int] = set()
+    veio, falta = [], []
+    for i in sorted(itens, key=lambda i: -i.valor):
+        seg = norm_seguradora(i.seguradora)
+        chave, nome = _chave(i.seguradora, i.apolice, i.cliente), _nome_chave(i.cliente)
+        achou = [c for c in por_seg_linhas.get(seg, []) if c.id not in usadas and (
+            _chave(c.seguradora, c.apolice, c.cliente) == chave or nomes_batem(nome, _nome_chave(c.cliente)))]
+        if achou:
+            usadas.update(c.id for c in achou)
+            veio.append(i)
+        else:
+            falta.append(i)
+
+    tab: dict[str, dict] = defaultdict(lambda: {"esperado": Z, "recebido": Z, "falta": Z})
+    for i in itens:
+        tab[norm_seguradora(i.seguradora)]["esperado"] += Decimal(i.valor)
+    for i in falta:
+        tab[norm_seguradora(i.seguradora)]["falta"] += Decimal(i.valor)
+    for c in linhas:
+        tab[norm_seguradora(c.seguradora)]["recebido"] += Decimal(c.bruta)
+    esp = sum((Decimal(i.valor) for i in itens), Z)
+    rec = sum((Decimal(c.bruta) for c in linhas), Z)
+    return {
+        "esperado": _q(esp),
+        "recebido": _q(rec),
+        "diferenca": _q(rec - esp),
+        "pct": round(float(rec / esp * 100), 1) if esp > 0 else None,
+        "veio_qtd": len(veio),
+        "veio_valor": _q(sum((Decimal(i.valor) for i in veio), Z)),
+        "falta_qtd": len(falta),
+        "falta_valor": _q(sum((Decimal(i.valor) for i in falta), Z)),
+        "fora_previsao": _q(sum((Decimal(c.bruta) for c in linhas if c.id not in usadas), Z)),
+        "por_tipo": [{"tipo": t, "esperado": _q(sum((Decimal(i.valor) for i in itens if i.tipo == t), Z)),
+                      "veio": _q(sum((Decimal(i.valor) for i in veio if i.tipo == t), Z)),
+                      "falta": _q(sum((Decimal(i.valor) for i in falta if i.tipo == t), Z))}
+                     for t in ("parcela", "recorrente", "proposta") if any(i.tipo == t for i in itens)],
+        "por_seguradora": sorted(({"seguradora": k, "esperado": _q(v["esperado"]), "recebido": _q(v["recebido"]),
+                                   "falta": _q(v["falta"])} for k, v in tab.items()),
+                                 key=lambda x: -max(x["esperado"], x["recebido"])),
+        "faltando": [{"seguradora": i.seguradora, "cliente": i.cliente, "tipo": i.tipo, "detalhe": i.detalhe,
+                      "valor": _q(i.valor)} for i in falta[:30]],
     }
