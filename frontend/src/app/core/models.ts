@@ -586,7 +586,14 @@ export interface FechamentoDados {
   };
   top_fornecedores: [string, string][];
   tem_extrato: boolean;
-  atrasadas: { descricao: string; vencimento: string; saldo: string; dias: number }[];
+  atrasadas: { descricao: string; vencimento: string; saldo: string; dias: number; das: boolean }[];
+  das: {
+    do_mes: { descricao: string; valor: string; vencimento: string; saldo: string; status: string }[];
+    valor_mes: string | null;
+    pago_no_caixa: string;
+    em_atraso: string;
+    resultado_com_das: string | null;
+  };
   proximos_30: string;
   proximos_30_qtd: number;
   descontos_obtidos: string;

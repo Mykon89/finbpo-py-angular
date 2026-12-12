@@ -217,3 +217,50 @@ def test_fechamento_socia_antecipacao_de_lucro_e_media_pelo_historico(client, co
     pdf = client.get(f"/api/entidades/{eid}/fechamento-mensal/pdf?ano=2026&mes=10")
     assert pdf.status_code == 200 and pdf.content[:4] == b"%PDF"
     db.close()
+
+
+def test_fechamento_das_do_mes_e_das_em_atraso(client, corretora):
+    """Caixa: o DAS sobre a receita do mês vence no mês seguinte. O fechamento mostra esse DAS, o resultado trocando
+    o DAS pago no mês (do mês anterior) por ele, e lista os DAS em atraso em destaque. Parcelamento não é o DAS do mês."""
+    from app.models import Baixa
+
+    eid = corretora["id"]
+    db = _db()
+    conta = ContaFinanceira(entidade_id=eid, tipo=TipoConta.CORRENTE, nome="Sicoob")
+    db.add(conta)
+    db.flush()
+    cats = {c.nome: c for c in db.scalars(select(Categoria).where(Categoria.entidade_id == eid))}
+    das = cats["Simples Nacional / DAS"]
+
+    def tit(desc, valor, venc, status=StatusTitulo.ABERTO, cat=das):
+        t = Titulo(entidade_id=eid, tipo=TipoTitulo.PAGAR, descricao=desc, valor=Decimal(valor), vencimento=venc,
+                   competencia=venc.replace(day=1), status=status, categoria_id=cat.id if cat else None)
+        db.add(t)
+        db.flush()
+        return t
+
+    receita = Transacao(conta_id=conta.id, data=date(2026, 10, 2), valor=Decimal("10000"), descricao="COMISSAO",
+                        origem=OrigemTransacao.OFX, hash="d1", categoria_id=cats["Comissão - Auto"].id)
+    pago = Transacao(conta_id=conta.id, data=date(2026, 10, 20), valor=Decimal("-500"), descricao="DAS",
+                     origem=OrigemTransacao.OFX, hash="d2", categoria_id=das.id, conciliada=True)
+    db.add_all([receita, pago])
+    db.flush()
+    t09 = tit("DAS 09/2026", "500", date(2026, 10, 20), StatusTitulo.PAGO)
+    db.add(Baixa(titulo_id=t09.id, transacao_id=pago.id, data=date(2026, 10, 20), valor=Decimal("500")))
+    tit("DAS 10/2026", "800", date(2026, 11, 20))
+    tit("DAS 08/2026", "450", date(2026, 9, 20))  # em atraso
+    tit("PARCELAMENTO DAS 05/45", "100", date(2026, 10, 30))  # não é o DAS do mês
+    tit("SIMPLES NACIONAL", "900", date(2026, 12, 20), cat=None)  # sem categoria e sem MM/AAAA: apuração de novembro
+    db.commit()
+    db.close()
+
+    d = client.get(f"/api/entidades/{eid}/fechamento-mensal?ano=2026&mes=10").json()
+    assert Decimal(d["das"]["valor_mes"]) == 800 and Decimal(d["das"]["pago_no_caixa"]) == 500
+    assert Decimal(d["dre"]["resultado_liquido"]) == 9500
+    assert Decimal(d["das"]["resultado_com_das"]) == 9500 + 500 - 800
+    atr = {a["descricao"]: a for a in d["atrasadas"]}
+    assert atr["DAS 08/2026"]["das"] and Decimal(d["das"]["em_atraso"]) == 450
+    assert any(s["titulo"] == "DAS em atraso" for s in d["sugestoes"])
+    nov = client.get(f"/api/entidades/{eid}/fechamento-mensal?ano=2026&mes=11").json()
+    assert Decimal(nov["das"]["valor_mes"]) == 900
+    assert client.get(f"/api/entidades/{eid}/fechamento-mensal/pdf?ano=2026&mes=10").status_code == 200

@@ -1,4 +1,5 @@
 import { Component, computed, effect, inject, signal } from '@angular/core';
+import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import { Api } from '../core/api';
@@ -10,7 +11,7 @@ import { Perfil } from '../core/perfil';
 
 @Component({
   selector: 'app-fechamento-mes',
-  imports: [FormsModule, BrlPipe],
+  imports: [DatePipe, FormsModule, BrlPipe],
   template: `
     <header class="cabecalho">
       <h1>Fechamento do mês</h1>
@@ -45,12 +46,30 @@ import { Perfil } from '../core/perfil';
             f.dre.resultado_liquido | brl
           }}</strong>
         </div>
+        <div class="cartao kpi" title="Imposto do Simples sobre a receita deste mês (vence no mês seguinte)">
+          <span>DAS do mês</span>
+          @if (f.das.valor_mes !== null) {
+            <strong>{{ f.das.valor_mes | brl }}</strong>
+            <small class="sutil">{{ f.das.do_mes[0].descricao }} · vence {{ f.das.do_mes[0].vencimento | date: 'dd/MM' }}</small>
+          } @else {
+            <strong class="sutil">não lançado</strong>
+          }
+        </div>
+        @if (f.das.resultado_com_das !== null) {
+          <div class="cartao kpi" title="Resultado de caixa trocando o DAS pago no mês (de meses anteriores) pelo DAS sobre a receita deste mês">
+            <span>Resultado com o DAS do mês</span
+            ><strong [class.neg]="+f.das.resultado_com_das < 0">{{ f.das.resultado_com_das | brl }}</strong>
+          </div>
+        }
         <div class="cartao kpi">
           <span>Economia possível</span><strong class="pos">{{ economia() | brl }}/mês</strong>
         </div>
         <div class="cartao kpi">
           <span>Contas em atraso</span
           ><strong [class.neg]="f.atrasadas.length">{{ f.atrasadas.length }}</strong>
+          @if (+f.das.em_atraso > 0) {
+            <small class="neg">DAS: {{ f.das.em_atraso | brl }}</small>
+          }
         </div>
       </section>
 
@@ -159,6 +178,37 @@ import { Perfil } from '../core/perfil';
         </table>
       </section>
 
+      @if (f.atrasadas.length) {
+        <section class="cartao sem-padding">
+          <h2>Contas em atraso</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Conta</th>
+                <th class="num">Vencimento</th>
+                <th class="num">Saldo</th>
+                <th class="num">Dias</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (a of f.atrasadas; track $index) {
+                <tr [class.das]="a.das">
+                  <td>
+                    {{ a.descricao }}
+                    @if (a.das) {
+                      <span class="selo">DAS</span>
+                    }
+                  </td>
+                  <td class="num">{{ a.vencimento | date: 'dd/MM/yyyy' }}</td>
+                  <td class="num">{{ a.saldo | brl }}</td>
+                  <td class="num">{{ a.dias }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </section>
+      }
+
       @if (f.top_fornecedores.length) {
         <section class="cartao sem-padding">
           <h2>Maiores pagamentos a fornecedores</h2>
@@ -254,8 +304,22 @@ import { Perfil } from '../core/perfil';
     .nota {
       padding: 0 12px;
     }
-    tr.total td {
+    tr.total td,
+    tr.das td {
       font-weight: 600;
+    }
+    tr.das td {
+      color: var(--negativo);
+    }
+    .selo {
+      font-size: 0.7rem;
+      border: 1px solid currentColor;
+      border-radius: 4px;
+      padding: 0 4px;
+      margin-left: 6px;
+    }
+    .kpi small {
+      font-size: 0.75rem;
     }
     h2 {
       font-size: 1rem;

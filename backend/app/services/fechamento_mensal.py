@@ -67,6 +67,28 @@ def funcionarios(db, eid: int, cats: dict) -> set[int]:
                                                               Titulo.contraparte_id.is_not(None)))) if ids else set()
 
 
+_DAS = re.compile(r"simples|\bdas\b", re.I)
+_PARCELAMENTO = re.compile(r"parcel", re.I)
+_PERIODO = re.compile(r"\b(0[1-9]|1[0-2])\s*/\s*(20\d{2})\b")
+
+
+def e_das(t: Titulo, cats: dict) -> bool:
+    """DAS do Simples do mês (não o parcelamento): pela categoria; sem categoria, pela descrição."""
+    c = cats.get(t.categoria_id)
+    nome = c.nome if c else t.descricao
+    if c and c.grupo_dre not in (G.DEDUCOES, G.IMPOSTOS_LUCRO):
+        return False
+    return bool(_DAS.search(nome or "")) and not _PARCELAMENTO.search(f"{nome} {t.descricao}")
+
+
+def apuracao_das(t: Titulo) -> tuple[int, int]:
+    """Mês de apuração do DAS: o MM/AAAA da descrição ("DAS 11/2026"); sem ele, o mês anterior ao vencimento."""
+    m = _PERIODO.search(t.descricao or "")
+    if m:
+        return int(m.group(2)), int(m.group(1))
+    return _mes(t.vencimento.year, t.vencimento.month, -1)
+
+
 def inicio_extrato(db, eid: int) -> date | None:
     """Primeiro dia com extrato bancário. Antes dele o histórico existe só como contas pagas (planilha importada)."""
     return db.scalar(select(func.min(Transacao.data)).join(ContaFinanceira).where(ContaFinanceira.entidade_id == eid))
@@ -181,6 +203,24 @@ def dados(db: Session, entidade_id: int, ano: int, mes: int) -> dict:
     descontos = sum((t.desconto or Z for t, _ in pagas_mes), Z)
     proximos = [t for t in pagar if t.status in (StatusTitulo.ABERTO, StatusTitulo.PARCIAL) and ref <= t.vencimento <= ref + timedelta(days=30)]
 
+    # DAS: o fechamento é de caixa, então o DAS sobre a receita do mês (que vence no mês seguinte) não entra no
+    # resultado e o DAS pago no mês é o do mês anterior. "Resultado com o DAS do mês" troca um pelo outro.
+    das_titulos = [t for t in pagar if e_das(t, cats)]
+    das_mes = [t for t in das_titulos if apuracao_das(t) == (ano, mes)]
+    das_pago_caixa = -sum((v for cid, _, _, v in movs if cid and (c := cats.get(cid)) and v < 0
+                           and c.grupo_dre in (G.DEDUCOES, G.IMPOSTOS_LUCRO) and _DAS.search(c.nome)
+                           and not _PARCELAMENTO.search(c.nome)), Z)
+    das = {
+        "do_mes": [{"descricao": t.descricao, "valor": t.valor, "vencimento": t.vencimento, "saldo": t.saldo,
+                    "status": t.status.value} for t in das_mes],
+        "valor_mes": sum((t.valor for t in das_mes), Z) if das_mes else None,
+        "pago_no_caixa": das_pago_caixa,
+        "em_atraso": sum((t.saldo for t in atrasadas if t in das_titulos), Z),
+    }
+    tem_extrato = bool(ini_ext and fim > ini_ext)
+    das["resultado_com_das"] = (Decimal(dre["resultado_liquido"]) + das_pago_caixa - das["valor_mes"]
+                                if tem_extrato and das_mes else None)
+
     # fornecedores: só despesas operacionais; sócio (retirada, pró-labore), funcionário e imposto não são fornecedor
     fora = set(socs) | funcionarios(db, entidade_id, cats)
     cps = {c.id: c.nome for c in db.scalars(select(Contraparte).where(Contraparte.entidade_id == entidade_id))}
@@ -211,10 +251,12 @@ def dados(db: Session, entidade_id: int, ano: int, mes: int) -> dict:
     d = {
         "entidade": ent.nome, "segmento": ent.segmento.value, "ano": ano, "mes": mes, "rotulo": f"{MESES[mes - 1]} de {ano}",
         "dre": dre, "resultado_anteriores": anteriores, "retiradas": retiradas,
-        "tem_extrato": bool(ini_ext and fim > ini_ext),
+        "tem_extrato": tem_extrato,
         "receita": dre["linhas"][0]["valor"], "despesas_total": total_desp, "despesas": despesas,
         "sem_categoria": dre["sem_categoria"], "nao_operacional": dre["nao_operacional"],
-        "atrasadas": [{"descricao": t.descricao, "vencimento": t.vencimento, "saldo": t.saldo, "dias": (ref - t.vencimento).days} for t in atrasadas],
+        "atrasadas": [{"descricao": t.descricao, "vencimento": t.vencimento, "saldo": t.saldo, "dias": (ref - t.vencimento).days,
+                       "das": t in das_titulos or bool(_DAS.search(t.descricao or ""))}
+                      for t in sorted(atrasadas, key=lambda t: t.vencimento)], "das": das,
         "pagas_com_atraso": len(pagas_atraso), "acrescimos": len(acrescimos), "descontos_obtidos": descontos,
         "proximos_30": sum((t.saldo for t in proximos), Z), "proximos_30_qtd": len(proximos),
         "top_fornecedores": top_forn, "comissoes": comissoes, "pendencias_abertas": pend,
@@ -261,6 +303,11 @@ def sugestoes(db, eid: int, d: dict, cats: dict, atual: dict, hist: list) -> lis
                       "texto": f"3 fornecedores somam {top3 / d['despesas_total'] * 100:.0f}% dos pagamentos: "
                       + ", ".join(n for n, _ in d["top_fornecedores"][:3]) + ". Bons candidatos a renegociação ou cotação.",
                       "economia": top3 * Decimal("0.05")})
+    das_atr = [a for a in d["atrasadas"] if a["das"]]
+    if das_atr:
+        s.append({"titulo": "DAS em atraso", "texto": f"{len(das_atr)} guia(s) do Simples em aberto somando "
+                  f"{brl(sum((a['saldo'] for a in das_atr), Z))}: " + ", ".join(a["descricao"] for a in das_atr[:4])
+                  + ". Multa e juros correm por dia; se já foi paga, dê a baixa para o número sair daqui.", "economia": Z})
     if Decimal(d["sem_categoria"] or 0):
         s.append({"titulo": "Lançamentos sem categoria", "texto": f"{brl(d['sem_categoria'])} sem categoria distorcem a análise. "
                   "Responda as perguntas na Central de decisões.", "economia": Z})
@@ -336,6 +383,8 @@ def gerar_pdf(db: Session, entidade_id: int, ano: int, mes: int) -> bytes:
         ["Resultado do mês", brl(res) if d["tem_extrato"] else "sem extrato bancário no mês"],
         ["Média do resultado nos 3 meses anteriores", brl(sum(ant, Z) / len(ant)) if ant else "sem extrato bancário"],
         ["Antecipações de lucro e retiradas dos sócios", brl(ret["total"])],
+        ["DAS sobre a receita do mês", brl(d["das"]["valor_mes"]) if d["das"]["valor_mes"] is not None else "não lançado"],
+        ["Resultado com o DAS do mês", brl(d["das"]["resultado_com_das"]) if d["das"]["resultado_com_das"] is not None else "-"],
         ["Margem líquida", f"{d['dre']['margem_liquida_pct']}%" if d["dre"].get("margem_liquida_pct") is not None else "-"],
         ["Contas atrasadas", f"{len(d['atrasadas'])} ({brl(sum((a['saldo'] for a in d['atrasadas']), Z))})"],
         ["A pagar nos próximos 30 dias", f"{d['proximos_30_qtd']} ({brl(d['proximos_30'])})"],
@@ -391,6 +440,7 @@ def gerar_pdf(db: Session, entidade_id: int, ano: int, mes: int) -> bytes:
     if d["atrasadas"]:
         _secao(p, "Contas em atraso")
         _tabela(p, ["Conta", "Vencimento", "Saldo", "Dias"],
-                [[a["descricao"], a["vencimento"].strftime("%d/%m/%Y"), brl(a["saldo"]), str(a["dias"])] for a in d["atrasadas"][:25]],
+                [[("DAS! " if a["das"] else "") + a["descricao"], a["vencimento"].strftime("%d/%m/%Y"), brl(a["saldo"]), str(a["dias"])]
+                 for a in d["atrasadas"][:25]],
                 [100, 30, 35, 25], "LRRR")
     return bytes(p.output())
