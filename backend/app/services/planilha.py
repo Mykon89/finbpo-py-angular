@@ -518,6 +518,9 @@ def importar(db: Session, entidade_id: int, conteudo: bytes) -> Resultado:
     if "BASE" in abas:
         _base(db, cad, _linhas(wb[abas["BASE"]], "DT EXTRATO"), cache)
         res.abas.append(abas["BASE"])
+    from app.services import pessoal
+
+    pessoal.separar_decimo_terceiro(db, entidade_id)  # 13º em categoria própria, não em "Salários"
     db.commit()
     return res
 

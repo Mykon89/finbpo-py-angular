@@ -125,6 +125,9 @@ def revalidar(db: Session, entidade_id: int) -> int:
     from app.services import socios
 
     socios.conferir(db, entidade_id)  # retirada de sócio x despesa: limpa o que versões antigas classificaram errado
+    from app.services import pessoal
+
+    pessoal.separar_decimo_terceiro(db, entidade_id)  # 13º em categoria própria, não em "Salários"
     from app.services import estornos
 
     # Pix devolvido e refeito: o refeito paga a conta reaberta pelo estorno, mesmo sem nova conciliação bancária
