@@ -4,7 +4,7 @@ import hashlib
 from datetime import date, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.config import settings
 from app.db import get_db
@@ -125,3 +125,95 @@ def test_leitor_sem_painel_nao_ve_fechamento(client, corretora):
     h = {"Authorization": f"Bearer {tok}"}
     assert client.get(f"/api/entidades/{eid}/fechamento-mensal/pdf", headers=h).status_code == 403
     assert client.get("/api/admin/alertas/previa", headers=h).status_code == 403
+
+
+def test_fechamento_socia_antecipacao_de_lucro_e_media_pelo_historico(client, corretora):
+    """Sócia não é fornecedora: as retiradas dela (antecipação de lucros) saem das despesas e dos fornecedores e
+    aparecem num quadro próprio. A média de 3 meses usa as contas pagas quando ainda não havia extrato bancário."""
+    from app.models import Baixa, Contraparte, GrupoDRE, Pendencia
+    from app.services.revalidar import revalidar
+
+    eid = corretora["id"]
+    db = _db()
+    conta = ContaFinanceira(entidade_id=eid, tipo=TipoConta.CORRENTE, nome="Sicoob")
+    antecip = Categoria(entidade_id=eid, nome="Antecipação de Lucros", grupo_dre=GrupoDRE.NAO_OPERACIONAL)
+    kette = Contraparte(entidade_id=eid, nome="KETTE BARBARA SOARES FERREIRA")
+    imob = Contraparte(entidade_id=eid, nome="IMOBILIARIA SALAS")
+    sist = Contraparte(entidade_id=eid, nome="SISTEMA X")
+    vend = Contraparte(entidade_id=eid, nome="VENDEDORA Y")
+    db.add_all([conta, antecip, kette, imob, sist, vend])
+    db.flush()
+    cats = {c.nome: c for c in db.scalars(select(Categoria).where(Categoria.entidade_id == eid))}
+    n = [0]
+
+    def conta_paga(dia, valor, cat, cp, desc, tr=None):
+        t = Titulo(entidade_id=eid, tipo=TipoTitulo.PAGAR, descricao=desc, valor=Decimal(valor), vencimento=dia, competencia=dia,
+                   status=StatusTitulo.PAGO, categoria_id=cats[cat].id, contraparte_id=cp.id if cp else None)
+        db.add(t)
+        db.flush()
+        db.add(Baixa(titulo_id=t.id, data=dia, valor=Decimal(valor), transacao_id=tr.id if tr else None))
+        return t
+
+    def lanc(dia, valor, cat, desc, origem="manual"):
+        n[0] += 1
+        t = Transacao(conta_id=conta.id, data=dia, valor=Decimal(valor), descricao=desc, origem=OrigemTransacao.OFX,
+                      hash=hashlib.sha256(f"s{n[0]}".encode()).hexdigest(), categoria_id=cats[cat].id, categoria_origem=origem,
+                      conciliada=True)
+        db.add(t)
+        db.flush()
+        return t
+
+    for m in (7, 8, 9):  # histórico só da planilha (contas pagas, sem extrato)
+        conta_paga(date(2026, m, 5), "1000", "Antecipação de Lucros", kette, "RETIRADA KETTE")
+        conta_paga(date(2026, m, 6), "1500", "Pró-labore", kette, "PRO-LABORE KETTE")
+        conta_paga(date(2026, m, 10), "300", "Sistemas e softwares", sist, "SISTEMA")
+        conta_paga(date(2026, m, 5), "2000", "Salários e encargos", vend, "SALARIO")
+    # outubro: começa o extrato
+    conta_paga(date(2026, 10, 5), "2000", "Antecipação de Lucros", kette, "RETIRADA KETTE",
+               lanc(date(2026, 10, 5), "-2000", "Antecipação de Lucros", "Pix enviado KETTE"))
+    conta_paga(date(2026, 10, 6), "1500", "Pró-labore", kette, "PRO-LABORE KETTE",
+               lanc(date(2026, 10, 6), "-1500", "Pró-labore", "Pix enviado"))
+    conta_paga(date(2026, 10, 10), "600", "Sistemas e softwares", sist, "SISTEMA",
+               lanc(date(2026, 10, 10), "-600", "Sistemas e softwares", "SISTEMA X"))
+    conta_paga(date(2026, 10, 15), "900", "Repasse a produtores", vend, "COMISSAO VENDEDORA",
+               lanc(date(2026, 10, 15), "-900", "Repasse a produtores", "Pix VENDEDORA"))
+    # retirada criada por regra antiga a partir do Pix, sem favorecido
+    sem_fav = conta_paga(date(2026, 10, 12), "300", "Distribuição de lucros", None, "RETIRADA Pix",
+                         lanc(date(2026, 10, 12), "-300", "Distribuição de lucros", "Pix enviado Kette Barbara Soares PIX EMITIDO", "regra"))
+    # aluguel que ficou em antecipação de lucros: à mão (pergunta) e por regra (corrige sozinho)
+    tr_manual = lanc(date(2026, 10, 3), "-2500", "Antecipação de Lucros", "Pagamento Pix ALUGUEL SALAS")
+    conta_paga(date(2026, 10, 3), "2500", "Aluguel e condomínio", imob, "ALUGUEL SALAS 102", tr_manual)
+    tr_regra = lanc(date(2026, 10, 4), "-100", "Antecipação de Lucros", "Pagamento Pix CONDOMINIO", "regra")
+    conta_paga(date(2026, 10, 4), "100", "Aluguel e condomínio", imob, "CONDOMINIO", tr_regra)
+    db.commit()
+
+    d = client.get(f"/api/entidades/{eid}/fechamento-mensal?ano=2026&mes=10").json()
+    desp = {x["categoria"]: x for x in d["despesas"]}
+    assert Decimal(desp["Sistemas e softwares"]["media_3m"]) == 300 and desp["Sistemas e softwares"]["variacao_pct"] == 100
+    assert Decimal(desp["Pró-labore"]["media_3m"]) == 1500  # pró-labore continua despesa com pessoal
+    assert "Antecipação de Lucros" not in desp and "Distribuição de lucros" not in desp
+    socios = {x["socio"]: x for x in d["retiradas"]["por_socio"]}
+    assert Decimal(socios["KETTE BARBARA SOARES FERREIRA"]["valor"]) == 2300  # 2000 + 300 achado pelo nome no Pix
+    assert Decimal(socios["KETTE BARBARA SOARES FERREIRA"]["media_3m"]) == 1000
+    forn = [n for n, _ in d["top_fornecedores"]]
+    assert "KETTE BARBARA SOARES FERREIRA" not in forn and "VENDEDORA Y" not in forn and "SISTEMA X" in forn
+    assert d["tem_extrato"] and d["resultado_anteriores"] == [None, None, None]
+
+    # limpeza do que ficou classificado errado
+    revalidar(db, eid)
+    db.expire_all()
+    assert db.get(Titulo, sem_fav.id).contraparte_id == kette.id
+    assert db.get(Transacao, tr_regra.id).categoria_id == cats["Aluguel e condomínio"].id
+    assert db.get(Transacao, tr_manual.id).categoria_id == antecip.id  # escolhida à mão: pergunta, não muda sozinha
+    p = db.scalar(select(Pendencia).where(Pendencia.entidade_id == eid, Pendencia.tipo == "categoria_socio"))
+    assert p and p.status == "aberta" and p.sugestao == f"cat:{cats['Aluguel e condomínio'].id}"
+    r = client.post(f"/api/entidades/{eid}/pendencias/{p.id}/responder", json={"opcao": p.sugestao})
+    assert r.status_code == 200, r.text
+    d = client.get(f"/api/entidades/{eid}/fechamento-mensal?ano=2026&mes=10").json()
+    assert Decimal({x["categoria"]: x for x in d["despesas"]}["Aluguel e condomínio"]["valor"]) == 2600
+    assert Decimal(d["retiradas"]["total"]) == 2300
+    revalidar(db, eid)  # nada novo para perguntar
+    assert db.scalar(select(func.count(Pendencia.id)).where(Pendencia.tipo == "categoria_socio", Pendencia.status == "aberta")) == 0
+    pdf = client.get(f"/api/entidades/{eid}/fechamento-mensal/pdf?ano=2026&mes=10")
+    assert pdf.status_code == 200 and pdf.content[:4] == b"%PDF"
+    db.close()

@@ -32,6 +32,7 @@ from app.models import (
     Transacao,
 )
 from app.services.dre import calcular_dre
+from app.services.socios import e_retirada, socio_pelo_texto, socios
 
 Z = Decimal("0")
 MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"]
@@ -54,33 +55,118 @@ def brl(v) -> str:
     return ("-R$ " if v < 0 else "R$ ") + s
 
 
-def _por_categoria(db, eid: int, ano: int, mes: int) -> dict[int, Decimal]:
+# pagamentos que não são a fornecedor: pessoal (salário, pró-labore), impostos e o que não é operacional (retiradas, transferências)
+_NAO_FORNECEDOR = {G.DESPESAS_PESSOAL, G.DEDUCOES, G.IMPOSTOS_LUCRO, G.NAO_OPERACIONAL}
+_FOLHA = re.compile(r"sal.rio|f.rias|13|d.cimo|rescis|ajuda de custo|vale|pr.[- ]?labore", re.I)
+
+
+def funcionarios(db, eid: int, cats: dict) -> set[int]:
+    """Quem recebe folha (salário, férias, 13º...): a comissão de uma vendedora também não é pagamento a fornecedor."""
+    ids = [c.id for c in cats.values() if c.grupo_dre == G.DESPESAS_PESSOAL and _FOLHA.search(c.nome)]
+    return set(db.scalars(select(Titulo.contraparte_id).where(Titulo.entidade_id == eid, Titulo.categoria_id.in_(ids),
+                                                              Titulo.contraparte_id.is_not(None)))) if ids else set()
+
+
+def inicio_extrato(db, eid: int) -> date | None:
+    """Primeiro dia com extrato bancário. Antes dele o histórico existe só como contas pagas (planilha importada)."""
+    return db.scalar(select(func.min(Transacao.data)).join(ContaFinanceira).where(ContaFinanceira.entidade_id == eid))
+
+
+def _movimentos(db, eid: int, ano: int, mes: int, ini_extrato: date | None) -> list[tuple[int | None, int | None, str, Decimal]]:
+    """(categoria, favorecido, texto, valor com sinal) do mês, regime de caixa.
+
+    Com extrato: os lançamentos do banco categorizados (o favorecido vem da conta que ele pagou).
+    Antes do extrato: as baixas das contas a pagar/receber (histórico da planilha), para a média de 3 meses e as
+    retiradas não sumirem nos meses em que ainda não havia extrato. Baixa sem lançamento depois do início do extrato
+    não entra, para nada contar duas vezes."""
     ini, fim = _intervalo(ano, mes)
-    linhas = db.execute(
-        select(Transacao.categoria_id, func.sum(Transacao.valor)).join(ContaFinanceira).where(
-            ContaFinanceira.entidade_id == eid, Transacao.data >= ini, Transacao.data < fim, Transacao.categoria_id.is_not(None))
-        .group_by(Transacao.categoria_id)
-    ).all()
-    return {c: Decimal(str(v or 0)) for c, v in linhas}
+    out = []
+    trs = db.scalars(select(Transacao).join(ContaFinanceira).where(
+        ContaFinanceira.entidade_id == eid, Transacao.data >= ini, Transacao.data < fim, Transacao.categoria_id.is_not(None))).all()
+    favorecido = {}
+    if trs:
+        for tid, cp in db.execute(select(Baixa.transacao_id, Titulo.contraparte_id).join(Titulo).where(
+                Baixa.transacao_id.in_([t.id for t in trs]), Titulo.contraparte_id.is_not(None))):
+            favorecido.setdefault(tid, cp)
+    for t in trs:
+        out.append((t.categoria_id, t.contraparte_id or favorecido.get(t.id),
+                    " ".join(x for x in (t.contraparte_nome, t.descricao, t.complemento) if x), Decimal(t.valor)))
+    corte = min(fim, ini_extrato) if ini_extrato else fim
+    if ini < corte:
+        for b, tit in db.execute(select(Baixa, Titulo).join(Titulo).where(
+                Titulo.entidade_id == eid, Baixa.transacao_id.is_(None), Baixa.data >= ini, Baixa.data < corte)):
+            sinal = -1 if tit.tipo == TipoTitulo.PAGAR else 1
+            out.append((tit.categoria_id, tit.contraparte_id, tit.descricao, sinal * Decimal(b.valor)))
+    return out
+
+
+def _por_categoria(movs) -> dict[int, Decimal]:
+    r: dict[int, Decimal] = defaultdict(Decimal)
+    for cid, _, _, v in movs:
+        if cid:
+            r[cid] += v
+    return r
+
+
+def _tem_dados(db, eid: int, ano: int, mes: int, ini_extrato: date | None) -> bool:
+    ini, fim = _intervalo(ano, mes)
+    if ini_extrato and fim > ini_extrato:
+        return True
+    return bool(db.scalar(select(func.count(Baixa.id)).join(Titulo).where(
+        Titulo.entidade_id == eid, Baixa.data >= ini, Baixa.data < fim)))
 
 
 def dados(db: Session, entidade_id: int, ano: int, mes: int) -> dict:
     ent = db.get(Entidade, entidade_id)
     ini, fim = _intervalo(ano, mes)
     dre = calcular_dre(db, entidade_id, ano, mes)
-    anteriores = [calcular_dre(db, entidade_id, *_mes(ano, mes, -i)) for i in (1, 2, 3)]
+    ini_ext = inicio_extrato(db, entidade_id)
+    meses_ant = [_mes(ano, mes, -i) for i in (1, 2, 3)]
+    # resultado dos meses anteriores só onde havia extrato (antes dele a DRE não tem receitas: seria um prejuízo falso)
+    anteriores = [calcular_dre(db, entidade_id, *am)["resultado_liquido"] if ini_ext and _intervalo(*am)[1] > ini_ext else None
+                  for am in meses_ant]
     cats = {c.id: c for c in db.scalars(select(Categoria).where(Categoria.entidade_id == entidade_id))}
-    atual = _por_categoria(db, entidade_id, ano, mes)
-    hist = [_por_categoria(db, entidade_id, *_mes(ano, mes, -i)) for i in (1, 2, 3)]
+    movs = _movimentos(db, entidade_id, ano, mes, ini_ext)
+    atual = _por_categoria(movs)
+    hist_movs = [_movimentos(db, entidade_id, *am, ini_ext) for am in meses_ant]
+    hist = [_por_categoria(m) for m in hist_movs]
+    com_dados = [_tem_dados(db, entidade_id, *am, ini_ext) for am in meses_ant]
+    n_hist = sum(com_dados)
     despesas = []
     for cid, v in atual.items():
         c = cats.get(cid)
         if not c or c.grupo_dre not in _DESPESA or v >= 0:
             continue
-        media = -sum((h.get(cid, Z) for h in hist), Z) / 3  # positivo
+        media = -sum((h.get(cid, Z) for h, ok in zip(hist, com_dados) if ok), Z) / n_hist if n_hist else None  # positivo
         despesas.append({"categoria": c.nome, "grupo": c.grupo_dre.value, "valor": -v, "media_3m": media,
-                         "variacao_pct": float((-v - media) / media * 100) if media > 0 else None})  # + = gastou mais
+                         "variacao_pct": float((-v - media) / media * 100) if media else None})  # + = gastou mais
     despesas.sort(key=lambda x: -x["valor"])
+
+    # antecipações de lucro e demais retiradas dos sócios: fora das despesas operacionais
+    socs = socios(db, entidade_id, cats)
+
+    def _retiradas(ms):
+        por_socio: dict[str, Decimal] = defaultdict(Decimal)
+        por_cat: dict[str, Decimal] = defaultdict(Decimal)
+        for cid, cp, texto, v in ms:
+            c = cats.get(cid)
+            if not e_retirada(c):
+                continue
+            cp = cp if cp in socs else socio_pelo_texto(texto, socs)
+            por_socio[socs.get(cp, "Sócio não identificado")] -= v
+            por_cat[c.nome] -= v
+        return por_socio, por_cat
+
+    ret_socio, ret_cat = _retiradas(movs)
+    ret_hist = [_retiradas(m)[0] for m, ok in zip(hist_movs, com_dados) if ok]
+    nomes = sorted(set(ret_socio) | {n for h in ret_hist for n in h}, key=lambda n: -ret_socio.get(n, Z))
+    retiradas = {
+        "total": sum(ret_socio.values(), Z),
+        "media_3m": sum((sum(h.values(), Z) for h in ret_hist), Z) / n_hist if n_hist else None,
+        "por_socio": [{"socio": n, "valor": ret_socio.get(n, Z),
+                       "media_3m": sum((h.get(n, Z) for h in ret_hist), Z) / n_hist if n_hist else None} for n in nomes],
+        "por_categoria": sorted(({"categoria": k, "valor": v} for k, v in ret_cat.items()), key=lambda x: -x["valor"]),
+    }
     total_desp = sum((d["valor"] for d in despesas), Z)
 
     # contas a pagar
@@ -95,10 +181,14 @@ def dados(db: Session, entidade_id: int, ano: int, mes: int) -> dict:
     descontos = sum((t.desconto or Z for t, _ in pagas_mes), Z)
     proximos = [t for t in pagar if t.status in (StatusTitulo.ABERTO, StatusTitulo.PARCIAL) and ref <= t.vencimento <= ref + timedelta(days=30)]
 
-    # fornecedores
+    # fornecedores: só despesas operacionais; sócio (retirada, pró-labore), funcionário e imposto não são fornecedor
+    fora = set(socs) | funcionarios(db, entidade_id, cats)
     cps = {c.id: c.nome for c in db.scalars(select(Contraparte).where(Contraparte.entidade_id == entidade_id))}
     por_forn: dict[str, Decimal] = defaultdict(Decimal)
     for t, b in pagas_mes:
+        c = cats.get(t.categoria_id)
+        if t.contraparte_id in fora or (c and c.grupo_dre in _NAO_FORNECEDOR):
+            continue
         por_forn[cps.get(t.contraparte_id, t.descricao[:40])] += b.valor
     top_forn = sorted(por_forn.items(), key=lambda x: -x[1])[:8]
 
@@ -120,7 +210,8 @@ def dados(db: Session, entidade_id: int, ano: int, mes: int) -> dict:
     analise_ia = db.scalar(select(AnaliseMensal).where(AnaliseMensal.entidade_id == entidade_id, AnaliseMensal.ano == ano, AnaliseMensal.mes == mes))
     d = {
         "entidade": ent.nome, "segmento": ent.segmento.value, "ano": ano, "mes": mes, "rotulo": f"{MESES[mes - 1]} de {ano}",
-        "dre": dre, "resultado_anteriores": [a["resultado_liquido"] for a in anteriores],
+        "dre": dre, "resultado_anteriores": anteriores, "retiradas": retiradas,
+        "tem_extrato": bool(ini_ext and fim > ini_ext),
         "receita": dre["linhas"][0]["valor"], "despesas_total": total_desp, "despesas": despesas,
         "sem_categoria": dre["sem_categoria"], "nao_operacional": dre["nao_operacional"],
         "atrasadas": [{"descricao": t.descricao, "vencimento": t.vencimento, "saldo": t.saldo, "dias": (ref - t.vencimento).days} for t in atrasadas],
@@ -159,9 +250,9 @@ def sugestoes(db, eid: int, d: dict, cats: dict, atual: dict, hist: list) -> lis
         s.append({"titulo": "Assinaturas, sistemas e telefonia", "texto": f"{brl(tot)} no mês ({brl(tot * 12)} por ano) em "
                   + ", ".join(n for n, _ in assin[:4]) + ". Revise o que não é usado e renegocie planos.", "economia": tot * Decimal("0.15")})
     resultado = Decimal(d["dre"]["resultado_liquido"])
-    retiradas = sum((-v for cid, v in atual.items() if cats.get(cid) and re.search(r"antecipa..o de lucros|distribui..o|retirada|pessoais dos s", cats[cid].nome, re.I) and v < 0), Z)
-    if retiradas > 0 and retiradas > max(resultado, Z):
-        s.append({"titulo": "Retiradas acima do lucro", "texto": f"Retiradas dos sócios de {brl(retiradas)} com resultado de {brl(resultado)}. "
+    retiradas = Decimal(d["retiradas"]["total"])
+    if d["tem_extrato"] and retiradas > 0 and retiradas > max(resultado, Z):  # sem extrato não há resultado para comparar
+        s.append({"titulo": "Retiradas acima do lucro", "texto": f"Antecipações de lucro e retiradas dos sócios de {brl(retiradas)} com resultado de {brl(resultado)}. "
                   "O caixa está financiando a diferença.", "economia": Z})
     if d["despesas_total"] and d["top_fornecedores"]:
         top3 = sum((v for _, v in d["top_fornecedores"][:3]), Z)
@@ -236,13 +327,15 @@ def gerar_pdf(db: Session, entidade_id: int, ano: int, mes: int) -> bytes:
     p.cell(0, 6, _t(d["entidade"]), new_x="LMARGIN", new_y="NEXT")
 
     res = Decimal(d["dre"]["resultado_liquido"])
-    ant = [Decimal(x) for x in d["resultado_anteriores"]]
+    ant = [Decimal(x) for x in d["resultado_anteriores"] if x is not None]
+    ret = d["retiradas"]
     _secao(p, "Resumo")
     resumo = [
         ["Receita bruta", brl(d["receita"])],
         ["Despesas e deduções", brl(-d["despesas_total"])],
-        ["Resultado do mês", brl(res)],
-        ["Média do resultado nos 3 meses anteriores", brl(sum(ant, Z) / 3)],
+        ["Resultado do mês", brl(res) if d["tem_extrato"] else "sem extrato bancário no mês"],
+        ["Média do resultado nos 3 meses anteriores", brl(sum(ant, Z) / len(ant)) if ant else "sem extrato bancário"],
+        ["Antecipações de lucro e retiradas dos sócios", brl(ret["total"])],
         ["Margem líquida", f"{d['dre']['margem_liquida_pct']}%" if d["dre"].get("margem_liquida_pct") is not None else "-"],
         ["Contas atrasadas", f"{len(d['atrasadas'])} ({brl(sum((a['saldo'] for a in d['atrasadas']), Z))})"],
         ["A pagar nos próximos 30 dias", f"{d['proximos_30_qtd']} ({brl(d['proximos_30'])})"],
@@ -282,8 +375,13 @@ def gerar_pdf(db: Session, entidade_id: int, ano: int, mes: int) -> bytes:
     _tabela(p, ["Linha", "Valor"], [[l["rotulo"], brl(l["valor"])] for l in d["dre"]["linhas"]], [140, 50])
     _secao(p, "Despesas por categoria")
     _tabela(p, ["Categoria", "No mês", "Média 3 meses", "Variação"],
-            [[x["categoria"], brl(x["valor"]), brl(x["media_3m"]), "-" if x["variacao_pct"] is None else f"{x['variacao_pct']:+.0f}%"]
+            [[x["categoria"], brl(x["valor"]), "-" if x["media_3m"] is None else brl(x["media_3m"]), "-" if x["variacao_pct"] is None else f"{x['variacao_pct']:+.0f}%"]
              for x in d["despesas"][:20]], [90, 35, 35, 30])
+    if ret["por_socio"]:
+        _secao(p, "Antecipações de lucro e retiradas dos sócios (fora das despesas)")
+        _tabela(p, ["Sócio", "No mês", "Média 3 meses"],
+                [[x["socio"], brl(x["valor"]), "-" if x["media_3m"] is None else brl(x["media_3m"])] for x in ret["por_socio"]]
+                + [["Total", brl(ret["total"]), "-" if ret["media_3m"] is None else brl(ret["media_3m"])]], [120, 35, 35])
     if d["top_fornecedores"]:
         _secao(p, "Maiores pagamentos por fornecedor")
         _tabela(p, ["Fornecedor", "Pago no mês"], [[n, brl(v)] for n, v in d["top_fornecedores"]], [140, 50])

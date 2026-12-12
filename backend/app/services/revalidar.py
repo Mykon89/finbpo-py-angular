@@ -78,6 +78,10 @@ def _motivo(db: Session, p: Pendencia, vinculadas: set[int]) -> str | None:
     elif tipo == "novo_negocio":
         if ctx.get("comissao_id") and not db.get(Comissao, ctx["comissao_id"]):
             return "comissão apagada"
+    elif tipo == "categoria_socio":
+        from app.services import socios
+
+        return socios.ainda_vale(db, p)
     elif tipo == "recorrencia_valor":
         if ctx.get("recorrencia_id") and not db.get(Recorrencia, ctx["recorrencia_id"]):
             return "recorrência apagada"
@@ -118,6 +122,9 @@ def revalidar(db: Session, entidade_id: int) -> int:
     from app.services import parceiros
 
     parceiros.sincronizar(db, entidade_id)  # repasses dos parceiros acompanham reimportações e vínculos novos
+    from app.services import socios
+
+    socios.conferir(db, entidade_id)  # retirada de sócio x despesa: limpa o que versões antigas classificaram errado
     from app.services import extrato_creditos
 
     vinculadas = extrato_creditos.ids_ligados(db)

@@ -23,12 +23,21 @@ import { Perfil } from '../core/perfil';
       <p class="erro">{{ erro() }}</p>
     }
     @if (d(); as f) {
+      @if (!f.tem_extrato) {
+        <p class="sutil aviso">
+          Mês sem extrato bancário importado: receita e resultado ficam zerados. Despesas e antecipações de
+          lucro vêm das contas pagas.
+        </p>
+      }
       <section class="grade-kpi">
         <div class="cartao kpi">
           <span>Receita</span><strong>{{ f.receita | brl }}</strong>
         </div>
         <div class="cartao kpi">
-          <span>Despesas</span><strong>{{ f.despesas_total | brl }}</strong>
+          <span>Despesas operacionais</span><strong>{{ f.despesas_total | brl }}</strong>
+        </div>
+        <div class="cartao kpi">
+          <span>Antecipações de lucro</span><strong>{{ f.retiradas.total | brl }}</strong>
         </div>
         <div class="cartao kpi">
           <span>Resultado</span
@@ -92,7 +101,7 @@ import { Perfil } from '../core/perfil';
               <tr>
                 <td>{{ x.categoria }}</td>
                 <td class="num">{{ x.valor | brl }}</td>
-                <td class="num">{{ x.media_3m | brl }}</td>
+                <td class="num">{{ x.media_3m === null ? '—' : (x.media_3m | brl) }}</td>
                 <td class="num" [class.neg]="(x.variacao_pct ?? 0) >= 20">
                   {{
                     x.variacao_pct === null
@@ -105,6 +114,73 @@ import { Perfil } from '../core/perfil';
           </tbody>
         </table>
       </section>
+
+      <section class="cartao sem-padding">
+        <h2>Antecipações de lucro e retiradas dos sócios</h2>
+        <p class="sutil pequeno nota">
+          Dinheiro que os sócios retiram por conta do lucro: fica fora das despesas e do resultado.
+          @if (f.retiradas.por_categoria.length > 1) {
+            Inclui
+            @for (c of f.retiradas.por_categoria; track c.categoria; let ult = $last) {
+              {{ c.categoria }} ({{ c.valor | brl }}){{ ult ? '.' : ', ' }}
+            }
+          }
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Sócio</th>
+              <th class="num">No mês</th>
+              <th class="num">Média 3 meses</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (x of f.retiradas.por_socio; track x.socio) {
+              <tr>
+                <td>{{ x.socio }}</td>
+                <td class="num">{{ x.valor | brl }}</td>
+                <td class="num">{{ x.media_3m === null ? '—' : (x.media_3m | brl) }}</td>
+              </tr>
+            } @empty {
+              <tr>
+                <td colspan="3" class="sutil">Nenhuma retirada no mês.</td>
+              </tr>
+            }
+            @if (f.retiradas.por_socio.length) {
+              <tr class="total">
+                <td>Total</td>
+                <td class="num">{{ f.retiradas.total | brl }}</td>
+                <td class="num">
+                  {{ f.retiradas.media_3m === null ? '—' : (f.retiradas.media_3m | brl) }}
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </section>
+
+      @if (f.top_fornecedores.length) {
+        <section class="cartao sem-padding">
+          <h2>Maiores pagamentos a fornecedores</h2>
+          <p class="sutil pequeno nota">Sem sócios, funcionários e impostos.</p>
+          <table>
+            <thead>
+              <tr>
+                <th>Fornecedor</th>
+                <th class="num">Pago no mês</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (x of f.top_fornecedores; track x[0]) {
+                <tr>
+                  <td>{{ x[0] }}</td>
+                  <td class="num">{{ x[1] | brl }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </section>
+      }
     }
 
     @if (perfil.admin() && email(); as e) {
@@ -174,6 +250,12 @@ import { Perfil } from '../core/perfil';
     }
     .sem-padding h2 {
       padding: 12px 12px 0;
+    }
+    .nota {
+      padding: 0 12px;
+    }
+    tr.total td {
+      font-weight: 600;
     }
     h2 {
       font-size: 1rem;

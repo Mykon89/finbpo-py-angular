@@ -576,8 +576,16 @@ export interface FechamentoDados {
   receita: string;
   despesas_total: string;
   dre: { resultado_liquido: string; margem_liquida_pct: number | null };
-  resultado_anteriores: string[];
-  despesas: { categoria: string; valor: string; media_3m: string; variacao_pct: number | null }[];
+  resultado_anteriores: (string | null)[];
+  despesas: { categoria: string; valor: string; media_3m: string | null; variacao_pct: number | null }[];
+  retiradas: {
+    total: string;
+    media_3m: string | null;
+    por_socio: { socio: string; valor: string; media_3m: string | null }[];
+    por_categoria: { categoria: string; valor: string }[];
+  };
+  top_fornecedores: [string, string][];
+  tem_extrato: boolean;
   atrasadas: { descricao: string; vencimento: string; saldo: string; dias: number }[];
   proximos_30: string;
   proximos_30_qtd: number;

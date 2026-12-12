@@ -928,6 +928,7 @@ def _carregar_extensoes():
     import app.services.documentos_pagar  # noqa: F401  (boletos e recibos)
     import app.services.parceiros  # noqa: F401  (comissão que continua o seguro de um parceiro)
     import app.services.apolice_nova  # noqa: F401  (apólice nova de cliente da BASE: é de parceiro?)
+    import app.services.socios  # noqa: F401  (retirada de sócio ou despesa?)
 
 
 def apos_importar_banco(db: Session, entidade_id: int) -> None:
