@@ -299,12 +299,12 @@ export interface PainelCaixa {
     previsto_mes: number | null;
   };
   recebido: {
-    total: number;
-    bruto: number;
-    no_banco: number;
-    sem_banco: number;
-    extratos: number;
-    por_seguradora: { seguradora: string; valor: number; extratos: number; no_banco: number }[];
+    bruta: number;
+    imposto: number;
+    liquida: number;
+    linhas: number;
+    ainda_a_receber: number;
+    por_seguradora: { seguradora: string; bruta: number; liquida: number; linhas: number }[];
   };
   parceiros: {
     em_caixa: number;

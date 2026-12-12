@@ -3,7 +3,7 @@
 Na data-base (hoje, ou o último dia do mês escolhido):
 - saldo em banco (contas correntes/poupança/investimento, sem cartão);
 - a receber: extratos de comissão que ainda não caíram no banco e contas a receber em aberto;
-- recebido no mês: extratos de comissão recebidos, separando o que tem o crédito do banco ligado;
+- recebido no mês: pelos relatórios de comissão das seguradoras (linhas com data no mês, como na tela Comissões);
 - parceiros: repasses devidos (em aberto e pagos no mês);
 - caixa da corretora = saldo em banco − o que é dos parceiros e ainda não foi repassado − contas a pagar vencidas.
 
@@ -23,7 +23,6 @@ from app.models import (
     Comissao,
     ContaFinanceira,
     ExtratoComissao,
-    ExtratoCredito,
     Parceiro,
     RepasseParceiro,
     StatusTitulo,
@@ -33,6 +32,7 @@ from app.models import (
     Transacao,
 )
 from app.services.fechamento_mensal import inicio_extrato
+from app.services.planilha import resumo_por
 
 Z = Decimal("0")
 C2 = Decimal("0.01")
@@ -75,14 +75,10 @@ def calcular(db, eid: int, base: date | None = None) -> dict:
     # --- extratos de comissão
     extratos = db.scalars(select(ExtratoComissao).where(
         ExtratoComissao.entidade_id == eid, ExtratoComissao.data <= base)).all()
-    com_credito_extra = set(db.scalars(select(ExtratoCredito.extrato_id).where(
-        ExtratoCredito.extrato_id.in_([e.id for e in extratos])))) if extratos else set()
     corte_antigo = (ini_banco - FOLGA_EXTRATO) if ini_banco else None
-    receber_ext, antigos, recebidos = [], [], []
+    receber_ext, antigos = [], []
     for e in extratos:
         if _recebido_ate(e, base):
-            if (e.recebido_em or e.data) >= ini_mes:
-                recebidos.append(e)
             continue
         valor = _a_receber_do_extrato(e)
         if valor <= 0:
@@ -95,17 +91,14 @@ def calcular(db, eid: int, base: date | None = None) -> dict:
         Titulo.competencia <= base)).all()
     tit_receber = [(t, s) for t in tit_receber if (s := _saldo_titulo(t, base)) > 0]
 
-    # --- recebido no mês, por seguradora
-    por_seg: dict[str, dict] = defaultdict(lambda: {"valor": Z, "extratos": 0, "no_banco": Z})
-    for e in recebidos:
-        g = por_seg[e.seguradora]
-        g["valor"] += Decimal(e.recebido_valor)
-        g["extratos"] += 1
-        if e.transacao_id or e.id in com_credito_extra:
-            g["no_banco"] += Decimal(e.recebido_valor)
-    rec_total = sum((g["valor"] for g in por_seg.values()), Z)
-    rec_banco = sum((g["no_banco"] for g in por_seg.values()), Z)
-    bruto_mes = sum((Decimal(e.bruto or 0) for e in recebidos), Z)
+    # --- recebido no mês: pelos relatórios de comissão (data do extrato no mês, até a data-base), como na tela Comissões
+    por_seg = resumo_por(db, eid, Comissao.seguradora, ini_mes, base + timedelta(days=1))
+    rec = {k: sum((g[k] for g in por_seg.values()), Z) for k in ("bruta", "imposto", "liquida")}
+    rec_linhas = sum((g["qtd"] for g in por_seg.values()), 0)
+    # parte desses relatórios que ainda não caiu no banco (também aparece no a receber)
+    ids_a_receber = [e.id for e, _ in receber_ext if e.data >= ini_mes]
+    rec_pendente = Decimal(str(db.scalar(select(func.coalesce(func.sum(Comissao.liquida), 0)).where(
+        Comissao.extrato_id.in_(ids_a_receber))) or 0)) if ids_a_receber else Z
 
     # --- parceiros: o que era devido na data-base
     parceiros = {p.id: p for p in db.scalars(select(Parceiro).where(Parceiro.entidade_id == eid))}
@@ -203,14 +196,14 @@ def calcular(db, eid: int, base: date | None = None) -> dict:
             "previsto_mes": previsto_mes,
         },
         "recebido": {
-            "total": _q(rec_total),
-            "bruto": _q(bruto_mes),
-            "no_banco": _q(rec_banco),
-            "sem_banco": _q(rec_total - rec_banco),
-            "extratos": len(recebidos),
-            "por_seguradora": sorted(({"seguradora": k, "valor": _q(g["valor"]), "extratos": g["extratos"],
-                                       "no_banco": _q(g["no_banco"])} for k, g in por_seg.items()),
-                                     key=lambda x: -x["valor"]),
+            "bruta": _q(rec["bruta"]),
+            "imposto": _q(rec["imposto"]),
+            "liquida": _q(rec["liquida"]),
+            "linhas": rec_linhas,
+            "ainda_a_receber": _q(rec_pendente),
+            "por_seguradora": sorted(({"seguradora": k, "bruta": _q(g["bruta"]), "liquida": _q(g["liquida"]),
+                                       "linhas": g["qtd"]} for k, g in por_seg.items()),
+                                     key=lambda x: -x["bruta"]),
         },
         "parceiros": {
             "em_caixa": _q(parc_em_caixa),

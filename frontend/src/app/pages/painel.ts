@@ -105,10 +105,11 @@ import { Aging, Conta, DRE, PainelCaixa, PainelPagar } from '../core/models';
             <small class="sutil">extratos que ainda não caíram no banco</small>
           </div>
           <div class="cartao kpi">
-            <span>Recebido no mês</span><strong>{{ cx.recebido.total | brl }}</strong>
+            <span>Recebido no mês (comissão bruta)</span
+            ><strong>{{ cx.recebido.bruta | brl }}</strong>
             <small class="sutil"
-              >{{ cx.recebido.extratos }} extrato(s); {{ cx.recebido.no_banco | brl }} com o crédito
-              do banco ligado</small
+              >líquida {{ cx.recebido.liquida | brl }} · imposto {{ cx.recebido.imposto | brl }} ·
+              pelos relatórios de comissão</small
             >
           </div>
           <div class="cartao kpi">
@@ -175,27 +176,43 @@ import { Aging, Conta, DRE, PainelCaixa, PainelPagar } from '../core/models';
           <section class="cartao">
             <h2>Recebido no mês por seguradora</h2>
             <table>
+              @if (cx.recebido.por_seguradora.length) {
+                <thead>
+                  <tr>
+                    <th>Seguradora</th>
+                    <th class="num">Bruta</th>
+                    <th class="num">Líquida</th>
+                  </tr>
+                </thead>
+              }
               <tbody>
                 @for (s of cx.recebido.por_seguradora; track s.seguradora) {
                   <tr>
-                    <td>{{ s.seguradora }} <span class="sutil">({{ s.extratos }})</span></td>
-                    <td class="num">{{ s.valor | brl }}</td>
+                    <td>{{ s.seguradora }} <span class="sutil">({{ s.linhas }})</span></td>
+                    <td class="num" [class.neg]="s.bruta < 0">{{ s.bruta | brl }}</td>
+                    <td class="num" [class.neg]="s.liquida < 0">{{ s.liquida | brl }}</td>
                   </tr>
                 } @empty {
                   <tr>
-                    <td class="sutil">Nenhuma comissão recebida no mês.</td>
+                    <td class="sutil">Nenhum relatório de comissão no mês.</td>
+                  </tr>
+                }
+                @if (cx.recebido.por_seguradora.length) {
+                  <tr class="total">
+                    <td>Total ({{ cx.recebido.linhas }} linhas)</td>
+                    <td class="num">{{ cx.recebido.bruta | brl }}</td>
+                    <td class="num">{{ cx.recebido.liquida | brl }}</td>
                   </tr>
                 }
               </tbody>
             </table>
-            @if (+cx.recebido.sem_banco > 0) {
-              <p class="sutil nota">
-                {{ cx.recebido.sem_banco | brl }} marcado como recebido sem o crédito do banco
-                ligado (planilha ou à mão).
-              </p>
-            }
             <p class="sutil nota">
-              Comissão bruta desses extratos: {{ cx.recebido.bruto | brl }}.
+              Mesma soma da tela <a routerLink="/comissoes">Comissões</a>: as linhas dos relatórios
+              das seguradoras com data no mês.
+              @if (+cx.recebido.ainda_a_receber > 0) {
+                Desse total, {{ cx.recebido.ainda_a_receber | brl }} (líquido) ainda não caiu no
+                banco e está no a receber.
+              }
             </p>
           </section>
 

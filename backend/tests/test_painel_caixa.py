@@ -108,7 +108,10 @@ def test_painel_caixa(client, corretora):
     assert cx["a_receber"]["antigos_qtd"] == 1 and cx["a_receber"]["antigos_valor"] == 80
     assert cx["a_receber"]["dos_parceiros"] == 40 and cx["a_receber"]["liquido_corretora"] == 210
 
-    assert cx["recebido"]["total"] == 500 and cx["recebido"]["no_banco"] == 500 and cx["recebido"]["extratos"] == 1
+    rc = cx["recebido"]  # pelos relatórios de comissão: as duas linhas de novembro, como na tela Comissões
+    assert rc["bruta"] == 200 and rc["liquida"] == 200 and rc["linhas"] == 2
+    assert rc["ainda_a_receber"] == 100  # a linha do extrato B ainda não caiu no banco
+    assert rc["por_seguradora"] == [{"seguradora": "SEG FICTICIA", "bruta": 200, "liquida": 200, "linhas": 2}]
 
     pa = cx["parceiros"]
     assert pa["em_caixa"] == 230  # 200 (comissão no banco) + 30 (pago só em dezembro)
@@ -132,7 +135,7 @@ def test_painel_caixa_depois_dos_pagamentos(client, corretora):
     cx = client.get(f"/api/entidades/{eid}/relatorios/painel-caixa", params={"data_base": "2026-12-31"}).json()
     assert cx["saldo_banco"] == 1350
     assert cx["parceiros"]["em_caixa"] == 200 and cx["parceiros"]["pago_mes"] == 30
-    assert cx["recebido"]["total"] == 0  # nada recebido em dezembro
+    assert cx["recebido"]["bruta"] == 0 and cx["recebido"]["por_seguradora"] == []  # nenhum relatório em dezembro
     assert cx["contas_vencidas"]["qtd"] == 3  # aluguel, parceiro e a futura (venceu 20/12)
     assert cx["contas_vencidas"]["no_caixa"] == 300 + 500 + 80  # parceiro: 280 - 200
     assert cx["caixa"] == 1350 - 200 - 880
