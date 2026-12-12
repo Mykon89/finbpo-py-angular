@@ -125,6 +125,11 @@ def revalidar(db: Session, entidade_id: int) -> int:
     from app.services import socios
 
     socios.conferir(db, entidade_id)  # retirada de sócio x despesa: limpa o que versões antigas classificaram errado
+    from app.services import estornos
+
+    # Pix devolvido e refeito: o refeito paga a conta reaberta pelo estorno, mesmo sem nova conciliação bancária
+    # (ex.: pró-labore 10/2026 estornado em 25/11 e refeito em 26/11, que tinha ido parar no 11/2026)
+    estornos.pagar_refeitos(db, entidade_id)
     from app.services import extrato_creditos
 
     vinculadas = extrato_creditos.ids_ligados(db)

@@ -353,3 +353,27 @@ def test_item_conferido_sai_da_contagem_e_volta_se_mudar(client, corretora):
     c.db.commit()
     j = {v["codigo"]: v for v in client.get(url).json()["verificacoes"]}
     assert j["baixa_antecipada"]["total"] == 1
+
+
+def test_refeito_ligado_a_conta_seguinte_se_corrige_na_revisao_geral(client, corretora):
+    """Como ficou na homologação: o estorno já reabriu a conta de 10/2026 e o Pix refeito em 26/11 foi parar na de
+    11/2026. A revisão geral (Verificar agora), sem nova conciliação bancária, passa o refeito para a de 10/2026."""
+    from app.services.revalidar import revalidar
+
+    eid = corretora["id"]
+    c = Cenario(eid)
+    out, nov, pix, est, pix2 = _prolabore(c)
+    c.db.delete(out.baixas[0])
+    out.baixas.clear()
+    out.status = StatusTitulo.ABERTO
+    out.observacao = "Planilha · pagamento de 25/11/2026 (R$ 1780.00) estornado pelo banco: baixa desfeita"
+    nov.baixas[0].transacao_id = pix2.id
+    pix.categoria_origem = est.categoria_origem = "estorno"
+    pix.conciliada = est.conciliada = pix2.conciliada = True
+    c.db.commit()
+    revalidar(c.db, eid)
+    c.db.expire_all()
+    o = c.db.get(Titulo, out.id)
+    assert o.status == StatusTitulo.PAGO and [b.transacao_id for b in o.baixas] == [pix2.id]
+    n = c.db.get(Titulo, nov.id)
+    assert n.status == StatusTitulo.ABERTO and not n.baixas
