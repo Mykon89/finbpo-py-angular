@@ -103,6 +103,12 @@ import { Aging, Conta, DRE, PainelCaixa, PainelPagar } from '../core/models';
           <div class="cartao kpi">
             <span>A receber</span><strong>{{ cx.a_receber.total | brl }}</strong>
             <small class="sutil">extratos que ainda não caíram no banco</small>
+            @if (cx.a_receber.antigos_qtd) {
+              <small class="sutil"
+                >fora do total: {{ cx.a_receber.antigos_valor | brl }} de antes do extrato
+                bancário — ver <a routerLink="/extratos">Extratos</a></small
+              >
+            }
           </div>
           <div class="cartao kpi">
             <span>Recebido no mês (comissão bruta)</span
@@ -125,236 +131,62 @@ import { Aging, Conta, DRE, PainelCaixa, PainelPagar } from '../core/models';
           </div>
         </section>
 
-        <div class="tres-colunas">
-          <section class="cartao">
-            <h2>A receber</h2>
-            <table>
-              <tbody>
-                @for (e of cx.a_receber.extratos; track e.id) {
-                  <tr>
-                    <td>{{ e.data | dataBr }}</td>
-                    <td>{{ e.seguradora }}</td>
-                    <td class="num">{{ e.valor | brl }}</td>
-                  </tr>
-                }
-                @for (t of cx.a_receber.titulos; track t.id) {
-                  <tr>
-                    <td>{{ t.vencimento | dataBr }}</td>
-                    <td>{{ t.descricao }}</td>
-                    <td class="num">{{ t.valor | brl }}</td>
-                  </tr>
-                }
-                @if (!cx.a_receber.extratos.length && !cx.a_receber.titulos.length) {
-                  <tr>
-                    <td class="sutil">Nenhuma comissão esperando crédito no banco.</td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-            @if (+cx.a_receber.dos_parceiros) {
-              <p class="sutil nota">
-                Desse valor, {{ cx.a_receber.dos_parceiros | brl }} é dos parceiros: para a
-                corretora ficam {{ cx.a_receber.liquido_corretora | brl }}.
-              </p>
-            }
-            @if (cx.a_receber.antigos_qtd) {
-              <p class="sutil nota">
-                Fora do total: {{ cx.a_receber.antigos_qtd }} extrato(s) de antes do extrato
-                bancário ({{ cx.inicio_extrato | dataBr }}) sem recebimento marcado,
-                {{ cx.a_receber.antigos_valor | brl }}. Não dá para conferir no banco; confira em
-                <a routerLink="/extratos">Extratos</a>.
-              </p>
-            }
-          </section>
-
-          <section class="cartao">
-            <h2>Recebido no mês por seguradora</h2>
-            <table>
-              @if (cx.recebido.por_seguradora.length) {
-                <thead>
-                  <tr>
-                    <th>Seguradora</th>
-                    <th class="num">Bruta</th>
-                    <th class="num">Líquida</th>
-                  </tr>
-                </thead>
-              }
-              <tbody>
-                @for (s of cx.recebido.por_seguradora; track s.seguradora) {
-                  <tr>
-                    <td>{{ s.seguradora }} <span class="sutil">({{ s.linhas }})</span></td>
-                    <td class="num" [class.neg]="s.bruta < 0">{{ s.bruta | brl }}</td>
-                    <td class="num" [class.neg]="s.liquida < 0">{{ s.liquida | brl }}</td>
-                  </tr>
-                } @empty {
-                  <tr>
-                    <td class="sutil">Nenhum relatório de comissão no mês.</td>
-                  </tr>
-                }
-                @if (cx.recebido.por_seguradora.length) {
-                  <tr class="total">
-                    <td>Total ({{ cx.recebido.linhas }} linhas)</td>
-                    <td class="num">{{ cx.recebido.bruta | brl }}</td>
-                    <td class="num">{{ cx.recebido.liquida | brl }}</td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-            <p class="sutil nota">
-              Mesma soma da tela <a routerLink="/comissoes">Comissões</a>: as linhas dos relatórios
-              das seguradoras com data no mês.
-              @if (+cx.recebido.ainda_a_receber > 0) {
-                Desse total, {{ cx.recebido.ainda_a_receber | brl }} (líquido) ainda não caiu no
-                banco e está no a receber.
-              }
-            </p>
-          </section>
-
-          <section class="cartao">
-            <h2>Parceiros a repassar</h2>
-            <table>
-              <tbody>
-                @for (p of cx.parceiros.lista; track p.parceiro_id) {
-                  <tr>
-                    <td>
-                      {{ p.nome }}
-                      @if (p.desde) {
-                        <small class="sutil">desde {{ p.desde | dataBr }}</small>
-                      }
-                      @if (p.conta_vencida) {
-                        <small class="sutil"
-                          >conta a pagar vencida: {{ p.conta_vencida | brl }}</small
-                        >
-                      }
-                    </td>
-                    <td class="num">{{ p.em_caixa + p.a_receber | brl }}</td>
-                  </tr>
-                } @empty {
-                  <tr>
-                    <td class="sutil">Nada a repassar.</td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-            @if (+cx.parceiros.a_receber) {
-              <p class="sutil nota">
-                {{ cx.parceiros.a_receber | brl }} é de comissões que ainda não caíram no banco: só
-                sai do caixa quando a comissão chegar.
-              </p>
-            }
-            <p class="sutil nota"><a routerLink="/parceiros">Abrir Parceiros</a></p>
-          </section>
-        </div>
-
         <section class="cartao esperado">
-          <h2>Comissão esperada x recebida no mês</h2>
+          <h2>Comissão esperada no mês: recebido x não recebido</h2>
           <p class="sutil">
-            Esperada: a previsão como era no 1º dia do mês (parcelas que faltam, recorrentes e
-            propostas fechadas). Recebida: os relatórios de comissão com data no mês, até
+            Esperado: a previsão como era no 1º dia do mês (propostas do fechamento, parcelas que
+            faltam e recorrentes). Recebido: os relatórios de comissão com data no mês, até
             {{ cx.data_base | dataBr }}. Valores brutos.
           </p>
-          <div class="grade-kpi">
-            <div class="kpi">
-              <span>Esperada</span><strong>{{ cx.esperado.esperado | brl }}</strong>
-            </div>
-            <div class="kpi">
-              <span>Recebida</span><strong>{{ cx.esperado.recebido | brl }}</strong>
-              @if (cx.esperado.pct != null) {
-                <small class="sutil">{{ cx.esperado.pct }}% do esperado</small>
+          <table class="totais">
+            <thead>
+              <tr>
+                <th></th>
+                <th class="num">Esperado</th>
+                <th class="num">Recebido</th>
+                <th class="num">Não recebido</th>
+                <th class="num">% recebido</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (t of cx.esperado.por_tipo; track t.tipo) {
+                <tr>
+                  <td>{{ rotuloTipo[t.tipo] || t.tipo }}</td>
+                  <td class="num">{{ t.esperado | brl }}</td>
+                  <td class="num">{{ t.veio | brl }}</td>
+                  <td class="num" [class.neg]="t.falta > 0">{{ t.falta | brl }}</td>
+                  <td class="num">{{ pct(t.veio, t.esperado) }}</td>
+                </tr>
               }
-            </div>
-            <div class="kpi">
-              <span>Diferença</span
-              ><strong [class.neg]="cx.esperado.diferenca < 0">{{
-                cx.esperado.diferenca | brl
-              }}</strong>
-            </div>
-            <div class="kpi">
-              <span>Esperada que ainda não veio</span
-              ><strong>{{ cx.esperado.falta_valor | brl }}</strong>
-              <small class="sutil">{{ cx.esperado.falta_qtd }} item(ns)</small>
-            </div>
-            <div class="kpi">
-              <span>Recebida fora da previsão</span
-              ><strong>{{ cx.esperado.fora_previsao | brl }}</strong>
-              <small class="sutil">seguros novos, endossos e o que não estava previsto</small>
-            </div>
-          </div>
-          <div class="duas-iguais">
-            <div>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Seguradora</th>
-                    <th class="num">Esperada</th>
-                    <th class="num">Recebida</th>
-                    <th class="num">Diferença</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  @for (s of cx.esperado.por_seguradora; track s.seguradora) {
-                    <tr>
-                      <td>{{ s.seguradora }}</td>
-                      <td class="num">{{ s.esperado | brl }}</td>
-                      <td class="num">{{ s.recebido | brl }}</td>
-                      <td class="num" [class.neg]="s.recebido - s.esperado < 0">
-                        {{ s.recebido - s.esperado | brl }}
-                      </td>
-                    </tr>
-                  } @empty {
-                    <tr>
-                      <td class="sutil">Nada esperado nem recebido no mês.</td>
-                    </tr>
-                  }
-                </tbody>
-              </table>
-              @if (cx.esperado.por_tipo.length) {
-                <table class="por-tipo">
-                  <thead>
-                    <tr>
-                      <th>Esperada por tipo</th>
-                      <th class="num">Esperada</th>
-                      <th class="num">Já veio</th>
-                      <th class="num">Falta</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (t of cx.esperado.por_tipo; track t.tipo) {
-                      <tr>
-                        <td>{{ rotuloTipo[t.tipo] || t.tipo }}</td>
-                        <td class="num">{{ t.esperado | brl }}</td>
-                        <td class="num">{{ t.veio | brl }}</td>
-                        <td class="num">{{ t.falta | brl }}</td>
-                      </tr>
-                    }
-                  </tbody>
-                </table>
-              }
-            </div>
-            <div>
-              <h3>Maiores esperadas que ainda não vieram</h3>
-              <table>
-                <tbody>
-                  @for (f of cx.esperado.faltando; track $index) {
-                    <tr>
-                      <td>
-                        {{ f.cliente }}
-                        <small class="sutil">{{ f.seguradora }} · {{ f.detalhe }}</small>
-                      </td>
-                      <td class="num">{{ f.valor | brl }}</td>
-                    </tr>
-                  } @empty {
-                    <tr>
-                      <td class="sutil">Tudo o que era esperado já veio.</td>
-                    </tr>
-                  }
-                </tbody>
-              </table>
-              <p class="sutil nota">
-                Lista completa em <a routerLink="/previsao">Previsão</a>.
-              </p>
-            </div>
-          </div>
+              <tr class="total">
+                <td>Total esperado</td>
+                <td class="num">{{ cx.esperado.esperado | brl }}</td>
+                <td class="num">{{ cx.esperado.veio_valor | brl }}</td>
+                <td class="num" [class.neg]="cx.esperado.falta_valor > 0">
+                  {{ cx.esperado.falta_valor | brl }}
+                </td>
+                <td class="num">{{ pct(cx.esperado.veio_valor, cx.esperado.esperado) }}</td>
+              </tr>
+              <tr>
+                <td>(+) Recebido fora da previsão</td>
+                <td class="num"></td>
+                <td class="num">{{ cx.esperado.fora_previsao | brl }}</td>
+                <td class="num"></td>
+                <td class="num"></td>
+              </tr>
+              <tr class="subtotal">
+                <td>= Total recebido no mês</td>
+                <td class="num"></td>
+                <td class="num">{{ cx.esperado.recebido | brl }}</td>
+                <td class="num"></td>
+                <td class="num"></td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="sutil nota">
+            O detalhe por cliente está em <a routerLink="/previsao">Previsão</a> e
+            <a routerLink="/comissoes">Comissões</a>.
+          </p>
         </section>
       }
 
@@ -568,32 +400,9 @@ import { Aging, Conta, DRE, PainelCaixa, PainelPagar } from '../core/models';
     .esperado {
       margin-bottom: 16px;
     }
-    .esperado .grade-kpi {
-      margin: 12px 0;
-    }
-    .duas-iguais {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 24px;
-      align-items: start;
-    }
-    .duas-iguais > div {
-      max-height: 460px;
-      overflow: auto;
-    }
-    .por-tipo {
-      margin-top: 16px;
-    }
-    .esperado h3 {
-      font-size: 0.95rem;
-      margin: 0 0 6px;
-    }
-    .tres-colunas {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 16px;
-      align-items: start;
-      margin-bottom: 16px;
+    .totais {
+      margin-top: 8px;
+      max-width: 820px;
     }
     .duas-colunas {
       display: grid;
@@ -613,12 +422,6 @@ import { Aging, Conta, DRE, PainelCaixa, PainelPagar } from '../core/models';
     .total td {
       font-weight: 700;
       border-top: 2px solid var(--borda);
-    }
-    @media (max-width: 1100px) {
-      .duas-iguais,
-      .tres-colunas {
-        grid-template-columns: 1fr;
-      }
     }
     @media (max-width: 900px) {
       .duas-colunas {
@@ -640,8 +443,12 @@ export class Painel {
   rotuloTipo: Record<string, string> = {
     parcela: 'Parcelas que faltam',
     recorrente: 'Recorrentes (saúde, odonto, vida)',
-    proposta: 'Propostas fechadas',
+    proposta: 'Propostas do fechamento',
   };
+
+  pct(parte: number, total: number): string {
+    return total > 0 ? `${((parte / total) * 100).toFixed(1).replace('.', ',')}%` : '—';
+  }
   dias = signal(7);
   hoje = new Date().toISOString().slice(0, 10);
 

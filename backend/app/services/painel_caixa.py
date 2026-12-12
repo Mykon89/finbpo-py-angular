@@ -264,7 +264,7 @@ def esperado_x_recebido(db, eid: int, ini_mes: date, base: date) -> dict:
         "por_tipo": [{"tipo": t, "esperado": _q(sum((Decimal(i.valor) for i in itens if i.tipo == t), Z)),
                       "veio": _q(sum((Decimal(i.valor) for i in veio if i.tipo == t), Z)),
                       "falta": _q(sum((Decimal(i.valor) for i in falta if i.tipo == t), Z))}
-                     for t in ("parcela", "recorrente", "proposta") if any(i.tipo == t for i in itens)],
+                     for t in ("proposta", "parcela", "recorrente") if any(i.tipo == t for i in itens)],
         "por_seguradora": sorted(({"seguradora": k, "esperado": _q(v["esperado"]), "recebido": _q(v["recebido"]),
                                    "falta": _q(v["falta"])} for k, v in tab.items()),
                                  key=lambda x: -max(x["esperado"], x["recebido"])),
